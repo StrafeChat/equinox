@@ -267,7 +267,8 @@ func isDriver(actor *auth.User, b *Webhook) bool {
 }
 
 // managedBridge loads a bridge its actor may manage: Manage Webhooks in its room, or its
-// driver (manager reports which). Someone who cannot view the room learns nothing.
+// driver while that bot is still a member who can view the room (manager reports which).
+// Someone who cannot view the room - a driver that left the space included - learns nothing.
 func (s *Service) managedBridge(ctx context.Context, actor *auth.User, bridgeID int64) (b *Webhook, room *rooms.Room, manager bool, err error) {
 	b, room, err = s.loadBridge(ctx, bridgeID)
 	if err != nil {
@@ -275,10 +276,13 @@ func (s *Service) managedBridge(ctx context.Context, actor *auth.User, bridgeID 
 	}
 	if err := s.requireManage(ctx, actor.ID, room); err != nil {
 		var pe *PermissionError
-		if isDriver(actor, b) {
+		if !errors.As(err, &pe) {
+			return nil, nil, false, err
+		}
+		if pe.Permission != "VIEW_ROOM" && isDriver(actor, b) {
 			return b, room, false, nil
 		}
-		if errors.As(err, &pe) && pe.Permission == "VIEW_ROOM" {
+		if pe.Permission == "VIEW_ROOM" {
 			return nil, nil, false, ErrUnknownBridge
 		}
 		return nil, nil, false, err
@@ -850,30 +854,52 @@ func (s *Service) RoomAccessNarrowed(ctx context.Context, spaceID, roomID int64)
 	}
 }
 
-// MemberRemoved (spaces.WebhookHooks): a bot that leaves takes the bridges it drove in the
-// space with it (consent was for that driver); a person's bridge choice for the space is
-// forgotten.
+// MemberRemoved (spaces.WebhookHooks): someone left the space, was kicked or banned from it,
+// or went with their account (or their application). A bot takes everything its application
+// made in the space with it: the webhooks it created (it holds their tokens, and the access
+// that made them was its own) and the bridges it drove (consent was for that driver). What
+// people made stays - a webhook belongs to its room, which its managers can reset or delete
+// (Discord's rule), and a token bridge is driven by its token - and a person's bridge choice
+// for the space is forgotten.
 func (s *Service) MemberRemoved(ctx context.Context, spaceID, userID int64) {
+	s.removeApplicationWebhooks(ctx, spaceID, userID)
 	if s.store == nil {
 		return
-	}
-	ids, err := s.store.ListByApplication(ctx, userID)
-	if err != nil {
-		logger.Err("webhooks", err, map[string]any{"space_id": spaceID, "step": "member removed"})
-	}
-	for _, bid := range ids {
-		b, err := s.repo.Get(ctx, bid)
-		if err != nil || b == nil || b.Type != TypeBridge || b.SpaceID != spaceID {
-			continue
-		}
-		if err := s.removeBridge(ctx, b, 0, "", map[string]spaces.AuditChange{"via": {New: "driver_left"}}, true); err != nil {
-			logger.Err("webhooks", err, map[string]any{"bridge_id": b.ID, "step": "driver left"})
-		}
 	}
 	if err := s.store.SetSpaceConsent(ctx, spaceID, userID, ""); err != nil {
 		logger.Err("webhooks", err, map[string]any{"space_id": spaceID, "step": "forget consent"})
 	}
 	s.forgetSpaceConsent(ctx, spaceID)
+}
+
+// removeApplicationWebhooks deletes the webhooks and bridges appID's bot made in a space, each
+// with an audit entry (actor 0, how it went in changes.via) and the event its kind fires. A
+// person's id has none: an application's id is its bot's user id.
+func (s *Service) removeApplicationWebhooks(ctx context.Context, spaceID, appID int64) {
+	ids, err := s.repo.ListByApplication(ctx, appID)
+	if err != nil {
+		logger.Err("webhooks", err, map[string]any{"space_id": spaceID, "step": "member removed"})
+		return
+	}
+	for _, wid := range ids {
+		wh, err := s.repo.Get(ctx, wid)
+		if err != nil {
+			logger.Err("webhooks", err, map[string]any{"webhook_id": wid, "step": "member removed"})
+			continue
+		}
+		if wh == nil || wh.SpaceID != spaceID || !wh.OwnedBy(appID) {
+			continue
+		}
+		switch wh.Type {
+		case TypeIncoming:
+			err = s.remove(ctx, wh, 0, "", map[string]spaces.AuditChange{"via": {New: "creator_left"}})
+		case TypeBridge:
+			err = s.removeBridge(ctx, wh, 0, "", map[string]spaces.AuditChange{"via": {New: "driver_left"}}, true)
+		}
+		if err != nil {
+			logger.Err("webhooks", err, map[string]any{"webhook_id": wh.ID, "step": "creator left"})
+		}
+	}
 }
 
 // cleanupRemovedBridge is a bridge whose room is going: its kept data and a word to its

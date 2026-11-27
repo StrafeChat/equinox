@@ -120,15 +120,23 @@ func TestRoomLimit(t *testing.T) {
 func TestOwningApplication(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t)
-	// The bot holds Manage Webhooks for the create (as an installed bot would), then loses it.
+	// The bot holds Manage Webhooks for the create, as an installed bot would.
 	w.spaces.perms[botUser] = map[int64]int64{0: view | permissions.PermManageWebhooks}
 	c := w.create(t, botUser, roomA, "Bot hook")
 	if c.Webhook.ApplicationID == nil || *c.Webhook.ApplicationID != botUser {
 		t.Fatalf("application_id = %v", c.Webhook.ApplicationID)
 	}
-	w.spaces.perms[botUser] = map[int64]int64{0: 0}
+	botCred := Credential{Bot: w.user(botUser), ClientKey: "x"}
 	if _, err := w.svc.Get(ctx, w.user(botUser), c.Webhook.ID); err != nil {
 		t.Errorf("the owning bot cannot read its webhook: %v", err)
+	}
+	// The owning bot executes with its own token, no webhook token.
+	if _, err := w.svc.Execute(ctx, c.Webhook.ID, botCred, ExecuteInput{Content: "hi"}); err != nil {
+		t.Errorf("bot execute: %v", err)
+	}
+	other := w.create(t, owner, roomA, "Owner hook")
+	if _, err := w.svc.Execute(ctx, other.Webhook.ID, botCred, ExecuteInput{Content: "hi"}); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("a bot executed someone else's webhook: %v", err)
 	}
 	if _, err := w.svc.Get(ctx, w.user(viewer), c.Webhook.ID); permission(err) != "MANAGE_WEBHOOKS" {
 		t.Errorf("a viewer read it: %v", err)
@@ -136,18 +144,154 @@ func TestOwningApplication(t *testing.T) {
 	if _, err := w.svc.Get(ctx, w.user(stranger), c.Webhook.ID); !errors.Is(err, ErrUnknownWebhook) {
 		t.Errorf("a stranger learns it exists: %v", err)
 	}
-	// The owning bot executes with its own token, no webhook token.
-	if _, err := w.svc.Execute(ctx, c.Webhook.ID, Credential{Bot: w.user(botUser), ClientKey: "x"}, ExecuteInput{Content: "hi"}); err != nil {
-		t.Errorf("bot execute: %v", err)
+
+	// Owning it is not a standing permission: a bot still in the space that lost Manage
+	// Webhooks neither manages it nor executes it with its bot token...
+	w.spaces.perms[botUser] = map[int64]int64{0: view}
+	if _, err := w.svc.Get(ctx, w.user(botUser), c.Webhook.ID); permission(err) != "MANAGE_WEBHOOKS" {
+		t.Errorf("a bot without Manage Webhooks read its webhook: %v", err)
 	}
-	other := w.create(t, owner, roomA, "Owner hook")
-	if _, err := w.svc.Execute(ctx, other.Webhook.ID, Credential{Bot: w.user(botUser), ClientKey: "x"}, ExecuteInput{Content: "hi"}); !errors.Is(err, ErrInvalidToken) {
-		t.Errorf("a bot executed someone else's webhook: %v", err)
+	if _, err := w.svc.Execute(ctx, c.Webhook.ID, botCred, ExecuteInput{Content: "hi"}); permission(err) != "MANAGE_WEBHOOKS" {
+		t.Errorf("a bot without Manage Webhooks executed with its bot token: %v", err)
 	}
-	// Listing the space shows the bot its own webhook only.
-	list, err := w.svc.ListSpace(ctx, w.user(botUser), fxSpace)
-	if err != nil || len(list) != 1 || list[0].ID != c.Webhook.ID {
+	if list, err := w.svc.ListSpace(ctx, w.user(botUser), fxSpace); err != nil || len(list) != 0 {
 		t.Errorf("bot's space list = %v, %v", list, err)
+	}
+	// ...while the webhook's own token, which belongs to the room, still works.
+	if _, err := w.svc.Execute(ctx, c.Webhook.ID, Credential{Token: c.Token, ClientKey: "x"}, ExecuteInput{Content: "hi"}); err != nil {
+		t.Errorf("the token stopped with the bot's permission: %v", err)
+	}
+	// With it back, it manages its webhook again.
+	w.spaces.perms[botUser] = map[int64]int64{0: view | permissions.PermManageWebhooks}
+	if list, err := w.svc.ListSpace(ctx, w.user(botUser), fxSpace); err != nil || len(list) != 2 {
+		t.Errorf("bot's space list = %v, %v", list, err)
+	}
+}
+
+// A bot no longer in the space (the hook that deletes its webhooks failed, or has not run
+// yet) is a stranger to every token-less route: it learns nothing and changes nothing.
+func TestOwningBotOutsideTheSpaceIsAStranger(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	w.spaces.perms[botUser] = map[int64]int64{0: view | permissions.PermManageWebhooks}
+	c := w.create(t, botUser, roomA, "Bot hook")
+	wid := c.Webhook.ID
+	m, err := w.svc.Execute(ctx, wid, Credential{Bot: w.user(botUser), ClientKey: "x"}, ExecuteInput{Content: "before"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(w.spaces.perms, botUser) // not a member any more
+	bot := w.user(botUser)
+	cred := Credential{Bot: bot, ClientKey: "x"}
+	name := "Renamed"
+	content := "after"
+	calls := map[string]func() error{
+		"get": func() error { _, err := w.svc.Get(ctx, bot, wid); return err },
+		"patch": func() error {
+			_, err := w.svc.Patch(ctx, bot, wid, PatchInput{Name: &name})
+			return err
+		},
+		"reset token": func() error { _, err := w.svc.ResetToken(ctx, bot, wid, ""); return err },
+		"delete":      func() error { return w.svc.Delete(ctx, bot, wid, "") },
+		"execute": func() error {
+			_, err := w.svc.Execute(ctx, wid, cred, ExecuteInput{Content: "hi"})
+			return err
+		},
+		"get with bot token": func() error { _, err := w.svc.GetWithToken(ctx, wid, cred); return err },
+		"patch with bot token": func() error {
+			_, err := w.svc.PatchWithToken(ctx, wid, cred, PatchInput{Name: &name})
+			return err
+		},
+		"delete with bot token": func() error { return w.svc.DeleteWithToken(ctx, wid, cred, "") },
+		"get message": func() error {
+			_, err := w.svc.GetMessage(ctx, wid, cred, m.ID, nil)
+			return err
+		},
+		"edit message": func() error {
+			_, err := w.svc.EditMessage(ctx, wid, cred, m.ID, nil, EditInput{Content: &content})
+			return err
+		},
+		"delete message": func() error { return w.svc.DeleteMessage(ctx, wid, cred, m.ID, nil) },
+	}
+	for what, call := range calls {
+		if err := call(); !errors.Is(err, ErrUnknownWebhook) {
+			t.Errorf("%s: %v, want unknown webhook", what, err)
+		}
+	}
+	if list, err := w.svc.ListSpace(ctx, bot, fxSpace); err != nil || len(list) != 0 {
+		t.Errorf("space list = %v, %v", list, err)
+	}
+	got, _ := w.repo.Get(ctx, wid)
+	if got == nil || got.Name != "Bot hook" || got.TokenHash != c.Webhook.TokenHash {
+		t.Fatalf("the webhook changed: %+v", got)
+	}
+	if len(w.msgs.edits) != 0 || len(w.msgs.deleted) != 0 || len(w.msgs.sent) != 1 {
+		t.Errorf("messages touched: %d sent, %d edits, %d deletes", len(w.msgs.sent), len(w.msgs.edits), len(w.msgs.deleted))
+	}
+}
+
+// A bot leaving, kicked, banned, removed or deleted (spaces' member-removed hook) takes the
+// webhooks it made in that space with it; people's webhooks, and its own in other spaces, stay.
+func TestBotRemovalDeletesItsWebhooks(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	w.spaces.perms[botUser] = map[int64]int64{0: view | permissions.PermManageWebhooks}
+	a := w.create(t, botUser, roomA, "Bot A")
+	b := w.create(t, botUser, roomB, "Bot B")
+	elsewhere := w.create(t, botUser, roomOther, "Bot elsewhere")
+	person := w.create(t, mod, roomA, "Person")
+	w.updates = nil
+	audits := len(w.spaces.audits)
+
+	// A person leaving takes nothing, their own webhooks included (they belong to the room).
+	w.svc.MemberRemoved(ctx, fxSpace, mod)
+	if got, _ := w.repo.Get(ctx, person.Webhook.ID); got == nil {
+		t.Fatal("a person's webhook went with them")
+	}
+	if len(w.spaces.audits) != audits || len(w.updates) != 0 {
+		t.Fatalf("a person's leave logged %d entries and sent %v", len(w.spaces.audits)-audits, w.updates)
+	}
+
+	delete(w.spaces.perms, botUser)
+	w.svc.MemberRemoved(ctx, fxSpace, botUser)
+	for _, c := range []*Created{a, b} {
+		if got, _ := w.repo.Get(ctx, c.Webhook.ID); got != nil {
+			t.Errorf("%s kept after its bot left", c.Webhook.Name)
+		}
+		if _, err := w.svc.Execute(ctx, c.Webhook.ID, Credential{Token: c.Token, ClientKey: "x"}, ExecuteInput{Content: "hi"}); !errors.Is(err, ErrUnknownWebhook) {
+			t.Errorf("%s's token still executes: %v", c.Webhook.Name, err)
+		}
+	}
+	if got, _ := w.repo.Get(ctx, person.Webhook.ID); got == nil {
+		t.Error("a person's webhook went with the bot")
+	}
+	if got, _ := w.repo.Get(ctx, elsewhere.Webhook.ID); got == nil {
+		t.Error("the bot's webhook in another space went")
+	}
+	logged := w.spaces.audits[audits:]
+	if len(logged) != 2 {
+		t.Fatalf("audit entries %+v", logged)
+	}
+	targets := map[string]bool{}
+	for _, e := range logged {
+		if e.action != spaces.AuditWebhookDelete || e.actor != 0 || e.changes["via"].New != "creator_left" {
+			t.Errorf("audit %+v", e)
+		}
+		targets[e.target] = true
+	}
+	if !targets[id.Format(a.Webhook.ID)] || !targets[id.Format(b.Webhook.ID)] {
+		t.Errorf("audit targets %v", targets)
+	}
+	if len(w.updates) != 2 || w.updates[0] == w.updates[1] || (w.updates[0] != roomA && w.updates[0] != roomB) {
+		t.Errorf("WEBHOOKS_UPDATE went to %v, want rooms %d and %d", w.updates, roomA, roomB)
+	}
+	if len(w.avatars.deleted) != 0 {
+		t.Errorf("avatars deleted %v", w.avatars.deleted)
+	}
+	// Running again finds nothing.
+	w.svc.MemberRemoved(ctx, fxSpace, botUser)
+	if len(w.spaces.audits) != audits+2 {
+		t.Error("a second removal logged again")
 	}
 }
 

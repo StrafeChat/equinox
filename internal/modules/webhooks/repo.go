@@ -24,6 +24,9 @@ type Repository interface {
 	Get(ctx context.Context, id int64) (*Webhook, error)
 	ListByRoom(ctx context.Context, roomID int64) ([]Webhook, error)
 	ListBySpace(ctx context.Context, spaceID int64) ([]Webhook, error)
+	// ListByApplication is the ids of every webhook and bridge an application's bot made, in
+	// any space.
+	ListByApplication(ctx context.Context, appID int64) ([]int64, error)
 	CountByRoom(ctx context.Context, roomID int64) (int, error)
 	CountBySpace(ctx context.Context, spaceID int64) (int, error)
 	// Update writes the named mutable columns of the row (Col*; ColState is state and
@@ -111,6 +114,10 @@ func (r *repo) ListBySpace(ctx context.Context, spaceID int64) ([]Webhook, error
 		return nil, err
 	}
 	return r.load(ctx, ids)
+}
+
+func (r *repo) ListByApplication(ctx context.Context, appID int64) ([]int64, error) {
+	return r.ids(ctx, "SELECT id FROM webhooks_by_application WHERE application_id = ?", appID)
 }
 
 func (r *repo) count(ctx context.Context, stmt string, key int64) (int, error) {

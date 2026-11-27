@@ -97,6 +97,14 @@ func (r *memRepo) ListBySpace(_ context.Context, spaceID int64) ([]Webhook, erro
 	return r.filter(func(w Webhook) bool { return w.SpaceID == spaceID }), nil
 }
 
+func (r *memRepo) ListByApplication(_ context.Context, appID int64) ([]int64, error) {
+	var out []int64
+	for _, w := range r.filter(func(w Webhook) bool { return w.ApplicationID != nil && *w.ApplicationID == appID }) {
+		out = append(out, w.ID)
+	}
+	return out, nil
+}
+
 func (r *memRepo) CountByRoom(ctx context.Context, roomID int64) (int, error) {
 	l, _ := r.ListByRoom(ctx, roomID)
 	return len(l), nil

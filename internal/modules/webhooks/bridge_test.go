@@ -1001,3 +1001,74 @@ func TestAPauseDuringABridgeCacheRebuildHolds(t *testing.T) {
 		t.Errorf("a paused bridge is still fed: the stale rebuild won (%d)", len(list))
 	}
 }
+
+// A driving bot removed from the space takes its bridges and its webhooks there with it, each
+// logged and announced; until then (or if that failed) it manages its bridge only while it is
+// still a member who can view the room.
+func TestDriverRemovalTakesBridgesAndWebhooks(t *testing.T) {
+	ctx := context.Background()
+	w := newBridgeWorld(t)
+	b := w.bridge(t, nil)
+	hook, err := w.svc.Create(ctx, w.user(driverBot), roomA, CreateInput{Name: "Strife hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	people := w.create(t, owner, roomA, "CI")
+	driver := w.user(driverBot)
+
+	// Still a member without Manage Webhooks: the driver keeps what the spec gives it.
+	w.bsp.setPerm(driverBot, 0, permissions.PermViewRoom|permissions.PermSendMessages|permissions.PermMasquerade)
+	if _, err := w.svc.GetBridge(ctx, driver, b.ID); err != nil {
+		t.Errorf("a driver in the space cannot read its bridge: %v", err)
+	}
+	// Not a member: nothing, as for any stranger.
+	w.bsp.mu.Lock()
+	delete(w.bsp.perms, driverBot)
+	w.bsp.mu.Unlock()
+	name := "Renamed"
+	if _, err := w.svc.GetBridge(ctx, driver, b.ID); !errors.Is(err, ErrUnknownBridge) {
+		t.Errorf("get: %v", err)
+	}
+	if _, err := w.svc.PatchBridge(ctx, driver, b.ID, PatchBridgeInput{Name: &name}); !errors.Is(err, ErrUnknownBridge) {
+		t.Errorf("patch: %v", err)
+	}
+	if err := w.svc.DeleteBridge(ctx, driver, b.ID, ""); !errors.Is(err, ErrUnknownBridge) {
+		t.Errorf("delete: %v", err)
+	}
+	if got, _ := w.repo.Get(ctx, b.ID); got == nil || got.Name != b.Name {
+		t.Fatalf("bridge changed: %+v", got)
+	}
+
+	audits := len(w.spaces.audits)
+	w.updates = nil
+	w.svc.MemberRemoved(ctx, fxSpace, driverBot)
+	if got, _ := w.repo.Get(ctx, b.ID); got != nil {
+		t.Error("bridge kept")
+	}
+	if got, _ := w.repo.Get(ctx, hook.Webhook.ID); got != nil {
+		t.Error("the bot's webhook kept")
+	}
+	if got, _ := w.repo.Get(ctx, people.Webhook.ID); got == nil {
+		t.Error("a person's webhook went with the bot")
+	}
+	actions := map[string]string{}
+	for _, e := range w.spaces.audits[audits:] {
+		if e.actor != 0 {
+			t.Errorf("audit actor %d", e.actor)
+		}
+		via, _ := e.changes["via"].New.(string)
+		actions[e.action] = via
+	}
+	if actions[spaces.AuditWebhookDelete] != "creator_left" || actions[spaces.AuditBridgeDelete] != "driver_left" || len(actions) != 2 {
+		t.Errorf("audit %v", actions)
+	}
+	if len(w.updates) != 1 || w.updates[0] != roomA {
+		t.Errorf("WEBHOOKS_UPDATE to %v", w.updates)
+	}
+	if len(w.roomEvents(roomA, "BRIDGE_DELETE")) != 1 || len(w.userEvents(driverBot, "BRIDGE_DELETE")) != 1 {
+		t.Error("BRIDGE_DELETE not sent to the room and the driver")
+	}
+	if n := w.bm.notices[len(w.bm.notices)-1]; n.typ != "bridge_deleted" {
+		t.Errorf("notice %+v", n)
+	}
+}

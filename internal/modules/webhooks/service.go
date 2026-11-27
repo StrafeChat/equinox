@@ -178,8 +178,11 @@ func (s *Service) requireMassMentions(ctx context.Context, userID int64, room *r
 	return nil
 }
 
-// managed loads a webhook the actor may manage: Manage Webhooks in its room, or the bot of
-// the application that created it. Someone who cannot even view the room learns nothing.
+// managed loads a webhook the actor may manage: Manage Webhooks in its room, checked live for
+// everyone. The bot of the application that created it is no exception: one that left the
+// space, was removed from it or lost Manage Webhooks there manages nothing any more (Discord
+// lets the owning app manage its webhooks without the permission; we do not, so a bot's
+// access ends with its membership). Someone who cannot even view the room learns nothing.
 func (s *Service) managed(ctx context.Context, actor *auth.User, webhookID int64) (*Webhook, *rooms.Room, error) {
 	wh, err := s.repo.Get(ctx, webhookID)
 	if err != nil {
@@ -195,17 +198,23 @@ func (s *Service) managed(ctx context.Context, actor *auth.User, webhookID int64
 	if room == nil || room.SpaceID == nil {
 		return nil, nil, ErrUnknownWebhook
 	}
-	if actor.Bot && wh.OwnedBy(actor.ID) {
-		return wh, room, nil
-	}
-	if err := s.requireManage(ctx, actor.ID, room); err != nil {
-		var pe *PermissionError
-		if errors.As(err, &pe) && pe.Permission == "VIEW_ROOM" {
-			return nil, nil, ErrUnknownWebhook
-		}
+	if err := s.requireManageHidden(ctx, actor.ID, room); err != nil {
 		return nil, nil, err
 	}
 	return wh, room, nil
+}
+
+// requireManageHidden is requireManage where a caller that cannot view the room (a stranger,
+// or a bot no longer in the space) is told the webhook does not exist.
+func (s *Service) requireManageHidden(ctx context.Context, userID int64, room *rooms.Room) error {
+	if err := s.requireManage(ctx, userID, room); err != nil {
+		var pe *PermissionError
+		if errors.As(err, &pe) && pe.Permission == "VIEW_ROOM" {
+			return ErrUnknownWebhook
+		}
+		return err
+	}
+	return nil
 }
 
 // checkName applies the masquerade name rules of the webhook's space.
@@ -374,14 +383,14 @@ func (s *Service) ListSpace(ctx context.Context, actor *auth.User, spaceID int64
 			ok = room != nil && room.SpaceID != nil && *room.SpaceID == spaceID && s.requireManage(ctx, actor.ID, room) == nil
 			allowed[wh.RoomID] = ok
 		}
-		if ok || (actor.Bot && wh.OwnedBy(actor.ID)) {
+		if ok {
 			out = append(out, wh)
 		}
 	}
 	return out, nil
 }
 
-// Get is one webhook (Manage Webhooks in its room, or its application's bot).
+// Get is one webhook (Manage Webhooks in its room).
 func (s *Service) Get(ctx context.Context, actor *auth.User, webhookID int64) (*Webhook, error) {
 	wh, _, err := s.managed(ctx, actor, webhookID)
 	return wh, err
@@ -533,10 +542,12 @@ func (s *Service) Delete(ctx context.Context, actor *auth.User, webhookID int64,
 	if err != nil {
 		return err
 	}
-	return s.remove(ctx, wh, actor.ID, false, reason)
+	return s.remove(ctx, wh, actor.ID, reason, nil)
 }
 
-func (s *Service) remove(ctx context.Context, wh *Webhook, actorID int64, viaToken bool, reason string) error {
+// remove deletes a webhook, logs it (extra adds to the entry's changes: how it went, when
+// that was not a person's own delete) and tells the room's managers.
+func (s *Service) remove(ctx context.Context, wh *Webhook, actorID int64, reason string, extra map[string]spaces.AuditChange) error {
 	if err := s.repo.Delete(ctx, wh); err != nil {
 		return err
 	}
@@ -544,8 +555,8 @@ func (s *Service) remove(ctx context.Context, wh *Webhook, actorID int64, viaTok
 		s.avatars.Delete(ctx, wh.Avatar)
 	}
 	changes := map[string]spaces.AuditChange{"name": {Old: wh.Name}, "room_id": {Old: id.Format(wh.RoomID)}}
-	if viaToken {
-		changes["via"] = spaces.AuditChange{New: "token"}
+	for k, v := range extra {
+		changes[k] = v
 	}
 	s.audit(ctx, wh, actorID, spaces.AuditWebhookDelete, changes, reason)
 	s.webhooksUpdate(ctx, wh.SpaceID, wh.RoomID)
@@ -575,7 +586,7 @@ func (s *Service) ResetToken(ctx context.Context, actor *auth.User, webhookID in
 // ---- the token ----------------------------------------------------------------------------
 
 // Credential is how an execute (or a token route) identifies itself: the webhook's token, or
-// the bot of the application that created it. ClientKey is the caller's address, for the
+// the bot of the application that created it while that bot can still manage it. ClientKey is the caller's address, for the
 // failed-token budget.
 type Credential struct {
 	Token     string
@@ -596,6 +607,18 @@ func (s *Service) authenticate(ctx context.Context, webhookID int64, cred Creden
 		}
 		if !wh.OwnedBy(cred.Bot.ID) {
 			return nil, ErrInvalidToken
+		}
+		// The bot token stands in for the webhook's only while the bot could reset that token
+		// itself: still a member of the space, with Manage Webhooks in the room.
+		room, err := s.rooms.GetByID(ctx, wh.RoomID)
+		if err != nil {
+			return nil, err
+		}
+		if room == nil || room.SpaceID == nil {
+			return nil, ErrUnknownWebhook
+		}
+		if err := s.requireManageHidden(ctx, cred.Bot.ID, room); err != nil {
+			return nil, err
 		}
 		return wh, nil
 	}
@@ -654,7 +677,11 @@ func (s *Service) DeleteWithToken(ctx context.Context, webhookID int64, cred Cre
 	if cred.Bot != nil {
 		actor = cred.Bot.ID
 	}
-	return s.remove(ctx, wh, actor, cred.Bot == nil, reason)
+	var extra map[string]spaces.AuditChange
+	if cred.Bot == nil {
+		extra = map[string]spaces.AuditChange{"via": {New: "token"}}
+	}
+	return s.remove(ctx, wh, actor, reason, extra)
 }
 
 // ---- execute ----------------------------------------------------------------------------

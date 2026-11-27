@@ -46,7 +46,9 @@ type Webhook struct {
 }
 
 // OwnedBy reports whether a bot (its user id is its application's id) created the webhook,
-// which lets that bot manage and execute it without Manage Webhooks (Discord's rule).
+// which lets that bot execute it with its bot token instead of the webhook's while it still
+// holds Manage Webhooks in the room, and takes the webhook with the bot when it leaves the
+// space (MemberRemoved).
 func (w *Webhook) OwnedBy(botUserID int64) bool {
 	return w != nil && w.ApplicationID != nil && *w.ApplicationID == botUserID
 }
