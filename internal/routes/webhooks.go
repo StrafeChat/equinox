@@ -68,6 +68,7 @@ func registerWebhookRoutes(d Deps, requireAuth fiber.Handler, msgSvc *messages.S
 	d.App.Patch("/webhooks/:id/:token", h.PatchWithToken)
 	d.App.Delete("/webhooks/:id/:token", h.DeleteWithToken)
 	d.App.Post("/webhooks/:id/:token", h.Execute)
+	d.App.Post("/webhooks/:id/:token/github", h.GitHub)
 	d.App.Get("/webhooks/:id/:token/messages/:message_id", h.GetMessage)
 	d.App.Patch("/webhooks/:id/:token/messages/:message_id", h.EditMessage)
 	d.App.Delete("/webhooks/:id/:token/messages/:message_id", h.DeleteMessage)

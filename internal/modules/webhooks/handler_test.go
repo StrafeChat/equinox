@@ -53,6 +53,7 @@ func (w *world) app() *fiber.App {
 	app.Post("/webhooks/:id", h.Execute)
 	app.Get("/webhooks/:id/:token", h.GetWithToken)
 	app.Post("/webhooks/:id/:token", h.Execute)
+	app.Post("/webhooks/:id/:token/github", h.GitHub)
 	app.Delete("/webhooks/:id/:token", h.DeleteWithToken)
 	app.Patch("/webhooks/:id/:token/messages/:message_id", h.EditMessage)
 	return app

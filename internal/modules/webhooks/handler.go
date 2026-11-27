@@ -596,6 +596,10 @@ func threadParam(c fiber.Ctx) (*int64, error) {
 // token) and POST /webhooks/:id/:token. ?wait=true answers 200 with the message, otherwise
 // 204 (Discord's default).
 func (h *Handler) Execute(c fiber.Ctx) error {
+	// GitHub posts its own event format to whatever Payload URL it is given.
+	if c.Get("X-GitHub-Event") != "" {
+		return h.GitHub(c)
+	}
 	wid, err := webhookID(c)
 	if err != nil {
 		return fail(c, err)
