@@ -33,6 +33,8 @@ type Handler struct {
 	redis     *redis.Client
 	cfg       *config.Config
 	federator ProfileFederator
+	// spaces is the spaces index GET /users/:id/mutuals reads (mutuals.go).
+	spaces SpaceLister
 	// apps is optional; set with SetApplications to serve bot profile edits (profile_bot.go).
 	apps applications.Repository
 }

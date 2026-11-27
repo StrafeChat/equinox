@@ -82,6 +82,8 @@ func SetupUsersRoutes(d Deps) {
 	// A bot's profile is edited by its application's owner with the same machinery as a
 	// person's own (limits, Nebula storage, USER_UPDATE fan-out).
 	usersHandler.SetApplications(applications.NewRepository(d.Scylla))
+	// Mutual friends and spaces on profiles, from the spaces module's own membership index.
+	usersHandler.SetSpaceLister(spaceIndex{repo: spaces.NewRepository(d.Scylla)})
 	d.App.Patch("/applications/:id/bot", requireAuth, usersHandler.PatchBotProfile)
 	d.App.Post("/applications/:id/bot/avatar", requireAuth, perUserLimiter(10, time.Minute), usersHandler.PostBotAvatar)
 	d.App.Post("/applications/:id/bot/banner", requireAuth, perUserLimiter(10, time.Minute), usersHandler.PostBotBanner)
@@ -92,6 +94,8 @@ func SetupUsersRoutes(d Deps) {
 	d.App.Get("/users/@me", middleware.RequireAuthScoped(sessionRepo, userRepo, oauth.ScopeIdentify, oauth.ScopeEmail), usersHandler.Me)
 	spaceHandler := spaces.NewHandler(spaces.NewService(spaces.NewRepository(d.Scylla), roomsRepo, userRepo, d.Redis, d.Config), d.Config)
 	d.App.Get("/users/@me/spaces", middleware.RequireAuthScoped(sessionRepo, userRepo, oauth.ScopeSpaces), spaceHandler.MySpaces)
+	mountMyConnections(d, sessionRepo, userRepo)
+	d.App.Get("/users/:id/mutuals", requireAuth, perUserLimiter(120, time.Minute), usersHandler.Mutuals)
 
 	// /users/@me - current user
 	me := d.App.Group("/users/@me", requireAuth)
@@ -162,4 +166,19 @@ func SetupUsersRoutes(d Deps) {
 	r.Delete("/:user_id", relHandler.Delete)
 	r.Delete("", relHandler.BulkDelete)
 	r.Patch("/:user_id", relHandler.Patch)
+}
+
+// spaceIndex lists an account's spaces from space_members' per-user index (users.SpaceLister).
+type spaceIndex struct{ repo spaces.Repository }
+
+func (s spaceIndex) SpaceIDsOf(ctx context.Context, userID int64) ([]int64, error) {
+	rows, err := s.repo.ListSpacesByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]int64, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.SpaceID)
+	}
+	return out, nil
 }
