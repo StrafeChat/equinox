@@ -18,4 +18,5 @@ func SetupRoutes(d Deps) {
 	SetupMediaRoutes(d)
 	SetupGifsRoutes(d)
 	SetupPushRoutes(d)
+	SetupConnectionsRoutes(d)
 }

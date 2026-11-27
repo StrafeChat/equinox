@@ -19,10 +19,13 @@ const (
 	ScopeSpaces     = "spaces"      // GET /users/@me/spaces: the spaces the account is in
 	ScopeSpacesJoin = "spaces.join" // a bot may add the account to a space (PUT /spaces/:id/members/:user_id)
 	ScopeBot        = "bot"         // install the application's bot into a space the user manages
+	// GET /users/@me/connections: the account's connections that are visible to everyone
+	// (never the ones it keeps to friends, shared spaces or itself).
+	ScopeConnections = "connections"
 )
 
 // AllScopes is every scope, in the order the URL generator lists them.
-var AllScopes = []string{ScopeIdentify, ScopeEmail, ScopeSpaces, ScopeSpacesJoin, ScopeBot}
+var AllScopes = []string{ScopeIdentify, ScopeEmail, ScopeSpaces, ScopeSpacesJoin, ScopeBot, ScopeConnections}
 
 const (
 	CodeTTL    = 10 * time.Minute

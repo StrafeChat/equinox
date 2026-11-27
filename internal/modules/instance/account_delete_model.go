@@ -90,6 +90,12 @@ type AccountPush interface {
 	PurgeUser(ctx context.Context, userID int64) (int, error)
 }
 
+// AccountConnections is the account's profile connections and their one-account claims
+// (connections.Service), so a freed identity can be connected again. Nil when not wired.
+type AccountConnections interface {
+	PurgeUser(ctx context.Context, userID int64) (int, error)
+}
+
 // AccountApps is the developer platform's part (applications.Service).
 type AccountApps interface {
 	ListByOwner(ctx context.Context, ownerID int64) ([]applications.Application, error)
@@ -125,6 +131,7 @@ type AccountDeletionDeps struct {
 	Devices       AccountDevices
 	OAuth         AccountOAuth
 	Push          AccountPush
+	Connections   AccountConnections
 	Apps          AccountApps
 	Voice         AccountVoice
 	Federation    AccountFederation

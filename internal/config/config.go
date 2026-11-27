@@ -32,8 +32,10 @@ type Config struct {
 	Gifs       GifsConfig
 	Media      MediaProxyConfig
 	Webhooks   WebhooksConfig
-	Database   DatabaseConfig
-	Log        LogConfig
+	// Connections is the profile connections (internal/modules/connections).
+	Connections ConnectionsConfig
+	Database    DatabaseConfig
+	Log         LogConfig
 }
 
 // MediaProxyConfig is the image proxy (internal/modules/media) that serves the external
@@ -189,6 +191,40 @@ type VoiceConfig struct {
 	InternalURL string
 	APIKey      string
 	APISecret   string
+}
+
+// ConnectionsConfig is profile connections. The proof providers (domain, fediverse, Bluesky)
+// need nothing here; GitHub and Discord are offered only with the operator's own OAuth app
+// (its callback is <APIBase>/connections/<provider>/callback). Never log the secrets.
+type ConnectionsConfig struct {
+	// APIBase is this API's public base URL, for OAuth callbacks and the AT Protocol client
+	// document: CONNECTIONS_PUBLIC_URL, else FEDERATION_PUBLIC_URL, else WEB_URL + "/api".
+	APIBase             string
+	GitHubClientID      string
+	GitHubClientSecret  string
+	DiscordClientID     string
+	DiscordClientSecret string
+	// PLCDirectory resolves Bluesky's did:plc identifiers (CONNECTIONS_PLC_DIRECTORY).
+	PLCDirectory string
+	// AllowPrivate lets verification fetch non-public addresses: development only.
+	AllowPrivate bool
+}
+
+func loadConnectionsConfig(webURL, federationURL string) ConnectionsConfig {
+	env := func(k string) string { return strings.TrimSpace(getEnvString(k, "")) }
+	base := firstNonEmpty(env("CONNECTIONS_PUBLIC_URL"), strings.TrimSpace(federationURL))
+	if base == "" && webURL != "" {
+		base = webURL + "/api"
+	}
+	return ConnectionsConfig{
+		APIBase:             strings.TrimRight(base, "/"),
+		GitHubClientID:      env("CONNECTIONS_GITHUB_CLIENT_ID"),
+		GitHubClientSecret:  env("CONNECTIONS_GITHUB_CLIENT_SECRET"),
+		DiscordClientID:     env("CONNECTIONS_DISCORD_CLIENT_ID"),
+		DiscordClientSecret: env("CONNECTIONS_DISCORD_CLIENT_SECRET"),
+		PLCDirectory:        firstNonEmpty(env("CONNECTIONS_PLC_DIRECTORY"), "https://plc.directory"),
+		AllowPrivate:        getEnvBool("CONNECTIONS_ALLOW_PRIVATE", false),
+	}
 }
 
 // GifsConfig holds the API keys of the GIF search providers the composer's picker offers.
@@ -586,6 +622,7 @@ func Load() (*Config, error) {
 	cfg.Push = loadPushConfig(cfg.App.WebURL, cfg.Federation.Domain)
 	cfg.Media = loadMediaProxyConfig()
 	cfg.Webhooks = loadWebhooksConfig(cfg.Mail.InstanceName)
+	cfg.Connections = loadConnectionsConfig(cfg.App.WebURL, cfg.Federation.PublicURL)
 
 	// The body limit has to fit the largest attachment plus multipart overhead, or uploads
 	// fail with a 413 before the attachment code ever sees them. Deriving it means raising
