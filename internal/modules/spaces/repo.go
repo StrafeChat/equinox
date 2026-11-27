@@ -9,6 +9,8 @@ import (
 	"github.com/gocql/gocql"
 	"github.com/scylladb/gocqlx/v3"
 	"github.com/scylladb/gocqlx/v3/table"
+
+	"github.com/StrafeChat/equinox/internal/db"
 )
 
 var spacesTable = table.New(table.Metadata{
@@ -264,11 +266,13 @@ func (r *repo) GetByIDs(ctx context.Context, ids []int64) ([]*Space, error) {
 		}
 	}
 	stmt := "SELECT " + strings.Join(spacesTable.Metadata().Columns, ", ") + " FROM spaces WHERE id IN ?"
-	q := r.session.Query(stmt, nil).WithContext(ctx).Bind(unique)
-	defer q.Release()
 	var rows []Space
-	if err := q.Select(&rows); err != nil {
-		return nil, err
+	for _, chunk := range db.Chunks(unique) {
+		var part []Space
+		if err := r.session.Query(stmt, nil).WithContext(ctx).Bind(chunk).SelectRelease(&part); err != nil {
+			return nil, err
+		}
+		rows = append(rows, part...)
 	}
 	byID := make(map[int64]*Space, len(rows))
 	for i := range rows {

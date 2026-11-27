@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/gocql/gocql"
+
+	"github.com/StrafeChat/equinox/internal/db"
 )
 
 // Threads: the rows behind a thread room - its own columns on rooms, its member list (both
@@ -166,16 +168,18 @@ func (r *repo) ThreadMessageCounts(ctx context.Context, roomIDs []int64) (map[in
 	if len(roomIDs) == 0 {
 		return out, nil
 	}
-	iter := r.session.Session.Query("SELECT room_id, message_count FROM thread_counters WHERE room_id IN ?", roomIDs).WithContext(ctx).Iter()
-	var rid, n int64
-	for iter.Scan(&rid, &n) {
-		if n < 0 {
-			n = 0
+	for _, chunk := range db.Chunks(roomIDs) {
+		iter := r.session.Session.Query("SELECT room_id, message_count FROM thread_counters WHERE room_id IN ?", chunk).WithContext(ctx).Iter()
+		var rid, n int64
+		for iter.Scan(&rid, &n) {
+			if n < 0 {
+				n = 0
+			}
+			out[rid] = n
 		}
-		out[rid] = n
-	}
-	if err := iter.Close(); err != nil {
-		return nil, err
+		if err := iter.Close(); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

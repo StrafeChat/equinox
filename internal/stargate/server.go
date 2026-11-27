@@ -219,6 +219,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		data, err := s.readyData.GetReadyData(ctx, user.ID)
 		cancel()
+		if err != nil {
+			// READY still goes out, without rooms, friends or spaces: say so, or an account
+			// whose READY always fails just looks empty.
+			logger.Err("stargate", err, map[string]any{"stage": "ready_data", "user_id": user.ID})
+		}
 		if err == nil && data != nil {
 			readyPayload.Rooms = data.Rooms
 			readyPayload.Relationships = data.Relationships

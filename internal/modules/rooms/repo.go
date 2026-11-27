@@ -9,6 +9,8 @@ import (
 	"github.com/scylladb/gocqlx/v3"
 	"github.com/scylladb/gocqlx/v3/qb"
 	"github.com/scylladb/gocqlx/v3/table"
+
+	"github.com/StrafeChat/equinox/internal/db"
 )
 
 var roomsTable = table.New(table.Metadata{
@@ -236,11 +238,13 @@ func (r *repo) GetByIDs(ctx context.Context, ids []int64) ([]*Room, error) {
 		}
 	}
 	stmt := "SELECT " + strings.Join(roomsTable.Metadata().Columns, ", ") + " FROM rooms WHERE id IN ?"
-	q := r.session.Query(stmt, nil).WithContext(ctx).Bind(unique)
-	defer q.Release()
 	var rows []Room
-	if err := q.Select(&rows); err != nil {
-		return nil, err
+	for _, chunk := range db.Chunks(unique) {
+		var part []Room
+		if err := r.session.Query(stmt, nil).WithContext(ctx).Bind(chunk).SelectRelease(&part); err != nil {
+			return nil, err
+		}
+		rows = append(rows, part...)
 	}
 	byID := make(map[int64]*Room, len(rows))
 	for i := range rows {

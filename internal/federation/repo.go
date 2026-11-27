@@ -8,6 +8,8 @@ import (
 	"github.com/gocql/gocql"
 	"github.com/scylladb/gocqlx/v3"
 	"github.com/scylladb/gocqlx/v3/table"
+
+	"github.com/StrafeChat/equinox/internal/db"
 )
 
 // RoomMapping ties a local room to its global identity.
@@ -202,12 +204,14 @@ func (r *repo) GetRoomMappings(ctx context.Context, roomIDs []int64) (map[int64]
 	if len(roomIDs) == 0 {
 		return out, nil
 	}
-	q := r.session.Query("SELECT room_id, origin_domain, origin_room_id, created_at FROM federated_rooms WHERE room_id IN ?", nil).
-		WithContext(ctx).Bind(roomIDs)
-	defer q.Release()
 	var rows []RoomMapping
-	if err := q.Select(&rows); err != nil {
-		return nil, err
+	for _, chunk := range db.Chunks(roomIDs) {
+		var part []RoomMapping
+		if err := r.session.Query("SELECT room_id, origin_domain, origin_room_id, created_at FROM federated_rooms WHERE room_id IN ?", nil).
+			WithContext(ctx).Bind(chunk).SelectRelease(&part); err != nil {
+			return nil, err
+		}
+		rows = append(rows, part...)
 	}
 	for i := range rows {
 		out[rows[i].RoomID] = &rows[i]

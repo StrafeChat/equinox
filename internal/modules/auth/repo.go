@@ -10,6 +10,7 @@ import (
 	"github.com/scylladb/gocqlx/v3"
 	"github.com/scylladb/gocqlx/v3/table"
 
+	"github.com/StrafeChat/equinox/internal/db"
 	"github.com/StrafeChat/equinox/internal/logger"
 )
 
@@ -271,11 +272,13 @@ func (r *scyllaUserRepo) GetByIDs(ctx context.Context, ids []int64) ([]*User, er
 		}
 	}
 	stmt := "SELECT " + strings.Join(userTable.Metadata().Columns, ", ") + " FROM users WHERE id IN ?"
-	q := r.session.Query(stmt, nil).WithContext(ctx).Bind(unique)
-	defer q.Release()
 	var rows []User
-	if err := q.Select(&rows); err != nil {
-		return nil, err
+	for _, chunk := range db.Chunks(unique) {
+		var part []User
+		if err := r.session.Query(stmt, nil).WithContext(ctx).Bind(chunk).SelectRelease(&part); err != nil {
+			return nil, err
+		}
+		rows = append(rows, part...)
 	}
 	// Build id->user map and reorder to match input (nil for missing users)
 	byID := make(map[int64]*User, len(rows))

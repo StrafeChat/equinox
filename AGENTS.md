@@ -87,6 +87,12 @@ Go identifiers, error strings, docs:
   ...) and map them to HTTP status in one central switch per module (see `spaceError` in
   `spaces/handler.go`, `reactionError` in `messages/handler_reactions.go`) instead of
   hand-rolling the mapping in every handler.
+- **`IN ?` lists go through `db.Chunks`.** ScyllaDB refuses a query whose partition-key
+  or clustering-key `IN` list holds more than 100 values (`db.MaxINValues`). A batched read
+  over a list that grows with an account (its rooms, the people in them, its spaces) that
+  skips the chunking works in tests and then fails outright for whoever crosses 100 first.
+  It did: past 100 rooms, `ListRooms` failed and READY went out with no PMs, friends or
+  unread state for that one account.
 - **Federation hooks**: services that touch cross-instance state implement a small
   `Federator` interface (`AfterMessageCreated`, etc.) — calls are best-effort and must
   never block or fail the local request.
