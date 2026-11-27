@@ -276,6 +276,15 @@ func (jc *jobCtx) author(ctx context.Context, userID int64) *Author {
 	return a
 }
 
+// messageAuthor is author for a message job: a webhook's message names itself (SenderName)
+// and has no user to look up.
+func (jc *jobCtx) messageAuthor(ctx context.Context, m *messageJob) *Author {
+	if m.SenderName != "" {
+		return &Author{ID: formatID(m.Sender), Name: m.SenderName, Webhook: true}
+	}
+	return jc.author(ctx, m.Sender)
+}
+
 // httpURL: the device loads the avatar itself, so only a web URL is worth sending.
 func httpURL(s string) bool {
 	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")
@@ -302,7 +311,7 @@ func (jc *jobCtx) messagePayload(ctx context.Context, recipient int64, preview, 
 	p := Payload{
 		V: PayloadVersion, T: TypeMessage, UID: formatID(recipient), TS: j.TS,
 		RoomID: formatID(jc.room.ID), RoomType: jc.room.Type, MessageID: formatID(m.ID),
-		Author:    jc.author(ctx, m.Sender),
+		Author:    jc.messageAuthor(ctx, m),
 		RoomName:  jc.conversationName(ctx, recipient),
 		Encrypted: m.E2EE,
 		Attach:    m.Attachments,

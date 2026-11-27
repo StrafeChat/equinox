@@ -966,7 +966,16 @@ func (s *Service) messageEvent(ctx context.Context, ref RoomRef, m *messages.Mes
 	if m.SenderDeviceID != 0 {
 		ev.SenderDeviceID = id.Format(m.SenderDeviceID)
 	}
-	if m.SenderID != 0 {
+	if q := m.Masquerade(); q != nil && m.WebhookID != nil {
+		ev.Masquerade = &MasqueradeWire{Kind: q.Kind, Name: q.Name, Avatar: q.Avatar, Colour: q.Colour}
+		if m.IsWebhookMessage() {
+			ev.Webhook = &WebhookRef{ID: id.Format(*m.WebhookID), Name: q.WebhookName}
+		} else if q.Kind == messages.MasqueradeBridge {
+			ev.Masquerade.Bridge = &BridgeWire{ID: q.Bridge, Name: q.WebhookName, Platform: q.Platform, PlatformName: q.PlatformName,
+				PuppetID: q.Puppet, ExternalBot: q.ExternalBot, ProfileURL: q.ProfileURL}
+		}
+	}
+	if m.SenderID != 0 && !m.IsWebhookMessage() {
 		sender, err := s.users.GetByID(ctx, m.SenderID)
 		switch {
 		case sender != nil:
@@ -1151,6 +1160,32 @@ func (s *Service) AfterReactionAdded(ctx context.Context, roomID int64, particip
 func (s *Service) AfterReactionRemoved(ctx context.Context, roomID int64, participants []int64, msgID, userID int64, emoji string) {
 	s.relayReaction(ctx, "/rooms/reactions/delete", roomID, participants, msgID, userID, emoji)
 }
+
+// AfterPuppetReaction relays a bridged person's reaction (or its withdrawal) to the mirrors of
+// a channel hosted here, naming the puppet instead of a user. Bridges live on a space's origin,
+// so nothing else ever relays one.
+func (s *Service) AfterPuppetReaction(ctx context.Context, roomID int64, participants []int64, msgID int64, p messages.PuppetRef, emoji string, remove bool) {
+	targets, _ := s.relayTargets(ctx, roomID, participants)
+	if len(targets) == 0 {
+		return
+	}
+	ref, err := s.roomRef(ctx, roomID)
+	if err != nil {
+		return
+	}
+	path := "/rooms/reactions"
+	if remove {
+		path = "/rooms/reactions/delete"
+	}
+	body := ReactionEvent{Room: ref, Message: s.messageRef(ctx, roomID, msgID), Emoji: emoji, EmojiRef: s.emojiRefFor(ctx, emoji),
+		Puppet: &PuppetWire{BridgeID: id.Format(p.BridgeID), PuppetID: id.Format(p.PuppetID), Name: p.Name, Avatar: p.Avatar, Platform: p.Platform, PlatformName: p.PlatformName}}
+	s.fanOut(ctx, targets, http.MethodPost, path, body)
+}
+
+// SetBridgeFeed hands the bridges' feed to the messages service federation writes through: a
+// member of another instance deleting a message in a space hosted here (a moderator removing a
+// bridged one) must reach the bridges too. Their own messages never go on a feed (D-8).
+func (s *Service) SetBridgeFeed(f messages.BridgeFeed) { s.msgSvc.SetBridgeFeed(f) }
 
 // ---- pins (messages.Federator) ----------------------------------------------------------
 

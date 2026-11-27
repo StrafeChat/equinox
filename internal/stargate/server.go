@@ -226,6 +226,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			readyPayload.SpaceRooms = data.SpaceRooms
 			readyPayload.VoiceStates = data.VoiceStates
 			readyPayload.Calls = data.Calls
+			if user.Bot {
+				readyPayload.Bridges = data.Bridges
+			}
 			// A bot is subscribed to everything it can see from the start, so a bot
 			// program is "connect, read READY, handle events" with no subscribe
 			// bookkeeping. Browser clients keep managing their own subscriptions (they

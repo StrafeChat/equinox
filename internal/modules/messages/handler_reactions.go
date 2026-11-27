@@ -93,13 +93,18 @@ func (h *Handler) ListReactors(c fiber.Ctx) error {
 	if !ok {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": ErrInvalidReaction.Error()})
 	}
-	users, err := h.svc.ListReactors(c.Context(), user.ID, roomID, msgID, emoji)
+	users, puppets, err := h.svc.ListReactorsWithPuppets(c.Context(), user.ID, roomID, msgID, emoji)
 	if err != nil {
 		return reactionError(c, err, roomID)
 	}
 	out := make([]fiber.Map, 0, len(users))
 	for _, u := range users {
-		out = append(out, userSummary(u))
+		row := userSummary(u)
+		// A bridged person: never a member to resolve, always shown with their platform.
+		if p, ok := puppets[u.ID]; ok && row != nil {
+			row["puppet"] = PuppetJSON(p)
+		}
+		out = append(out, row)
 	}
 	return c.JSON(out)
 }

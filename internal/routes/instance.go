@@ -35,6 +35,8 @@ func newInstanceService(d Deps, userRepo auth.UserRepository, sessionRepo auth.S
 		// A takedown is relayed like an owner's delete, and refused on a mirror.
 		spaceSvc.SetFederator(d.Federation)
 	}
+	// A takedown removes the space's webhooks with its rooms.
+	spaceSvc.SetWebhookHooks(newWebhookHooks(d, roomRepo, spaceSvc, userRepo))
 	msgRepo := messages.NewRepository(d.Scylla)
 	roomsSvc := rooms.NewService(roomRepo, userRepo, d.Redis, d.Config, nil, spaceSvc)
 	msgsSvc := messages.NewService(msgRepo, roomRepo, userRepo, d.Redis, d.Config, spaceSvc)

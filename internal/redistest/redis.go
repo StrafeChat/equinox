@@ -268,13 +268,16 @@ func (r *Redis) run(cmd redis.Cmder) {
 			}
 		}
 		cmd.(*redis.IntCmd).SetVal(n)
-	case "incrby", "decrby":
+	case "incr", "incrby", "decrby":
 		n, err := strconv.ParseInt(r.strs[key], 10, 64)
 		if _, ok := r.strs[key]; ok && err != nil {
 			cmd.SetErr(errors.New("ERR value is not an integer or out of range"))
 			return
 		}
-		by, _ := strconv.ParseInt(text(args[2]), 10, 64)
+		by := int64(1)
+		if len(args) > 2 {
+			by, _ = strconv.ParseInt(text(args[2]), 10, 64)
+		}
 		if strings.EqualFold(cmd.Name(), "decrby") {
 			by = -by
 		}
@@ -283,6 +286,23 @@ func (r *Redis) run(cmd redis.Cmder) {
 		cmd.(*redis.IntCmd).SetVal(n)
 	case "expire":
 		cmd.(*redis.BoolCmd).SetVal(true)
+	case "pexpire":
+		// Recorded, never counted down (nothing expires on its own here).
+		if n, err := strconv.ParseInt(text(args[2]), 10, 64); err == nil {
+			r.ttls[key] = time.Duration(n) * time.Millisecond
+		}
+		cmd.(*redis.BoolCmd).SetVal(true)
+	case "pttl":
+		ttl, ok := r.ttls[key]
+		_, exists := r.strs[key]
+		switch {
+		case !exists:
+			cmd.(*redis.DurationCmd).SetVal(-2)
+		case !ok:
+			cmd.(*redis.DurationCmd).SetVal(-1)
+		default:
+			cmd.(*redis.DurationCmd).SetVal(ttl)
+		}
 	case "sadd":
 		if r.sets[key] == nil {
 			r.sets[key] = map[string]bool{}

@@ -79,7 +79,9 @@ type job struct {
 type messageJob struct {
 	ID     int64 `json:"id"`
 	Sender int64 `json:"a"`
-	E2EE   bool  `json:"e,omitempty"`
+	// SenderName: a webhook's posted-as name (Message.SenderName).
+	SenderName string `json:"an,omitempty"`
+	E2EE       bool   `json:"e,omitempty"`
 	// Text is the plaintext of a non-E2EE message, for the preview; never set for an
 	// end-to-end encrypted room (the server has no plaintext there).
 	Text        string  `json:"x,omitempty"`
@@ -148,9 +150,12 @@ type Message struct {
 	RoomType int
 	SpaceID  int64 // 0 outside a space
 	// E2EE: the room is end-to-end encrypted; Text must then be empty.
-	E2EE        bool
-	ID          int64
-	SenderID    int64
+	E2EE     bool
+	ID       int64
+	SenderID int64
+	// SenderName is set for a webhook's message: the name it posted as (there is no user to
+	// look up behind SenderID).
+	SenderName  string
 	Text        string
 	Attachments int
 	// Mentioned is everyone the message mentions directly or through a role; Everyone is
@@ -195,7 +200,7 @@ func EnqueueMessage(ctx context.Context, rdb *redis.Client, m Message, participa
 	enqueue(ctx, rdb, &job{
 		T: TypeMessage, Users: users, Room: m.RoomID, RoomType: m.RoomType, Space: m.SpaceID, TS: ts.UnixMilli(),
 		Message: &messageJob{
-			ID: m.ID, Sender: m.SenderID, E2EE: m.E2EE, Text: text, Attachments: m.Attachments,
+			ID: m.ID, Sender: m.SenderID, SenderName: m.SenderName, E2EE: m.E2EE, Text: text, Attachments: m.Attachments,
 			Mentioned: mentioned, Everyone: m.Everyone,
 		},
 	})

@@ -29,6 +29,16 @@ var (
 func SetBotResolver(r BotResolver)     { botResolver = r }
 func SetOAuthResolver(r OAuthResolver) { oauthResolver = r }
 
+// ResolveBot is the bot account behind a raw bot token, for a route that takes one outside
+// RequireAuth (a webhook execute by the bot that owns the webhook). Nil when the token is not
+// a live bot token or bot tokens are not enabled.
+func ResolveBot(ctx context.Context, rawToken string) (*auth.User, error) {
+	if botResolver == nil || strings.TrimSpace(rawToken) == "" {
+		return nil, nil
+	}
+	return botResolver(ctx, strings.TrimSpace(rawToken))
+}
+
 // LocalsKeyScopes holds the OAuth2 scopes ([]string) a request was authorised with. Absent
 // for session and bot auth, which are unscoped (full account / full bot access).
 const LocalsKeyScopes = "oauth_scopes"

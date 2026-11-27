@@ -1122,3 +1122,55 @@ func TestAMirrorServesNothingTheOriginRefused(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A webhook's message comes from the space's origin with no sender: a current mirror stores it
+// under the webhook's id with the identity it was posted as, held to the reserved names.
+func TestAWebhookMessageFromTheOrigin(t *testing.T) {
+	m := msgMirror(t, fiber.New())
+	ev := m.event(903, rpMemberB, "build passed")
+	ev.Sender = nil
+	ev.Webhook = &WebhookRef{ID: "777", Name: "CI"}
+	ev.Masquerade = &MasqueradeWire{Kind: "webhook", Name: "Builds", Avatar: "https://cdn.a.example/webhooks/777/a.png"}
+	if _, err := m.s.applyMessageEvent(context.Background(), "a.example", m.sc, ev); err != nil {
+		t.Fatal(err)
+	}
+	got := m.store.stored[903]
+	if got == nil || !got.IsWebhookMessage() || got.SenderID != 777 {
+		t.Fatalf("stored %+v", got)
+	}
+	q := got.Masquerade()
+	if q == nil || q.Name != "Builds" || q.WebhookName != "CI" || q.Avatar != "https://cdn.a.example/webhooks/777/a.png" {
+		t.Fatalf("masquerade %+v", q)
+	}
+
+	// A reserved name is replaced, the message kept; a non-https avatar is dropped.
+	ev = m.event(904, rpMemberB, "hi")
+	ev.Sender = nil
+	ev.Webhook = &WebhookRef{ID: "777"}
+	ev.Masquerade = &MasqueradeWire{Kind: "webhook", Name: "ＳＹＳＴＥＭ", Avatar: "javascript:alert(1)"}
+	if _, err := m.s.applyMessageEvent(context.Background(), "a.example", m.sc, ev); err != nil {
+		t.Fatal(err)
+	}
+	if q := m.store.stored[904].Masquerade(); q.Name != "Webhook" || q.Avatar != "" {
+		t.Errorf("reserved name kept: %+v", q)
+	}
+
+	// The relayed form round-trips: what the origin sends is what a mirror reads.
+	wire := m.s.messageEvent(context.Background(), ev.Room, got, nil)
+	if wire.Sender != nil || wire.Webhook == nil || wire.Webhook.ID != "777" || wire.Masquerade == nil || wire.Masquerade.Name != "Builds" {
+		t.Errorf("wire form %+v", wire)
+	}
+}
+
+func TestAWebhookMessageOnlyFromTheOrigin(t *testing.T) {
+	m := msgMirror(t, fiber.New())
+	ev := m.event(905, rpMemberB, "spoof")
+	ev.Sender = nil
+	ev.Webhook = &WebhookRef{ID: "777"}
+	if _, err := m.s.applyMessageEvent(context.Background(), "c.example", m.sc, ev); err == nil {
+		t.Fatal("a webhook message from an instance that is not the origin was stored")
+	}
+	if len(m.store.stored) != 0 {
+		t.Fatalf("stored %+v", m.store.stored)
+	}
+}

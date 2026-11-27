@@ -104,6 +104,9 @@ func (s *Service) AddReaction(ctx context.Context, userID, roomID, msgID int64, 
 	if s.federator != nil {
 		s.federator.AfterReactionAdded(ctx, roomID, participants, msgID, userID, emoji)
 	}
+	if s.bridgeFeed != nil {
+		s.bridgeFeed.ReactionChanged(ctx, room, msgID, userID, emoji, nil, true)
+	}
 	existing = append(existing, Reaction{RoomID: roomID, MessageID: msgID, Emoji: emoji, UserID: userID, CreatedAt: time.Now().UTC()})
 	return summarize(existing, userID), nil
 }
@@ -131,6 +134,9 @@ func (s *Service) RemoveReaction(ctx context.Context, userID, roomID, msgID int6
 	s.publishReaction(ctx, room, "MESSAGE_REACTION_REMOVE", roomID, msgID, userID, emoji)
 	if s.federator != nil {
 		s.federator.AfterReactionRemoved(ctx, roomID, participants, msgID, userID, emoji)
+	}
+	if s.bridgeFeed != nil {
+		s.bridgeFeed.ReactionChanged(ctx, room, msgID, userID, emoji, nil, false)
 	}
 	remaining, err := s.repo.ListReactions(ctx, roomID, msgID)
 	if err != nil {
@@ -203,16 +209,23 @@ func (s *Service) ReactionsForMessages(ctx context.Context, roomID int64, messag
 // ListReactors returns the profiles of everyone who reacted to a message with a specific
 // emoji - the "N, M and 3 others reacted with 👍" tooltip.
 func (s *Service) ListReactors(ctx context.Context, userID, roomID, msgID int64, rawEmoji string) ([]*auth.User, error) {
+	list, _, err := s.ListReactorsWithPuppets(ctx, userID, roomID, msgID, rawEmoji)
+	return list, err
+}
+
+// ListReactorsWithPuppets is ListReactors with the bridged people among the reactors named:
+// their entries are bot-flagged users with the puppet's id and name, and the map says which.
+func (s *Service) ListReactorsWithPuppets(ctx context.Context, userID, roomID, msgID int64, rawEmoji string) ([]*auth.User, map[int64]PuppetRef, error) {
 	emoji, err := ValidateReactionEmoji(rawEmoji)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, _, err := s.authorize(ctx, userID, roomID, permissions.PermViewRoom, permissions.PermReadMessageHistory); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows, err := s.repo.ListReactions(ctx, roomID, msgID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var reactorIDs []int64
 	for _, r := range rows {
@@ -221,13 +234,14 @@ func (s *Service) ListReactors(ctx context.Context, userID, roomID, msgID int64,
 		}
 	}
 	if len(reactorIDs) == 0 || s.userRepo == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	users, err := s.userRepo.GetByIDs(ctx, reactorIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return reactorUsers(reactorIDs, users), nil
+	list, puppets := s.puppetUsers(ctx, reactorUsers(reactorIDs, users))
+	return list, puppets, nil
 }
 
 // reactorUsers pairs each reactor id with its account, in order. A reaction outlives its

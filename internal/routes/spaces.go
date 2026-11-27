@@ -34,6 +34,8 @@ func SetupSpacesRoutes(d Deps) {
 		spaceSvc.SetRoomRemovedHook(ev.OnSpaceRoomRemoved)
 		spaceSvc.SetRoomAccessLostHook(ev.OnRoomAccessLost)
 	}
+	// A room's webhooks stop while it is end-to-end encrypted and go when it is deleted.
+	spaceSvc.SetWebhookHooks(newWebhookHooks(d, roomRepo, spaceSvc, userRepo))
 	// Daily birthday greetings for opted-in members in spaces that set a birthday channel.
 	spaceSvc.StartBirthdayWorker(context.Background())
 	// Attach Files is a newer bit: grant it wherever Send Messages already was so members of
@@ -83,6 +85,10 @@ func SetupSpacesRoutes(d Deps) {
 	r.Get("/:id/audit-log", spaceHandler.ListAuditLog)
 	r.Get("/:id/emojis", spaceHandler.ListEmojis)
 	r.Post("/:id/emojis", perUserLimiter(10, time.Minute), spaceHandler.PostEmoji)
+	// Bulk upload: up to spaces.MaxEmojiBulkFiles images a request on a budget of its own,
+	// so filling a space's 50 slots takes one minute rather than five, without loosening the
+	// single route.
+	r.Post("/:id/emojis/bulk", perUserLimiter(5, time.Minute), spaceHandler.PostEmojisBulk)
 	r.Patch("/:id/emojis/:emojiId", spaceHandler.PatchEmoji)
 	r.Delete("/:id/emojis/:emojiId", spaceHandler.DeleteEmoji)
 

@@ -15,6 +15,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 )
 
@@ -152,12 +153,20 @@ func (h *Handler) Authorize(c fiber.Ctx) error {
 		State        string    `json:"state"`
 		ResponseType string    `json:"response_type"`
 		SpaceID      flexInt64 `json:"space_id"`
-		Permissions  flexInt64 `json:"permissions"`
+		// A decimal string is the full mask; a JSON number the legacy 31-bit form
+		// (permissions.Input; an install has nothing stored, so it is the low 31 bits).
+		Permissions permissions.Input `json:"permissions"`
 		// PKCE (optional): passed straight through from the authorization URL.
 		CodeChallenge       string `json:"code_challenge"`
 		CodeChallengeMethod string `json:"code_challenge_method"`
 	}
-	if len(c.Body()) == 0 || json.Unmarshal(c.Body(), &in) != nil {
+	if len(c.Body()) == 0 {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid_request"})
+	}
+	if err := json.Unmarshal(c.Body(), &in); err != nil {
+		if errors.Is(err, permissions.ErrUnknownBits) {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid_request", "error_description": "unknown permission bits", "code": "unknown_permission_bits"})
+		}
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid_request"})
 	}
 	if in.ResponseType != "code" {
@@ -167,7 +176,7 @@ func (h *Handler) Authorize(c fiber.Ctx) error {
 	if err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid_client"})
 	}
-	res, err := h.svc.Authorize(c.Context(), user.ID, clientID, in.RedirectURI, in.Scope, int64(in.SpaceID), int64(in.Permissions), in.CodeChallenge, in.CodeChallengeMethod)
+	res, err := h.svc.Authorize(c.Context(), user.ID, clientID, in.RedirectURI, in.Scope, int64(in.SpaceID), in.Permissions.Resolve(0), in.CodeChallenge, in.CodeChallengeMethod)
 	if err != nil {
 		return oauthError(c, err)
 	}

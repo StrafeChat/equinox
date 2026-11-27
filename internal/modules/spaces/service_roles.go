@@ -191,7 +191,9 @@ func (s *Service) CreateSpaceRole(ctx context.Context, actorID, spaceID int64, i
 	if !validRoleName(name) {
 		return nil, ErrInvalidRoleName
 	}
-	if err := s.checkGrant(ctx, actorID, spaceID, in.Permissions); err != nil {
+	// A create has no stored value: a legacy (number) write is its low 31 bits.
+	perms := in.Permissions.Resolve(0)
+	if err := s.checkGrant(ctx, actorID, spaceID, perms); err != nil {
 		return nil, err
 	}
 	sp, err := s.repo.GetByID(ctx, spaceID)
@@ -227,7 +229,7 @@ func (s *Service) CreateSpaceRole(ctx context.Context, actorID, spaceID int64, i
 		SpaceID:     spaceID,
 		ID:          id.Next(),
 		Name:        name,
-		Permissions: in.Permissions,
+		Permissions: perms,
 		Position:    1,
 		Color:       in.Color,
 		Hoist:       in.Hoist,
@@ -333,10 +335,13 @@ func (s *Service) UpdateSpaceRole(ctx context.Context, actorID, spaceID, roleID 
 		// Applies to @everyone too - that role is exempt from the hierarchy check above,
 		// so this is the only thing stopping a Manage Roles holder from granting
 		// Administrator to every member, themselves included.
-		if err := s.checkGrant(ctx, actorID, spaceID, *in.Permissions); err != nil {
+		// A legacy (number) write from a client that cannot hold bits 31 and up keeps the
+		// role's stored bits there (permissions.Input).
+		perms := in.Permissions.Resolve(role.Permissions)
+		if err := s.checkGrant(ctx, actorID, spaceID, perms); err != nil {
 			return nil, err
 		}
-		role.Permissions = *in.Permissions
+		role.Permissions = perms
 	}
 	if in.Color != nil {
 		role.Color = *in.Color
@@ -845,7 +850,19 @@ func (s *Service) PutRoomRoleOverride(ctx context.Context, actorID, spaceID, roo
 	if err != nil || r == nil {
 		return ErrRoleNotFound
 	}
-	allow, deny, err := s.checkOverrideGrant(ctx, actorID, spaceID, roomID, in.Allow, in.Deny)
+	var curAllow, curDeny int64
+	if in.Allow.Legacy || in.Deny.Legacy {
+		existing, err := s.repo.ListRoomRoleOverrides(ctx, spaceID, roomID)
+		if err != nil {
+			return err
+		}
+		for i := range existing {
+			if existing[i].RoleID == roleID {
+				curAllow, curDeny = existing[i].Allow, existing[i].Deny
+			}
+		}
+	}
+	allow, deny, err := s.checkOverrideGrant(ctx, actorID, spaceID, roomID, in.Allow.Resolve(curAllow), in.Deny.Resolve(curDeny))
 	if err != nil {
 		return err
 	}
@@ -894,7 +911,19 @@ func (s *Service) PutRoomUserOverride(ctx context.Context, actorID, spaceID, roo
 	if member == nil {
 		return ErrNotMember
 	}
-	allow, deny, err := s.checkOverrideGrant(ctx, actorID, spaceID, roomID, in.Allow, in.Deny)
+	var curAllow, curDeny int64
+	if in.Allow.Legacy || in.Deny.Legacy {
+		existing, err := s.repo.ListRoomUserOverrides(ctx, spaceID, roomID)
+		if err != nil {
+			return err
+		}
+		for i := range existing {
+			if existing[i].UserID == targetUserID {
+				curAllow, curDeny = existing[i].Allow, existing[i].Deny
+			}
+		}
+	}
+	allow, deny, err := s.checkOverrideGrant(ctx, actorID, spaceID, roomID, in.Allow.Resolve(curAllow), in.Deny.Resolve(curDeny))
 	if err != nil {
 		return err
 	}
@@ -929,7 +958,7 @@ func (s *Service) DeleteRoomRoleOverride(ctx context.Context, actorID, spaceID, 
 	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
 		return err
 	} else if origin != "" {
-		return s.fed.RemoteOverride(ctx, origin, spaceID, actor, roomID, roleID, 0, 0, 0, true)
+		return s.fed.RemoteOverride(ctx, origin, spaceID, actor, roomID, roleID, 0, permissions.Input{}, permissions.Input{}, true)
 	}
 	if err := s.canManageRoles(ctx, actorID, spaceID); err != nil {
 		return err
@@ -977,7 +1006,7 @@ func (s *Service) DeleteRoomUserOverride(ctx context.Context, actorID, spaceID, 
 	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
 		return err
 	} else if origin != "" {
-		return s.fed.RemoteOverride(ctx, origin, spaceID, actor, roomID, 0, targetUserID, 0, 0, true)
+		return s.fed.RemoteOverride(ctx, origin, spaceID, actor, roomID, 0, targetUserID, permissions.Input{}, permissions.Input{}, true)
 	}
 	if err := s.canManageRoles(ctx, actorID, spaceID); err != nil {
 		return err
@@ -1096,6 +1125,9 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 				return err
 			}
 			e2eeTurnedOn = *in.E2EEEnabled
+			if s.webhooks != nil {
+				s.webhooks.RoomEncryptionChanged(ctx, spaceID, roomID, *in.E2EEEnabled)
+			}
 		}
 	}
 

@@ -51,7 +51,17 @@ Go identifiers, error strings, docs:
   `authorize()`/`EffectiveChannelPermissions` helper rather than hand-rolling a check.
   Some bits (e.g. `PermAddReactions`, `PermUseExternalEmojis`) are pre-declared ahead of
   the feature that enforces them — check `bits.go` before assuming a permission doesn't
-  exist yet.
+  exist yet. **Bits 31 and up** (Manage Webhooks 31, Masquerade 32) are past what a client
+  doing 32-bit bitwise maths can hold, so every endpoint that *writes* a permission value
+  (role create/update, room role/user overrides, the OAuth2 `bot` authorize) decodes it as a
+  `permissions.Input`: a decimal **string** is the full value (known bits only, else 400
+  `unknown_permission_bits`), a JSON **number** is the legacy form - only its low 31 bits
+  count and the stored value's bits 31+ are kept (`Input.Resolve(stored)`), so an old client
+  saving a role can never strip a bit it cannot see. Responses stay numbers (exact below
+  2^53). Federation forwards (`role.create`, `role.update`, `override.put`, `bot.install`)
+  carry the number (low 31 bits, all an older origin reads) plus a `*_full` decimal string
+  that a current origin prefers (`federation/perm_wire.go`). A new write path takes
+  `permissions.Input`, never a bare int64.
 - **Audit log**: every moderator-facing mutation (kick, ban, role/room/emoji/invite
   changes) calls `s.audit(ctx, spaceID, actorID, ActionType, targetID, changes, reason)`
   (`internal/modules/spaces/audit.go`) — best-effort, logs on failure, never blocks the
@@ -240,6 +250,75 @@ Go identifiers, error strings, docs:
   bound. A message written with embeds warms its images in the background (bounded) and
   writes the sizes learned back with a compare-and-set.
   Proxy URLs are computed at serialize time and never stored.
+- **Room webhooks (`internal/modules/webhooks`, messages in `messages/webhook.go`)**:
+  Discord-compatible incoming webhooks for a space's text rooms (and a voice room's text),
+  made with **Manage Webhooks** (bit 31, room-scoped) or managed by the bot of the
+  application that created one. The token is `swh_` + 32 random bytes, stored only as
+  `hex(sha256(token))`, shown in the answers to create and to `POST /webhooks/:id/token` and
+  nowhere else (lists and gets never carry it). Execute is `POST /webhooks/:id` with
+  `Authorization: Webhook <token>` (preferred: keeps it out of URLs), the token in the path as
+  Discord has it, or `Authorization: Bot` of the owning bot; the token routes
+  (`GET/PATCH/DELETE /webhooks/:id/:token`, `.../messages/:message_id`) work the same way.
+  `middleware.RedactPath` rewrites `/webhooks/<id>/<token>` before anything logs a path.
+  Budgets are Redis counters (`WEBHOOK_RATE` 5/2s per webhook, `WEBHOOK_ROOM_RATE` 30/10s
+  per room, 30 failed tokens a minute per address, 30 message edits/deletes a minute), and
+  `WEBHOOKS_PER_ROOM` / `WEBHOOKS_PER_SPACE` (15 / 200) cap how many exist. A webhook's
+  message is an ordinary message row with `webhook_id` set, **`sender_id` equal to it** and a
+  `masquerade` snapshot (the name and avatar source URL it posted as): `sender_id` is a user
+  id unless it equals `webhook_id` (`Message.IsWebhookMessage`), and every place that turns a
+  sender into a user checks that first (serializers give Discord's `author` with `bot: true,
+  webhook: true`; push names it; read state, thread auto-join and the federation sender
+  skip it). It skips membership, slowmode, verification and automod (Discord's rule) but
+  never the room rules: never in an end-to-end encrypted room (refused at create with 409,
+  at execute with 403 `room_encrypted`; turning encryption on stops a room's webhooks,
+  `spaces.WebhookHooks`), never a PM, never a channel hosted on another instance. Pings go
+  through Discord's `allowed_mentions`, and `@everyone`/`@here`/roles notify only when the
+  webhook's `mass_mentions` was turned on by someone holding Mention Everyone. Names (the
+  webhook's and a per-message `username`) pass `internal/masquerade`: no reserved, staff or
+  role names, compared on a confusable-folded skeleton. Every mutation is audit-logged
+  (`webhook_*`; with the token itself, actor 0 and `via: token`) and fires
+  `WEBHOOKS_UPDATE` on the room. Webhooks live on the space's origin; a mirror stores their
+  messages from the relay (`MessageEvent.webhook` / `.masquerade`, accepted only from the
+  origin; older mirrors refuse them, see FEDERATION.md). The same table, columns and
+  `Masquerade` type are where bridges (type 4, Masquerade bit 32) plug in.
+- **Bridges / masquerade (`webhooks/bridge_*.go`, messages in `messages/bridge.go`)**: a
+  bridge is a `webhooks` row of type 4 that a **bot** drives (P2: bot-driven only; `sbr_`
+  token bridges are a later phase), created by that bot with Manage Webhooks **and**
+  Masquerade in a plaintext space text room (never a thread, a voice room, a PM or an
+  encrypted room; 3 per room / 20 per space, inside the webhook caps). A room not everyone
+  can view needs `acknowledge_private` (409 `private_room_ack_required` with `audience`), and
+  a room that narrows pauses its bridges (`became_private`). Every driver request rechecks
+  View + Send + Masquerade from the snapshot: losing one pauses the bridge
+  (`driver_lost_permission`) and regaining it resumes it. The bot posts *as a puppet*
+  (`POST /bridges/:id/messages` with `external_user` + `external_message_id`, claimed with a
+  lightweight transaction so a retry is a `duplicate`, never a second message): the row's
+  `sender_id` is the **bot**, `webhook_id` the bridge, `masquerade` `{k: bridge, name,
+  avatar, bridge, puppet, platform, ...}`; external user ids are never in any reader's JSON.
+  A puppet is held to what @everyone may do in the room (send, files, embeds, reactions),
+  slowmode and automod per puppet (`slow:<room>:p<puppet>`), never pings anyone but the
+  replied-to person (`reply_pings`), and names pass `internal/masquerade` (reserved, staff,
+  role names refused; a member's name allowed with `masquerade.lookalike`). Puppets and the
+  id map are written `USING TTL` (`BRIDGE_PUPPET_TTL_DAYS` 90, refreshed on use;
+  `BRIDGE_MAP_TTL_DAYS` 30), blocks (`bridge_blocks`, Kick Members or Manage Messages) are by
+  external id so they outlive the puppet. The driver's feed (`BRIDGE_MESSAGE_*`,
+  `BRIDGE_REACTION_*`, `BRIDGE_OPTOUT`, `BRIDGE_PUPPET_*`, `BRIDGE_CREATE/UPDATE/DELETE`
+  with the full object) goes on **the driving bot's own user channel**
+  (`PublishToUserIn`), already filtered by `messages.BridgeFeed`: never the bridge's own
+  messages, other bridges' or bots' unless the settings say so, threads, system messages,
+  members of other instances (fail closed), or anyone whose consent says no. Consent
+  (`bridge_consent` table, `users.bridge_consent`, `spaces.bridge_consent_mode`, cached in a
+  Redis hash per space) is: per-space choice, else the account default if "deny", else the
+  space's mode (opt-out by default, Manage Space may switch to opt-in, audit-logged); going to
+  "deny" sends `BRIDGE_OPTOUT` with the mapped copies so the driver can delete them. Room
+  viewers get `BRIDGE_CREATE/UPDATE/DELETE` with the public summary, room objects carry
+  `bridges`, and create/delete leave `bridge_created` / `bridge_deleted` notices (payload
+  `actor_id, bridge_id, bridge_name, platform, platform_name?, remote_name?, driver_id,
+  driver_name`). Reactor lists and `MESSAGE_REACTION_*` name a puppet with a `puppet`
+  block (`bridge_id, puppet_id, platform, platform_name`). Every bridge, puppet-block and
+  consent-mode change is audit-logged with the target's name in `changes.name`. The bot
+  leaving the space (or its application going) deletes its bridges. Federation: bridges are
+  the origin's; mirrors take the masquerade and puppet reactions only from it (FEDERATION.md
+  "Bridged messages").
 - **One-shot data fixes** (`spaces/backfill.go`): claim a name in `data_migrations` with
   `ClaimDataMigration` (a lightweight transaction), do the work, release the claim on
   failure. CQL migrations cannot express "OR a bit into every existing row"; this can.

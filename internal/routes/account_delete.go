@@ -38,6 +38,7 @@ func wireAccountDeletion(d Deps, svc *instance.Service, userRepo auth.UserReposi
 
 	spaceSvc := spaces.NewService(spaces.NewRepository(d.Scylla), roomRepo, userRepo, d.Redis, d.Config)
 	spaceSvc.SetSystemMessenger(spaces.SystemMessenger(onSystemEvent))
+	spaceSvc.SetWebhookHooks(newWebhookHooks(d, roomRepo, spaceSvc, userRepo))
 	roomSvc := rooms.NewService(roomRepo, userRepo, d.Redis, d.Config, onSystemEvent, spaceSvc)
 	if d.Federation != nil {
 		spaceSvc.SetFederator(d.Federation)

@@ -187,6 +187,9 @@ type Author struct {
 	ID     string `json:"id"`
 	Name   string `json:"n"`
 	Avatar string `json:"av,omitempty"`
+	// Webhook: the message was posted by a webhook under Name (the client labels it so);
+	// ID is the webhook's, not a user's.
+	Webhook bool `json:"wh,omitempty"`
 }
 
 // Payload is the plaintext inside the encrypted Web Push body. Field names are short on

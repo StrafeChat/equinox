@@ -418,6 +418,14 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 			return nil, err
 		}
 		msg.SenderID = sender.ID
+		if ev.Masquerade != nil && ev.Masquerade.Kind == messages.MasqueradeBridge && ev.SystemType == "" {
+			// A bot relaying a bridged person: kept as the person only when the origin says so.
+			s.bridgeFromEvent(ctx, from, sc, ev, msg)
+		}
+	} else if ev.Webhook != nil && ev.SystemType == "" {
+		if err := s.webhookFromEvent(ctx, from, sc, ev, msg); err != nil {
+			return nil, err
+		}
 	} else if ev.SystemType == "" {
 		return nil, messages.ErrInvalidInput
 	}
@@ -472,7 +480,8 @@ func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomSc
 		return nil, err
 	}
 	// News has to come from someone in the room, unlike history: a peer may not invent a sender.
-	if msg.SenderID != 0 && !s.inRoom(ctx, sc, msg.SenderID) {
+	// A webhook is not a member; that it came from the space's origin was checked already.
+	if msg.SenderID != 0 && !msg.IsWebhookMessage() && !s.inRoom(ctx, sc, msg.SenderID) {
 		return nil, errNotInRoom
 	}
 	if err := s.msgSvc.CreateFederated(ctx, sc.room.ID, s.roomParticipants(ctx, sc), msg); err != nil {
@@ -1007,6 +1016,9 @@ func (h *Handler) applyReaction(c fiber.Ctx, remove bool) error {
 	if err != nil {
 		return fail(c, err, nil)
 	}
+	if body.Puppet != nil {
+		return h.applyPuppetReaction(c, sc, body, remove)
+	}
 	if !h.senderAllowed(c, sc, body.User) {
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "user must belong to the requesting instance"})
 	}
@@ -1030,6 +1042,30 @@ func (h *Handler) applyReaction(c fiber.Ctx, remove bool) error {
 		}
 		err = h.svc.msgSvc.AddReactionFederated(ctx, sc.room.ID, msgID, uid, body.Emoji)
 	}
+	switch {
+	case err == nil:
+		return c.SendStatus(http.StatusNoContent)
+	case errors.Is(err, messages.ErrInvalidReaction), errors.Is(err, messages.ErrTooManyReactions):
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	return fail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
+}
+
+// applyPuppetReaction is a bridged person's reaction relayed by the channel's origin.
+func (h *Handler) applyPuppetReaction(c fiber.Ctx, sc *roomScope, body ReactionEvent, remove bool) error {
+	p, ok := h.svc.puppetFromEvent(RequesterDomain(c), sc, body.Puppet)
+	if !ok {
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "only the space's origin relays bridged reactions"})
+	}
+	msgID := h.localMessageID(c, sc, body.Message)
+	if msgID == 0 {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
+	}
+	ctx := c.Context()
+	if !remove && body.EmojiRef != nil {
+		h.svc.recordEmojiRefs(ctx, []EmojiRef{*body.EmojiRef})
+	}
+	err := h.svc.msgSvc.ReactAsPuppetFederated(ctx, sc.room.ID, msgID, p, body.Emoji, remove)
 	switch {
 	case err == nil:
 		return c.SendStatus(http.StatusNoContent)

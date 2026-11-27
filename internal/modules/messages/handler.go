@@ -477,5 +477,6 @@ func (s *Service) messageToJSON(m *Message, reactions []ReactionSummary) fiber.M
 	if len(reactions) > 0 {
 		out["reactions"] = reactions
 	}
+	s.addWebhookFields(out, m)
 	return out
 }

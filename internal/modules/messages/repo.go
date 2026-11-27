@@ -12,7 +12,7 @@ import (
 
 var messagesTable = table.New(table.Metadata{
 	Name:    "messages",
-	Columns: []string{"room_id", "id", "sender_id", "sender_device_id", "ciphertext", "plaintext", "reply_to_id", "mentions", "mention_everyone", "mention_roles", "system_type", "system_payload", "attachments", "embeds", "created_at", "updated_at", "deleted_at", "pinned_at", "pinned_by", "thread_id"},
+	Columns: []string{"room_id", "id", "sender_id", "sender_device_id", "ciphertext", "plaintext", "reply_to_id", "mentions", "mention_everyone", "mention_roles", "system_type", "system_payload", "attachments", "embeds", "created_at", "updated_at", "deleted_at", "pinned_at", "pinned_by", "thread_id", "webhook_id", "masquerade"},
 	PartKey: []string{"room_id"},
 	SortKey: []string{"id"},
 })
@@ -62,6 +62,9 @@ type Repository interface {
 	CountPins(ctx context.Context, roomID int64) (int, error)
 	// SetThreadID points a message at the thread started from it (nil clears it).
 	SetThreadID(ctx context.Context, roomID, messageID int64, threadID *int64) error
+	// UpdateWebhookMessage writes an edit made through a webhook: the text, embeds, files and
+	// the mentions re-parsed from the new text, with updated_at.
+	UpdateWebhookMessage(ctx context.Context, m *Message) error
 }
 
 type repo struct {
@@ -269,4 +272,11 @@ func (r *repo) DeleteAttachment(ctx context.Context, roomID, attachmentID int64)
 	stmt, names := attachmentsTable.Delete()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	return q.Bind(roomID, attachmentID).ExecRelease()
+}
+
+func (r *repo) UpdateWebhookMessage(ctx context.Context, m *Message) error {
+	m.UpdatedAt = time.Now().UTC()
+	stmt, names := messagesTable.Update("plaintext", "embeds", "attachments", "mentions", "mention_everyone", "mention_roles", "updated_at")
+	q := r.session.Query(stmt, names).WithContext(ctx)
+	return q.Bind(m.Plaintext, m.EmbedsJSON, m.AttachmentsJSON, m.Mentions, m.MentionEveryone, m.MentionRoles, m.UpdatedAt, m.RoomID, m.ID).ExecRelease()
 }

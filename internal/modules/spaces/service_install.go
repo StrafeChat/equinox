@@ -307,6 +307,9 @@ func (s *Service) afterMemberRemoved(ctx context.Context, spaceID, userID int64)
 	if s.memberRemoved != nil {
 		s.memberRemoved(ctx, spaceID, userID)
 	}
+	if s.webhooks != nil {
+		s.webhooks.MemberRemoved(ctx, spaceID, userID)
+	}
 }
 
 // cleanupBotRoles deletes the roles a bot install created for userID (none for a person)

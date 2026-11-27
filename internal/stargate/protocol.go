@@ -67,6 +67,9 @@ type ReadyPayload struct {
 	// voice rooms, their PMs); Calls the ringing/running PM calls among those rooms.
 	VoiceStates interface{} `json:"voice_states,omitempty"`
 	Calls       interface{} `json:"calls,omitempty"`
+	// Bridges is, for a bot, every bridge it drives (full objects): its BRIDGE_* feed arrives
+	// on its own channel.
+	Bridges interface{} `json:"bridges,omitempty"`
 }
 
 // ReadyData is what a ReadyDataProvider contributes to READY.
@@ -77,6 +80,7 @@ type ReadyData struct {
 	SpaceRooms    interface{}
 	VoiceStates   interface{}
 	Calls         interface{}
+	Bridges       interface{}
 	// ChannelIDs is every "space" channel id the user may subscribe to - each space's own
 	// id plus every room id (space rooms and PMs). Not sent; the server uses it to
 	// auto-subscribe bot connections.

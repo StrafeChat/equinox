@@ -132,8 +132,20 @@ func (s *Service) deletedUserJSON(userID int64, shadow *auth.User) map[string]in
 }
 
 // embedUsers layers `author` and `mention_users` onto a base message map from a prefetched pool.
-func embedUsers(out map[string]interface{}, m *Message, pool map[int64]map[string]interface{}) {
-	if a, ok := pool[m.SenderID]; ok {
+// A webhook message's author is the webhook as it posted (webhookAuthorJSON), never a user.
+func (s *Service) embedUsers(out map[string]interface{}, m *Message, pool map[int64]map[string]interface{}) {
+	if m.IsWebhookMessage() {
+		out["author"] = s.webhookAuthorJSON(m)
+	} else if q := m.Masquerade(); q != nil && q.Kind == MasqueradeBridge && m.WebhookID != nil {
+		// A bridged message: the author is the bridged person (old clients render it with a
+		// BOT tag), and the driving bot is the masquerade's `via`.
+		out["author"] = s.bridgeAuthorJSON(m, q)
+		if mq, ok := out["masquerade"].(map[string]interface{}); ok {
+			if a, ok := pool[m.SenderID]; ok {
+				mq["via"] = a
+			}
+		}
+	} else if a, ok := pool[m.SenderID]; ok {
 		out["author"] = a
 	}
 	if len(m.Mentions) > 0 {
@@ -169,14 +181,14 @@ func (s *Service) referencedMessageJSON(ctx context.Context, m *Message) map[str
 		return nil
 	}
 	rj := map[string]interface{}(s.messageToJSON(ref, nil))
-	embedUsers(rj, ref, s.userObjects(ctx, append([]int64{ref.SenderID}, ref.Mentions...)))
+	s.embedUsers(rj, ref, s.userObjects(ctx, append([]int64{senderUserID(ref)}, ref.Mentions...)))
 	return rj
 }
 
 // MessageJSON serializes one message with author / mentioned users / referenced message embedded.
 func (s *Service) MessageJSON(ctx context.Context, m *Message, reactions []ReactionSummary) map[string]interface{} {
 	out := map[string]interface{}(s.messageToJSON(m, reactions))
-	embedUsers(out, m, s.userObjects(ctx, append([]int64{m.SenderID}, m.Mentions...)))
+	s.embedUsers(out, m, s.userObjects(ctx, append([]int64{senderUserID(m)}, m.Mentions...)))
 	if ref := s.referencedMessageJSON(ctx, m); ref != nil {
 		out["referenced_message"] = ref
 	}
@@ -189,7 +201,7 @@ func (s *Service) MessageJSON(ctx context.Context, m *Message, reactions []React
 func (s *Service) MessagesJSON(ctx context.Context, msgs []Message, reactionsByMsg map[int64][]ReactionSummary) []map[string]interface{} {
 	ids := make([]int64, 0, len(msgs)*2)
 	for i := range msgs {
-		ids = append(ids, msgs[i].SenderID)
+		ids = append(ids, senderUserID(&msgs[i]))
 		ids = append(ids, msgs[i].Mentions...)
 	}
 	// Resolve each distinct reply target once, and fold their senders into the same id batch.
@@ -204,7 +216,7 @@ func (s *Service) MessagesJSON(ctx context.Context, msgs []Message, reactionsByM
 		}
 		if ref := s.referencedMessage(ctx, &msgs[i]); ref != nil {
 			refs[rid] = ref
-			ids = append(ids, ref.SenderID)
+			ids = append(ids, senderUserID(ref))
 			ids = append(ids, ref.Mentions...)
 		} else {
 			refs[rid] = nil
@@ -214,11 +226,11 @@ func (s *Service) MessagesJSON(ctx context.Context, msgs []Message, reactionsByM
 	out := make([]map[string]interface{}, len(msgs))
 	for i := range msgs {
 		row := map[string]interface{}(s.messageToJSON(&msgs[i], reactionsByMsg[msgs[i].ID]))
-		embedUsers(row, &msgs[i], pool)
+		s.embedUsers(row, &msgs[i], pool)
 		if msgs[i].ReplyToID != nil {
 			if ref := refs[*msgs[i].ReplyToID]; ref != nil {
 				rj := map[string]interface{}(s.messageToJSON(ref, nil))
-				embedUsers(rj, ref, pool)
+				s.embedUsers(rj, ref, pool)
 				row["referenced_message"] = rj
 			}
 		}
@@ -231,7 +243,7 @@ func (s *Service) MessagesJSON(ctx context.Context, msgs []Message, reactionsByM
 // referenced message, for the realtime MESSAGE_CREATE / MESSAGE_UPDATE frames.
 func (s *Service) messageEventPayloadEnriched(ctx context.Context, m *Message) map[string]interface{} {
 	out := s.messageEventPayload(m)
-	embedUsers(out, m, s.userObjects(ctx, append([]int64{m.SenderID}, m.Mentions...)))
+	s.embedUsers(out, m, s.userObjects(ctx, append([]int64{senderUserID(m)}, m.Mentions...)))
 	if ref := s.referencedMessageJSON(ctx, m); ref != nil {
 		out["referenced_message"] = ref
 	}

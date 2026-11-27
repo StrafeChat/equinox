@@ -31,6 +31,7 @@ type Config struct {
 	Push       PushConfig
 	Gifs       GifsConfig
 	Media      MediaProxyConfig
+	Webhooks   WebhooksConfig
 	Database   DatabaseConfig
 	Log        LogConfig
 }
@@ -57,6 +58,122 @@ type MediaProxyConfig struct {
 	// AllowPrivate lets the proxy reach loopback and private addresses - development only,
 	// for instances on one machine (a.local / b.local) whose CDNs are on localhost.
 	AllowPrivate bool
+}
+
+// WebhooksConfig holds room webhooks' limits (internal/modules/webhooks). Rates are
+// "<count>/<window>" ("5/2s"), counted in Redis so every API replica shares them.
+type WebhooksConfig struct {
+	// PerRoom caps a room's webhooks (WEBHOOKS_PER_ROOM, default 15; Discord's 15) and
+	// PerSpace a space's (WEBHOOKS_PER_SPACE, default 200).
+	PerRoom  int
+	PerSpace int
+	// Rate is executes per webhook (WEBHOOK_RATE, default 5/2s, Discord's); RoomRate the
+	// webhook messages one room takes, every webhook together (WEBHOOK_ROOM_RATE, 30/10s).
+	Rate     Rate
+	RoomRate Rate
+	// ReservedNames are names no webhook may take or post as, on top of the built-in list
+	// (strafe, system, official, everyone, admin, ...): RESERVED_NAMES, comma-separated, and
+	// the official account's display name (the instance's name).
+	ReservedNames []string
+
+	// Bridges (type 4 webhooks, driven by a bot that holds Masquerade). BridgesPerRoom /
+	// BridgesPerSpace cap them (BRIDGES_PER_ROOM 3, BRIDGES_PER_SPACE 20; they count towards
+	// the webhook limits too). BridgeRate is sends per bridge (BRIDGE_RATE, 50/10s),
+	// BridgeActionRate its edits, deletes and reactions (BRIDGE_ACTION_RATE, 100/10s),
+	// PuppetRate sends per bridged person (BRIDGE_PUPPET_RATE, 5/5s); the room's shared
+	// budget is RoomRate.
+	BridgesPerRoom   int
+	BridgesPerSpace  int
+	BridgeRate       Rate
+	BridgeActionRate Rate
+	PuppetRate       Rate
+	// MapTTL is how long the external <-> Strafe message id map keeps an entry
+	// (BRIDGE_MAP_TTL_DAYS, 30); PuppetTTL how long an idle bridged person is remembered
+	// (BRIDGE_PUPPET_TTL_DAYS, 90).
+	MapTTL    time.Duration
+	PuppetTTL time.Duration
+}
+
+// WithBridgeDefaults fills the bridge fields a zero config (tests) leaves empty.
+func (w WebhooksConfig) WithBridgeDefaults() WebhooksConfig {
+	if w.BridgesPerRoom <= 0 {
+		w.BridgesPerRoom = 3
+	}
+	if w.BridgesPerSpace <= 0 {
+		w.BridgesPerSpace = 20
+	}
+	if w.BridgeRate.Max <= 0 {
+		w.BridgeRate = Rate{Max: 50, Per: 10 * time.Second}
+	}
+	if w.BridgeActionRate.Max <= 0 {
+		w.BridgeActionRate = Rate{Max: 100, Per: 10 * time.Second}
+	}
+	if w.PuppetRate.Max <= 0 {
+		w.PuppetRate = Rate{Max: 5, Per: 5 * time.Second}
+	}
+	if w.MapTTL <= 0 {
+		w.MapTTL = 30 * 24 * time.Hour
+	}
+	if w.PuppetTTL <= 0 {
+		w.PuppetTTL = 90 * 24 * time.Hour
+	}
+	return w
+}
+
+// Rate is a count per window.
+type Rate struct {
+	Max int
+	Per time.Duration
+}
+
+// parseRate reads "<count>/<window>" (window a Go duration: "2s", "1m"); fallback on anything
+// malformed or non-positive.
+func parseRate(raw string, fallback Rate) Rate {
+	n, per, ok := strings.Cut(strings.TrimSpace(raw), "/")
+	if !ok {
+		return fallback
+	}
+	max, err := strconv.Atoi(strings.TrimSpace(n))
+	if err != nil || max <= 0 {
+		return fallback
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(per))
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return Rate{Max: max, Per: d}
+}
+
+// loadWebhooksConfig reads the webhooks' settings. instanceName is the official account's
+// display name (MailConfig.InstanceName, instance/notices.go), reserved with RESERVED_NAMES so
+// nothing masquerades as the instance itself.
+func loadWebhooksConfig(instanceName string) WebhooksConfig {
+	w := WebhooksConfig{
+		PerRoom:       getEnvInt("WEBHOOKS_PER_ROOM", 15),
+		PerSpace:      getEnvInt("WEBHOOKS_PER_SPACE", 200),
+		Rate:          parseRate(getEnvString("WEBHOOK_RATE", ""), Rate{Max: 5, Per: 2 * time.Second}),
+		RoomRate:      parseRate(getEnvString("WEBHOOK_ROOM_RATE", ""), Rate{Max: 30, Per: 10 * time.Second}),
+		ReservedNames: getEnvArray("RESERVED_NAMES", nil),
+
+		BridgesPerRoom:   getEnvInt("BRIDGES_PER_ROOM", 3),
+		BridgesPerSpace:  getEnvInt("BRIDGES_PER_SPACE", 20),
+		BridgeRate:       parseRate(getEnvString("BRIDGE_RATE", ""), Rate{Max: 50, Per: 10 * time.Second}),
+		BridgeActionRate: parseRate(getEnvString("BRIDGE_ACTION_RATE", ""), Rate{Max: 100, Per: 10 * time.Second}),
+		PuppetRate:       parseRate(getEnvString("BRIDGE_PUPPET_RATE", ""), Rate{Max: 5, Per: 5 * time.Second}),
+		MapTTL:           time.Duration(getEnvInt("BRIDGE_MAP_TTL_DAYS", 30)) * 24 * time.Hour,
+		PuppetTTL:        time.Duration(getEnvInt("BRIDGE_PUPPET_TTL_DAYS", 90)) * 24 * time.Hour,
+	}
+	if name := strings.TrimSpace(instanceName); name != "" {
+		w.ReservedNames = append(w.ReservedNames, name)
+	}
+	w = w.WithBridgeDefaults()
+	if w.PerRoom <= 0 {
+		w.PerRoom = 15
+	}
+	if w.PerSpace <= 0 {
+		w.PerSpace = 200
+	}
+	return w
 }
 
 // VoiceConfig points the API at a LiveKit server, which carries every voice/video call
@@ -468,6 +585,7 @@ func Load() (*Config, error) {
 	cfg.Mail = loadMailConfig(cfg.App.WebURL, cfg.Federation.Domain)
 	cfg.Push = loadPushConfig(cfg.App.WebURL, cfg.Federation.Domain)
 	cfg.Media = loadMediaProxyConfig()
+	cfg.Webhooks = loadWebhooksConfig(cfg.Mail.InstanceName)
 
 	// The body limit has to fit the largest attachment plus multipart overhead, or uploads
 	// fail with a 413 before the attachment code ever sees them. Deriving it means raising

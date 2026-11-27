@@ -842,7 +842,7 @@ func TestReconcileMirrorRoleView(t *testing.T) {
 // gateway re-check every subscription they hold.
 func TestARoleChangeTellsOnlyWhoseViewChanged(t *testing.T) {
 	w := privateWorld(t)
-	perms := int64(permissions.PermAdministrator)
+	perms := permissions.Full(permissions.PermAdministrator)
 	if _, err := w.svc.UpdateSpaceRole(context.Background(), rfOwnerID, rfSpace, rfMod, &UpdateSpaceRoleInput{Permissions: &perms}); err != nil {
 		t.Fatal(err)
 	}
@@ -868,7 +868,7 @@ func TestARoleChangeAnnouncesAfterTheRequest(t *testing.T) {
 	w := privateWorld(t)
 	var queued []func()
 	w.svc.runLater = func(f func()) { queued = append(queued, f) }
-	perms := int64(permissions.PermAdministrator)
+	perms := permissions.Full(permissions.PermAdministrator)
 	if _, err := w.svc.UpdateSpaceRole(context.Background(), rfOwnerID, rfSpace, rfMod, &UpdateSpaceRoleInput{Permissions: &perms}); err != nil {
 		t.Fatal(err)
 	}
@@ -1052,7 +1052,7 @@ func TestRoleEditsRepublishWhenTheyTouchView(t *testing.T) {
 
 	t.Run("giving a role Administrator", func(t *testing.T) {
 		w := privateWorld(t)
-		perms := int64(permissions.PermAdministrator)
+		perms := permissions.Full(permissions.PermAdministrator)
 		if _, err := w.svc.UpdateSpaceRole(ctx, rfOwnerID, rfSpace, rfMod, &UpdateSpaceRoleInput{Permissions: &perms}); err != nil {
 			t.Fatal(err)
 		}
@@ -1063,7 +1063,7 @@ func TestRoleEditsRepublishWhenTheyTouchView(t *testing.T) {
 
 	t.Run("a Manage Threads holder sees private threads", func(t *testing.T) {
 		w := privateWorld(t)
-		perms := int64(rfModPerms | permissions.PermManageThreads)
+		perms := permissions.Full(rfModPerms | permissions.PermManageThreads)
 		if _, err := w.svc.UpdateSpaceRole(ctx, rfOwnerID, rfSpace, rfMod, &UpdateSpaceRoleInput{Permissions: &perms}); err != nil {
 			t.Fatal(err)
 		}

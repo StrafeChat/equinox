@@ -27,13 +27,16 @@ func (f *fakeFed) ResolveLocalID(_ context.Context, fid string) (int64, error) {
 func (f *fakeFed) JoinRemoteVoice(context.Context, string, *rooms.RoomWithParticipants, *auth.User, JoinInput) (*RemoteJoin, error) {
 	return nil, ErrOriginUnavailable
 }
-func (f *fakeFed) LeaveRemoteVoice(context.Context, string, *rooms.RoomWithParticipants, *auth.User) {}
+func (f *fakeFed) LeaveRemoteVoice(context.Context, string, *rooms.RoomWithParticipants, *auth.User) {
+}
 func (f *fakeFed) UpdateRemoteVoiceSelf(context.Context, string, *rooms.RoomWithParticipants, *auth.User, SelfInput) {
 }
 func (f *fakeFed) RingRemoteCall(context.Context, string, *rooms.RoomWithParticipants, *auth.User, []int64) {
 }
-func (f *fakeFed) DeclineRemoteCall(context.Context, string, *rooms.RoomWithParticipants, *auth.User) {}
-func (f *fakeFed) AfterVoiceStateChanged(context.Context, *rooms.RoomWithParticipants, *State, bool) {}
+func (f *fakeFed) DeclineRemoteCall(context.Context, string, *rooms.RoomWithParticipants, *auth.User) {
+}
+func (f *fakeFed) AfterVoiceStateChanged(context.Context, *rooms.RoomWithParticipants, *State, bool) {
+}
 func (f *fakeFed) AfterCallChanged(context.Context, *rooms.RoomWithParticipants, string, *Call, *auth.User, bool) {
 }
 

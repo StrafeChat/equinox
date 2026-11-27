@@ -25,6 +25,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/modules/voice"
+	"github.com/StrafeChat/equinox/internal/modules/webhooks"
 	"github.com/StrafeChat/equinox/internal/stargate"
 	"github.com/joho/godotenv"
 )
@@ -65,6 +66,9 @@ type readyDataProvider struct {
 	spaceSvc *spaces.Service
 	// voice is nil when the instance has no LiveKit configured.
 	voice *voice.Store
+	// bridges lists the bridges a bot drives (READY's `bridges`); room objects get their
+	// summaries through spaces.SetBridgeDirectory.
+	bridges *webhooks.Service
 }
 
 // roomChannelAuthorizer implements stargate.ChannelAuthorizer by delegating to the same
@@ -208,6 +212,12 @@ func (p *readyDataProvider) GetReadyData(ctx context.Context, userID int64) (*st
 	}
 
 	data := &stargate.ReadyData{Rooms: out, Relationships: relList, Spaces: spacesList, SpaceRooms: spaceRoomsMap, ChannelIDs: channelIDs, ChannelScopes: channelScopes}
+	if p.bridges != nil {
+		// Only a bot drives bridges (the server sends this to bots alone).
+		if list := p.bridges.DriverBridges(ctx, userID); len(list) > 0 {
+			data.Bridges = list
+		}
+	}
 	if p.voice != nil && len(voiceRoomIDs) > 0 {
 		states, calls, err := p.voice.StatesForRooms(ctx, voiceRoomIDs)
 		if err != nil {
@@ -402,6 +412,12 @@ func main() {
 	relRepo := relationships.NewRepository(scylla)
 	relSvc := relationships.NewService(relRepo, userRepo, redis, cfg)
 	readyProvider := &readyDataProvider{roomSvc: roomSvc, relSvc: relSvc, spaceSvc: spaceSvc}
+	// Bridges: what a bot drives, and what each room is bridged with (READY and SPACE_CREATE
+	// room objects carry the public summaries).
+	bridgeSvc := webhooks.NewService(webhooks.NewRepository(scylla), roomRepo, spaceSvc, nil, userRepo, redis, cfg)
+	bridgeSvc.SetBridgeStore(webhooks.NewBridgeStore(scylla))
+	readyProvider.bridges = bridgeSvc
+	spaces.SetBridgeDirectory(bridgeSvc)
 	if cfg.Voice.Enabled {
 		readyProvider.voice = voice.NewStore(redis, cfg.Database.Redis.CachePrefix)
 	}

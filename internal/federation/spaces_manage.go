@@ -15,6 +15,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/modules/voice"
@@ -422,8 +423,8 @@ type manageImage struct {
 }
 
 type manageRoleUpdate struct {
-	Role   string                      `json:"role"`
-	Update spaces.UpdateSpaceRoleInput `json:"update"`
+	Role   string          `json:"role"`
+	Update manageRolePatch `json:"update"`
 }
 
 type manageRole struct {
@@ -555,6 +556,22 @@ type manageOverride struct {
 	User  string `json:"user,omitempty"`
 	Allow int64  `json:"allow"`
 	Deny  int64  `json:"deny"`
+	// The full values (perm_wire.go); absent from an older mirror.
+	AllowFull string `json:"allow_full,omitempty"`
+	DenyFull  string `json:"deny_full,omitempty"`
+}
+
+// inputs is the override's allow and deny as permissions.Input (perm_wire.go).
+func (p manageOverride) inputs() (permissions.Input, permissions.Input, error) {
+	allow, err := permFromWire(p.Allow, p.AllowFull)
+	if err != nil {
+		return permissions.Input{}, permissions.Input{}, err
+	}
+	deny, err := permFromWire(p.Deny, p.DenyFull)
+	if err != nil {
+		return permissions.Input{}, permissions.Input{}, err
+	}
+	return allow, deny, nil
 }
 
 type manageTransfer struct {
@@ -583,8 +600,9 @@ type manageEmoji struct {
 
 // bot.install: a bot of the asking instance, added as the member who consented there.
 type manageBotInstall struct {
-	Bot         Profile `json:"bot"`
-	Permissions int64   `json:"permissions"`
+	Bot             Profile `json:"bot"`
+	Permissions     int64   `json:"permissions"`
+	PermissionsFull string  `json:"permissions_full,omitempty"` // perm_wire.go
 }
 
 type manageGranted struct {
@@ -748,11 +766,15 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		}
 		return s.spaceInfo(ctx, updated), nil
 	case "role.create":
-		var p spaces.CreateSpaceRoleInput
+		var p manageRoleCreate
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		role, err := svc.CreateSpaceRole(ctx, actor.ID, spaceID, &p)
+		in, err := p.input()
+		if err != nil {
+			return nil, err
+		}
+		role, err := svc.CreateSpaceRole(ctx, actor.ID, spaceID, in)
 		if err != nil {
 			return nil, err
 		}
@@ -766,7 +788,11 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		if err != nil {
 			return nil, errBadParams
 		}
-		role, err := svc.UpdateSpaceRole(ctx, actor.ID, spaceID, rid, &p.Update)
+		in, err := p.Update.input()
+		if err != nil {
+			return nil, err
+		}
+		role, err := svc.UpdateSpaceRole(ctx, actor.ID, spaceID, rid, in)
 		if err != nil {
 			return nil, err
 		}
@@ -912,7 +938,12 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			if err := decodeParams(params, &p); err != nil {
 				return nil, err
 			}
-			subject, perms = p.Bot, p.Permissions
+			subject = p.Bot
+			in, err := permFromWire(p.Permissions, p.PermissionsFull)
+			if err != nil {
+				return nil, err
+			}
+			perms = in.Resolve(0)
 			if !subject.Bot {
 				return nil, spaces.ErrInvalidBot
 			}
@@ -1089,7 +1120,11 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			if remove {
 				return nil, svc.DeleteRoomRoleOverride(ctx, actor.ID, spaceID, roomID, rid)
 			}
-			return nil, svc.PutRoomRoleOverride(ctx, actor.ID, spaceID, roomID, rid, &spaces.PutRoomRoleOverrideInput{Allow: p.Allow, Deny: p.Deny})
+			allow, deny, err := p.inputs()
+			if err != nil {
+				return nil, err
+			}
+			return nil, svc.PutRoomRoleOverride(ctx, actor.ID, spaceID, roomID, rid, &spaces.PutRoomRoleOverrideInput{Allow: allow, Deny: deny})
 		case p.User != "":
 			uid, err := s.ResolveLocalID(ctx, p.User)
 			if err != nil {
@@ -1098,7 +1133,11 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			if remove {
 				return nil, svc.DeleteRoomUserOverride(ctx, actor.ID, spaceID, roomID, uid)
 			}
-			return nil, svc.PutRoomUserOverride(ctx, actor.ID, spaceID, roomID, uid, &spaces.PutRoomUserOverrideInput{Allow: p.Allow, Deny: p.Deny})
+			allow, deny, err := p.inputs()
+			if err != nil {
+				return nil, err
+			}
+			return nil, svc.PutRoomUserOverride(ctx, actor.ID, spaceID, roomID, uid, &spaces.PutRoomUserOverrideInput{Allow: allow, Deny: deny})
 		}
 		return nil, errBadParams
 	case "space.transfer":
@@ -1332,7 +1371,7 @@ func (s *Service) RemoteSetSpaceImage(ctx context.Context, origin string, spaceI
 
 func (s *Service) RemoteCreateRole(ctx context.Context, origin string, spaceID int64, user *auth.User, in *spaces.CreateSpaceRoleInput) (*spaces.SpaceRole, error) {
 	var w SpaceRoleWire
-	if err := s.manage(ctx, origin, spaceID, user, "role.create", in, &w); err != nil {
+	if err := s.manage(ctx, origin, spaceID, user, "role.create", roleCreateToWire(in), &w); err != nil {
 		return nil, err
 	}
 	role, err := s.roleFromWire(ctx, w)
@@ -1345,7 +1384,7 @@ func (s *Service) RemoteCreateRole(ctx context.Context, origin string, spaceID i
 
 func (s *Service) RemoteUpdateRole(ctx context.Context, origin string, spaceID int64, user *auth.User, roleID int64, in *spaces.UpdateSpaceRoleInput) (*spaces.SpaceRole, error) {
 	var w SpaceRoleWire
-	if err := s.manage(ctx, origin, spaceID, user, "role.update", manageRoleUpdate{Role: id.Format(roleID), Update: *in}, &w); err != nil {
+	if err := s.manage(ctx, origin, spaceID, user, "role.update", manageRoleUpdate{Role: id.Format(roleID), Update: rolePatchToWire(in)}, &w); err != nil {
 		return nil, err
 	}
 	role, err := s.roleFromWire(ctx, w)
@@ -1742,12 +1781,16 @@ func (s *Service) RemoteMoveChannel(ctx context.Context, origin string, spaceID 
 	return s.manage(ctx, origin, spaceID, user, "room.move", p, nil)
 }
 
-func (s *Service) RemoteOverride(ctx context.Context, origin string, spaceID int64, user *auth.User, roomID, roleID, targetUserID int64, allow, deny int64, remove bool) error {
+func (s *Service) RemoteOverride(ctx context.Context, origin string, spaceID int64, user *auth.User, roomID, roleID, targetUserID int64, allow, deny permissions.Input, remove bool) error {
 	oid, err := s.originRoomID(ctx, origin, roomID)
 	if err != nil {
 		return err
 	}
-	p := manageOverride{Room: oid, Allow: allow, Deny: deny}
+	p := manageOverride{Room: oid}
+	if !remove {
+		p.Allow, p.AllowFull = permToWire(allow)
+		p.Deny, p.DenyFull = permToWire(deny)
+	}
 	switch {
 	case roleID != 0:
 		p.Role = id.Format(roleID)
@@ -1806,9 +1849,10 @@ func (s *Service) RemoteDeleteEmoji(ctx context.Context, origin string, spaceID 
 
 // ---- sync ---------------------------------------------------------------------------------
 
-func (s *Service) RemoteInstallBot(ctx context.Context, origin string, spaceID int64, user, bot *auth.User, permissions int64) (int64, error) {
+func (s *Service) RemoteInstallBot(ctx context.Context, origin string, spaceID int64, user, bot *auth.User, perms int64) (int64, error) {
 	var out manageGranted
-	if err := s.manage(ctx, origin, spaceID, user, "bot.install", manageBotInstall{Bot: s.ProfileOf(bot), Permissions: permissions}, &out); err != nil {
+	n, full := permToWire(permissions.Full(perms & permissions.AllSpace))
+	if err := s.manage(ctx, origin, spaceID, user, "bot.install", manageBotInstall{Bot: s.ProfileOf(bot), Permissions: n, PermissionsFull: full}, &out); err != nil {
 		return 0, err
 	}
 	return out.Granted, nil

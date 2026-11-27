@@ -78,9 +78,25 @@ const (
 // message, on top of Send Messages (Discord's "Embed Links"; only bots send embeds). On by
 // default for @everyone. Without Send Messages it is cleared (spaces.applyImplicitRoomRules).
 //
-// Bit 30 is the last one the web client's 32-bit bitwise maths can hold (bit 31 is its sign
-// bit): every bit is now taken, and the next one needs the client to move off `&`/`|` first.
+// Bit 30 was the last one a client doing 32-bit bitwise maths can hold (bit 31 is its sign
+// bit). Bits 31 and up exist since the clients moved to BigInt maths; writes of them come as
+// decimal strings, and a JSON number is the legacy 31-bit form (see Input).
 const PermEmbedLinks int64 = 1 << 30
+
+// Past bit 30 (both room-scoped, both off for @everyone, so no data migration):
+//
+// PermManageWebhooks (Discord's MANAGE_WEBHOOKS) creates, edits, deletes and resets the
+// tokens of a room's webhooks, and manages its bridges' settings. Executing a webhook needs
+// only its token.
+//
+// PermMasquerade lets a bot run a bridge: post as people from another platform, each message
+// tagged with that platform and its real sender. It exists only through bridges, never on an
+// ordinary message send (decisions D-2/D-3: creating a bridge needs Manage Webhooks and
+// Masquerade). Without Send Messages it is cleared (spaces.applyImplicitRoomRules).
+const (
+	PermManageWebhooks int64 = 1 << 31
+	PermMasquerade     int64 = 1 << 32
+)
 
 // AllThreads is every thread bit; DefaultThreads is what @everyone gets: start public
 // threads and talk in threads.
@@ -108,7 +124,7 @@ const DefaultEveryone = PermViewRoom | PermSendMessages | PermReadMessageHistory
 // what Administrator resolves to for EffectiveChannelPermissions.
 const AllRoom = PermViewRoom | PermSendMessages | PermReadMessageHistory |
 	PermAddReactions | PermUseExternalEmojis | PermMentionEveryone | PermManageMessages |
-	PermAttachFiles | AllThreads | AllVoice | PermEmbedLinks
+	PermAttachFiles | AllThreads | AllVoice | PermEmbedLinks | PermManageWebhooks | PermMasquerade
 
 // AllSpace is every space-scoped bit: space owner's implicit permissions, and what
 // Administrator resolves to for SpacePermissionBase.

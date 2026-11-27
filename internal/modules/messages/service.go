@@ -225,6 +225,9 @@ type Federator interface {
 	AfterReactionRemoved(ctx context.Context, roomID int64, participants []int64, msgID, userID int64, emoji string)
 	// AfterMessagePinned relays a pin (remove=false) or an unpin to the room's other instances.
 	AfterMessagePinned(ctx context.Context, roomID int64, participants []int64, msgID, userID int64, at time.Time, remove bool)
+	// AfterPuppetReaction relays a bridged person's reaction (or its withdrawal) to the
+	// channel's mirrors.
+	AfterPuppetReaction(ctx context.Context, roomID int64, participants []int64, msgID int64, p PuppetRef, emoji string, remove bool)
 
 	RemoteOrigin(ctx context.Context, room *rooms.Room) string
 	CreateRemote(ctx context.Context, origin string, room *rooms.Room, userID int64, in *CreateMessageInput, attachments []Attachment) (*Message, error)
@@ -289,6 +292,10 @@ type Service struct {
 	threads   ThreadHooks
 	// media signs embed images' proxy URLs (embeds.go); nil without an image proxy.
 	media MediaSigner
+	// bridgeFeed tells the room's bridges about message events (bridge.go); nil without.
+	bridgeFeed BridgeFeed
+	// puppets names bridged people in reactor lists (bridge.go); nil without.
+	puppets PuppetDirectory
 }
 
 func NewService(repo Repository, roomsRepo rooms.Repository, userRepo auth.UserRepository, redis *redis.Client, cfg *config.Config, spaceAuth SpaceChannelAuth) *Service {
@@ -369,7 +376,7 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 	// This instance's proxy serves the copy's images to its readers, so it fetches them too.
 	s.warmEmbeds(m)
 	_ = s.rooms.UpdateLastMessageID(ctx, roomID, participants, m.ID)
-	if m.SenderID != 0 {
+	if senderUserID(m) != 0 {
 		// Advance the sender's own read cursor like Create does, in case the sender's
 		// shadow ever gets a rooms_by_user row read back (harmless otherwise).
 		_ = s.rooms.UpdateReadState(ctx, m.SenderID, roomID, m.ID)
@@ -1076,6 +1083,9 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	if s.federator != nil {
 		s.federator.AfterMessageCreated(ctx, roomID, participants, m)
 	}
+	if s.bridgeFeed != nil {
+		s.bridgeFeed.MessageCreated(ctx, room, m)
+	}
 	return m, nil
 }
 
@@ -1320,6 +1330,11 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	if msg.SenderID != userID {
 		return nil, ErrForbidden
 	}
+	// A bridged message's sender is the bot driving the bridge, but it is edited through the
+	// bridge (by external id), where the puppet's identity and rules hold.
+	if msg.WebhookID != nil {
+		return nil, ErrForbidden
+	}
 	if msg.DeletedAt != nil && !msg.DeletedAt.IsZero() {
 		return nil, ErrMessageNotFound
 	}
@@ -1381,6 +1396,9 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	if s.federator != nil && updated != nil {
 		s.federator.AfterMessageEdited(ctx, roomID, participants, updated)
 	}
+	if s.bridgeFeed != nil && updated != nil {
+		s.bridgeFeed.MessageUpdated(ctx, room, updated)
+	}
 	return updated, nil
 }
 
@@ -1405,10 +1423,18 @@ func (s *Service) Delete(ctx context.Context, userID, roomID, msgID int64) error
 			return ErrForbidden
 		}
 	}
+	return s.removeMessage(ctx, room, roomID, participants, msg, userID)
+}
+
+// removeMessage soft-deletes a message whose deletion is authorized, with everything a delete
+// sets right (pin, thread count, badges, read cursors, files) and tells the room and the
+// federation. actorID is who deleted it (0 for a webhook deleting its own).
+func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID int64, participants []int64, msg *Message, actorID int64) error {
+	msgID := msg.ID
 	if err := s.repo.SoftDelete(ctx, roomID, msgID); err != nil {
 		return err
 	}
-	s.dropPinOnDelete(ctx, room, roomID, msg, userID)
+	s.dropPinOnDelete(ctx, room, roomID, msg, actorID)
 	if room.Type == rooms.TypeThread && s.threads != nil {
 		s.threads.OnThreadMessageDeleted(ctx, room)
 	}
@@ -1462,6 +1488,9 @@ func (s *Service) Delete(ctx context.Context, userID, roomID, msgID int64) error
 	}
 	if s.federator != nil {
 		s.federator.AfterMessageDeleted(ctx, roomID, participants, msgID)
+	}
+	if s.bridgeFeed != nil {
+		s.bridgeFeed.MessageDeleted(ctx, room, msg, actorID)
 	}
 	return nil
 }
@@ -1562,12 +1591,18 @@ func (s *Service) UploadAttachment(ctx context.Context, userID, roomID int64, in
 	if in.Encrypted != !roomE2EEOff(room) {
 		return nil, ErrInvalidInput
 	}
+	return s.storeUpload(ctx, userID, roomID, in)
+}
 
+// storeUpload puts one file on Nebula and registers it for uploaderID (a user, or a webhook
+// for its own execute) in roomID, unclaimed until a message uses it. The caller has checked
+// who may upload there.
+func (s *Service) storeUpload(ctx context.Context, uploaderID, roomID int64, in *UploadAttachmentInput) (*Attachment, error) {
 	attID := id.Next()
 	row := &AttachmentRow{
 		RoomID:     roomID,
 		ID:         attID,
-		UploaderID: userID,
+		UploaderID: uploaderID,
 		Size:       in.Size,
 		Encrypted:  in.Encrypted,
 		CreatedAt:  time.Now().UTC(),
@@ -1737,6 +1772,7 @@ func (s *Service) messageEventPayload(m *Message) map[string]interface{} {
 	if m.ThreadID != nil {
 		out["thread_id"] = id.Format(*m.ThreadID)
 	}
+	s.addWebhookFields(out, m)
 	return out
 }
 

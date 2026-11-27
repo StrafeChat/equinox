@@ -80,7 +80,7 @@ func (r *memRepo) GetNicknames(_ context.Context, userID int64, targetIDs []int6
 
 type memUsers struct {
 	auth.UserRepository // unimplemented methods panic, which is the right test outcome
-	byID map[int64]*auth.User
+	byID                map[int64]*auth.User
 }
 
 func (m *memUsers) GetByID(_ context.Context, id int64) (*auth.User, error) { return m.byID[id], nil }
@@ -136,9 +136,11 @@ type recFed struct{ calls []string }
 func (f *recFed) rec(kind string, a, t *auth.User) {
 	f.calls = append(f.calls, kind+":"+a.Username+">"+t.Username)
 }
-func (f *recFed) AfterRelationshipRequested(_ context.Context, a, t *auth.User) { f.rec("request", a, t) }
-func (f *recFed) AfterRelationshipAccepted(_ context.Context, a, t *auth.User)  { f.rec("accept", a, t) }
-func (f *recFed) AfterRelationshipRemoved(_ context.Context, a, t *auth.User)   { f.rec("remove", a, t) }
+func (f *recFed) AfterRelationshipRequested(_ context.Context, a, t *auth.User) {
+	f.rec("request", a, t)
+}
+func (f *recFed) AfterRelationshipAccepted(_ context.Context, a, t *auth.User) { f.rec("accept", a, t) }
+func (f *recFed) AfterRelationshipRemoved(_ context.Context, a, t *auth.User)  { f.rec("remove", a, t) }
 
 const (
 	aliceID = 1 // local

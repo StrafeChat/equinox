@@ -61,6 +61,8 @@ type Service struct {
 	roomRemoved func(ctx context.Context, spaceID, roomID int64)
 	// accessLost: see SetRoomAccessLostHook.
 	accessLost func(ctx context.Context, spaceID, roomID int64, userIDs []int64)
+	// webhooks: see SetWebhookHooks.
+	webhooks WebhookHooks
 	// runLater runs work that must not hold up the request that caused it; nil is
 	// safego.Go. Tests set it to run in place.
 	runLater func(func())
@@ -85,10 +87,33 @@ func (s *Service) SetRoomAccessLostHook(h func(ctx context.Context, spaceID, roo
 	s.accessLost = h
 }
 
+// WebhookHooks is how the webhooks module follows the rooms its webhooks (and, later,
+// bridges) live in. Both calls are best-effort and must not fail the room change.
+type WebhookHooks interface {
+	// RoomEncryptionChanged: a room's end-to-end encryption was turned on or off. Webhooks
+	// stop (403 room_encrypted) while it is on; bridges will be disabled, then paused.
+	RoomEncryptionChanged(ctx context.Context, spaceID, roomID int64, on bool)
+	// RoomRemoved: the room is about to be deleted (its own delete, or its space's); its
+	// webhooks go with it.
+	RoomRemoved(ctx context.Context, spaceID, roomID int64)
+	// RoomAccessNarrowed: a permission change took some members' View Room away; a room that
+	// is no longer open to everyone pauses its bridges until someone acknowledges the audience.
+	RoomAccessNarrowed(ctx context.Context, spaceID, roomID int64)
+	// MemberRemoved: someone left or was removed; a bot's bridges go with it (consent was for
+	// that driver), and a person's bridge consent choice for the space is forgotten.
+	MemberRemoved(ctx context.Context, spaceID, userID int64)
+}
+
+// SetWebhookHooks wires the webhooks module in.
+func (s *Service) SetWebhookHooks(h WebhookHooks) { s.webhooks = h }
+
 // lostAccess runs the access-lost hook, if any.
 func (s *Service) lostAccess(ctx context.Context, spaceID, roomID int64, userIDs []int64) {
 	if s.accessLost != nil && len(userIDs) > 0 {
 		s.accessLost(ctx, spaceID, roomID, userIDs)
+	}
+	if s.webhooks != nil && len(userIDs) > 0 {
+		s.webhooks.RoomAccessNarrowed(ctx, spaceID, roomID)
 	}
 }
 
@@ -106,6 +131,9 @@ func (s *Service) later(fn func()) {
 func (s *Service) roomGoing(ctx context.Context, spaceID, roomID int64) {
 	if s.roomRemoved != nil {
 		s.roomRemoved(ctx, spaceID, roomID)
+	}
+	if s.webhooks != nil {
+		s.webhooks.RoomRemoved(ctx, spaceID, roomID)
 	}
 }
 

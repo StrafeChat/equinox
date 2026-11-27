@@ -78,6 +78,15 @@ type Message struct {
 	PinnedBy int64      `db:"pinned_by" json:"pinned_by,omitempty"`
 	// ThreadID is the thread started from this message - the thread\'s own id (see threads).
 	ThreadID *int64 `db:"thread_id" json:"thread_id,omitempty"`
+	// WebhookID is the webhook (or, later, bridge) that posted the message; nil for every
+	// other message. For a webhook message SenderID is the webhook's id too: SenderID is a
+	// user id unless it equals WebhookID (IsWebhookMessage), and everything that turns a
+	// sender into a user checks that first.
+	WebhookID *int64 `db:"webhook_id" json:"webhook_id,omitempty"`
+	// MasqueradeJSON is the identity the message was posted as (Masquerade, stored form:
+	// source URLs, never proxy URLs). Snapshotted per message, so renaming the webhook does
+	// not rewrite history.
+	MasqueradeJSON string `db:"masquerade" json:"-"`
 }
 
 // Attachments decodes the message's attachment list (nil when there are none).

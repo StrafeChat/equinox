@@ -1,6 +1,6 @@
 // Package stargate provides the WebSocket gateway for real-time messaging.
 //
-// Architecture
+// # Architecture
 //
 // Stargate is designed for multi-region scalability and federation:
 //

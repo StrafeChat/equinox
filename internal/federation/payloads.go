@@ -113,6 +113,53 @@ type MessageEvent struct {
 	// Pinned state, carried on history and pin lists read from a space's origin.
 	PinnedAt *time.Time `json:"pinned_at,omitempty"`
 	PinnedBy string     `json:"pinned_by,omitempty"` // FID
+	// Webhook names the webhook that posted the message, in a space channel's origin; such a
+	// message has no Sender (an older mirror refuses it: Mixed versions). Masquerade is the
+	// identity it was posted as. A bot-driven bridge's message has both a Sender (the bot) and
+	// a Masquerade of kind "bridge" (an older mirror shows it as the bot).
+	Webhook    *WebhookRef     `json:"webhook,omitempty"`
+	Masquerade *MasqueradeWire `json:"masquerade,omitempty"`
+}
+
+// WebhookRef is the origin's webhook behind a message: its id there and its name.
+type WebhookRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+// MasqueradeWire is a message's posted-as identity on the wire. Avatar is the source URL:
+// each instance serves it through its own media proxy. Bridge is set for a bridged message
+// (kind "bridge"): the origin's bridge and the puppet it posted as - never the bridged
+// person's external user id.
+type MasqueradeWire struct {
+	Kind   string      `json:"kind"`
+	Name   string      `json:"name"`
+	Avatar string      `json:"avatar,omitempty"`
+	Colour *int        `json:"colour,omitempty"`
+	Bridge *BridgeWire `json:"bridge,omitempty"`
+}
+
+// BridgeWire is the bridge behind a bridged message, as the origin names it.
+type BridgeWire struct {
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	Platform     string `json:"platform"`
+	PlatformName string `json:"platform_name,omitempty"`
+	PuppetID     string `json:"puppet_id"`
+	ExternalBot  bool   `json:"external_bot,omitempty"`
+	ProfileURL   string `json:"profile_url,omitempty"`
+}
+
+// PuppetWire is a bridged person reacting (ReactionEvent.Puppet): the origin's bridge and
+// puppet ids, the name and avatar (source URL) they show with, and the platform.
+type PuppetWire struct {
+	BridgeID string `json:"bridge_id"`
+	PuppetID string `json:"puppet_id"`
+	Name     string `json:"name"`
+	Avatar   string `json:"avatar,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	// PlatformName names an "other" platform (newer origins; older ones leave it out).
+	PlatformName string `json:"platform_name,omitempty"`
 }
 
 // MessageEdit: PATCH /rooms/messages.
@@ -143,6 +190,9 @@ type ReactionEvent struct {
 	User     string     `json:"user"` // FID, must belong to the requesting instance
 	Emoji    string     `json:"emoji"`
 	EmojiRef *EmojiRef  `json:"emoji_ref,omitempty"`
+	// Puppet replaces User for a bridged person's reaction, which only a space's origin (where
+	// its bridges are) relays; User is empty then, so an older mirror refuses it.
+	Puppet *PuppetWire `json:"puppet,omitempty"`
 }
 
 // PinEvent: POST /rooms/pins (to a PM's other instances and a channel's mirrors) and

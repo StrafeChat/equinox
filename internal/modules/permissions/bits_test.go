@@ -36,18 +36,53 @@ func TestMaskValues(t *testing.T) {
 		want int64
 	}{
 		{"DefaultEveryone", DefaultEveryone, 1436786719},
-		{"AllRoom", AllRoom, 1342144639},
-		{"AllSpace", AllSpace, 2147483647},
+		{"AllRoom", AllRoom, 1342144639 | 1<<31 | 1<<32},
+		{"AllSpace", AllSpace, 1<<33 - 1},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
 			t.Errorf("%s = %d, want %d", tc.name, tc.got, tc.want)
 		}
 	}
-	// Every bit 0-30 is assigned and all of them are space bits; bit 30 is the last the web
-	// client's 32-bit maths can hold, so nothing may sit above it yet.
-	if AllSpace != 1<<31-1 {
-		t.Errorf("AllSpace = %d, want bits 0-30 exactly", AllSpace)
+	// Every assigned bit, listed: 0-32, nothing above. A new bit is appended here, in bits.go,
+	// in the developer docs and in the web client's mirror together.
+	bits := []int64{
+		PermViewRoom, PermSendMessages, PermReadMessageHistory, PermAddReactions, PermUseExternalEmojis,
+		PermMentionEveryone, PermManageMessages, PermManageRoles, PermManageRooms, PermKickMembers,
+		PermBanMembers, PermAdministrator, PermManageSpace, PermCreateInvite, PermManageEmojis,
+		PermConnect, PermSpeak, PermVideo, PermMuteMembers, PermDeafenMembers, PermMoveMembers,
+		PermUseVAD, PermPrioritySpeaker, PermAttachFiles, PermCreatePublicThreads,
+		PermCreatePrivateThreads, PermSendMessagesInThreads, PermManageThreads, PermChangeNickname,
+		PermManageNicknames, PermEmbedLinks, PermManageWebhooks, PermMasquerade,
+	}
+	var all int64
+	for i, b := range bits {
+		if b != 1<<i {
+			t.Errorf("bit %d = %d, want %d", i, b, int64(1)<<i)
+		}
+		all |= b
+	}
+	if AllSpace != all {
+		t.Errorf("AllSpace = %d, want exactly the listed bits %d", AllSpace, all)
+	}
+	if AllSpace >= MaxWire {
+		t.Error("a permission bit is at or above 2^53: JavaScript clients cannot read it exactly")
+	}
+}
+
+func TestWebhookAndMasqueradeBits(t *testing.T) {
+	if PermManageWebhooks != 2147483648 || PermMasquerade != 4294967296 {
+		t.Fatalf("ManageWebhooks = %d, Masquerade = %d; want 1<<31, 1<<32", PermManageWebhooks, PermMasquerade)
+	}
+	for name, bit := range map[string]int64{"ManageWebhooks": PermManageWebhooks, "Masquerade": PermMasquerade} {
+		// Room-scoped (overrides may allow or deny them), held by the owner and Administrators.
+		if !Has(AllRoom, bit) || !Has(AllSpace, bit) {
+			t.Errorf("%s missing from AllRoom / AllSpace", name)
+		}
+		// Off for @everyone, like Discord's Manage Webhooks.
+		if DefaultEveryone&bit != 0 {
+			t.Errorf("DefaultEveryone has %s", name)
+		}
 	}
 }
 

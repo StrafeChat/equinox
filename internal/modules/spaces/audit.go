@@ -58,6 +58,25 @@ const (
 	AuditMemberProfileReset = "member_profile_reset"
 )
 
+// Webhooks (internal/modules/webhooks); targets are webhook ids. A change made with the
+// webhook's own token is logged with actor 0 and changes {"via": {"new": "token"}}.
+const (
+	// changes: name, room_id, mass_mentions (and avatar when it changed, without the URL).
+	AuditWebhookCreate     = "webhook_create"
+	AuditWebhookUpdate     = "webhook_update"
+	AuditWebhookDelete     = "webhook_delete"
+	AuditWebhookTokenReset = "webhook_token_reset"
+	// Bridges (masquerade), reserved for the bridge build: targets are bridge ids, puppet ids
+	// for blocks.
+	AuditBridgeCreate        = "bridge_create"
+	AuditBridgeUpdate        = "bridge_update"
+	AuditBridgeDelete        = "bridge_delete"
+	AuditBridgeTokenReset    = "bridge_token_reset"
+	AuditBridgePuppetBlock   = "bridge_puppet_block"
+	AuditBridgePuppetUnblock = "bridge_puppet_unblock"
+	AuditBridgeConsentUpdate = "bridge_consent_update"
+)
+
 // userTargetActions are the actions whose target_id is a user id (hydrated on read).
 var userTargetActions = map[string]bool{
 	AuditMemberKick:            true,

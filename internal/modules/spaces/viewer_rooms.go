@@ -47,8 +47,10 @@ func (s *Service) ViewerSpaceRooms(ctx context.Context, userID, spaceID int64, r
 	// joined - Discord's thread sync on READY.
 	threadStates, _ := s.ThreadStates(ctx, userID, threadIDs)
 	out := make([]map[string]interface{}, 0, len(list))
+	byID := make(map[int64]map[string]interface{}, len(list))
 	for _, r := range list {
 		m := AttachOverrides(RoomMap(r), snap.RoomOverridesFor(r.ID))
+		byID[r.ID] = m
 		AttachFederation(m, feds[r.ID])
 		if r.Type == rooms.TypeThread {
 			AttachThreadState(m, threadStates[r.ID])
@@ -67,6 +69,8 @@ func (s *Service) ViewerSpaceRooms(ctx context.Context, userID, spaceID int64, r
 		}
 		out = append(out, m)
 	}
+	// What each room is bridged with (the header badge), for everyone who can view it.
+	attachBridges(ctx, spaceID, byID)
 	return out, list, snap, nil
 }
 

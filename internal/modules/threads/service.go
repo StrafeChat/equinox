@@ -809,7 +809,11 @@ func (s *Service) OnThreadMessage(ctx context.Context, room *rooms.Room, senderI
 	}
 	_ = s.rooms.EnqueueThreadArchive(ctx, room.ID, now.Add(time.Duration(auto)*time.Minute))
 	_ = s.rooms.AddThreadMessages(ctx, room.ID, 1)
-	join := []int64{senderID}
+	// senderID is 0 for a webhook's message: nobody joins by writing it.
+	var join []int64
+	if senderID != 0 {
+		join = append(join, senderID)
+	}
 	for i, uid := range mentioned {
 		if i >= MaxAutoJoinMentions {
 			break

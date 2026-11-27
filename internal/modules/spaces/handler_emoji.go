@@ -1,7 +1,10 @@
 package spaces
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"mime/multipart"
 	"net/http"
 	"path"
 	"strings"
@@ -107,8 +110,7 @@ func (h *Handler) PostEmoji(c fiber.Ctx) error {
 	if user == nil {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
 	}
-	cfg := h.cfg
-	if cfg == nil || strings.TrimSpace(cfg.Nebula.BaseURL) == "" || strings.TrimSpace(cfg.Nebula.UploadSecret) == "" {
+	if !h.uploadsConfigured() {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "file uploads are not configured"})
 	}
 	spaceID, err := id.Parse(c.Params("id"))
@@ -126,37 +128,84 @@ func (h *Handler) PostEmoji(c fiber.Ctx) error {
 	if err != nil || fh == nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "missing file field"})
 	}
-	maxBytes := cfg.Nebula.EmojiMaxBytes
-	if maxBytes <= 0 {
-		maxBytes = 512 * 1024
+	e, err := h.createEmojiFromUpload(c.Context(), user.ID, spaceID, name, fh)
+	if err != nil {
+		status, msg := h.emojiUploadError(err, spaceID)
+		return c.Status(status).JSON(fiber.Map{"error": msg})
 	}
+	return c.Status(http.StatusCreated).JSON(spaceEmojiToJSON(e))
+}
+
+// emojiUploadRefusal is a file the upload refused before it reached Nebula (size, type,
+// unreadable), or Nebula refusing to store it. Status and message go to the client as-is.
+type emojiUploadRefusal struct {
+	status  int
+	message string
+}
+
+func (e *emojiUploadRefusal) Error() string { return e.message }
+
+func (h *Handler) uploadsConfigured() bool {
+	cfg := h.cfg
+	return cfg != nil && strings.TrimSpace(cfg.Nebula.BaseURL) != "" && strings.TrimSpace(cfg.Nebula.UploadSecret) != ""
+}
+
+func (h *Handler) emojiMaxBytes() int {
+	if h.cfg != nil && h.cfg.Nebula.EmojiMaxBytes > 0 {
+		return h.cfg.Nebula.EmojiMaxBytes
+	}
+	return 512 * 1024
+}
+
+// createEmojiFromUpload checks one uploaded image, stores it in Nebula and records it as an
+// emoji (CreateEmoji: permission, limit, unique name, event, federation, audit). The image is
+// removed again when the record is refused. Shared by the single and the bulk route, so the
+// two can never disagree on what an emoji may be. The caller has checked CanManageEmojis and
+// the name already.
+func (h *Handler) createEmojiFromUpload(ctx context.Context, actorID, spaceID int64, name string, fh *multipart.FileHeader) (*SpaceEmoji, error) {
+	cfg := h.cfg
+	maxBytes := h.emojiMaxBytes()
 	if fh.Size <= 0 || fh.Size > int64(maxBytes) {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "emoji images must be under " + formatKB(maxBytes)})
+		return nil, &emojiUploadRefusal{http.StatusBadRequest, "emoji images must be under " + formatKB(maxBytes)}
 	}
 	ext := strings.ToLower(path.Ext(fh.Filename))
 	mime := emojiMIME[ext]
 	if mime == "" {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "unsupported image type (use png, jpg, gif, or webp)"})
+		return nil, &emojiUploadRefusal{http.StatusBadRequest, "unsupported image type (use png, jpg, gif, or webp)"}
 	}
 	src, err := fh.Open()
 	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "could not read file"})
+		return nil, &emojiUploadRefusal{http.StatusBadRequest, "could not read file"}
 	}
 	defer src.Close()
 
 	emojiID := id.Next()
 	key := "emojis/" + id.Format(spaceID) + "/" + id.Format(emojiID) + ext
-	if err := nebula.Put(c.Context(), cfg.Nebula.BaseURL, cfg.Nebula.UploadSecret, key, src, mime, fh.Size); err != nil {
+	if err := nebula.Put(ctx, cfg.Nebula.BaseURL, cfg.Nebula.UploadSecret, key, src, mime, fh.Size); err != nil {
 		logger.Err("spaces", err, map[string]any{"space_id": spaceID, "key": key})
-		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "could not store emoji"})
+		return nil, &emojiUploadRefusal{http.StatusBadGateway, "could not store emoji"}
 	}
 	url := nebula.ObjectURL(cfg.Nebula.BaseURL, cfg.Nebula.PublicURL, key)
-	e, err := h.svc.CreateEmoji(c.Context(), user.ID, spaceID, emojiID, name, url, ext == ".gif")
+	e, err := h.svc.CreateEmoji(ctx, actorID, spaceID, emojiID, name, url, ext == ".gif")
 	if err != nil {
-		_ = nebula.Delete(c.Context(), cfg.Nebula.BaseURL, cfg.Nebula.UploadSecret, key)
-		return spaceError(c, err, map[string]any{"space_id": spaceID})
+		_ = nebula.Delete(ctx, cfg.Nebula.BaseURL, cfg.Nebula.UploadSecret, key)
+		return nil, err
 	}
-	return c.Status(http.StatusCreated).JSON(spaceEmojiToJSON(e))
+	return e, nil
+}
+
+// emojiUploadError maps an error from createEmojiFromUpload to a status and message,
+// logging the ones that are not the client's.
+func (h *Handler) emojiUploadError(err error, spaceID int64) (int, string) {
+	var refusal *emojiUploadRefusal
+	if errors.As(err, &refusal) {
+		return refusal.status, refusal.message
+	}
+	if status, msg, ok := HTTPError(err); ok {
+		return status, msg
+	}
+	logger.Err("spaces", err, map[string]any{"space_id": spaceID})
+	return http.StatusInternalServerError, "internal error"
 }
 
 // PatchEmoji PATCH /spaces/:id/emojis/:emojiId {"name": "..."}

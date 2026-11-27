@@ -59,7 +59,7 @@ func New(cfg *config.Config) (*App, error) {
 			if errors.As(err, &fe) && fe.Code < http.StatusInternalServerError {
 				return c.Status(fe.Code).JSON(fiber.Map{"error": fe.Message})
 			}
-			logger.Err("http", err, map[string]any{"method": c.Method(), "path": c.Path()})
+			logger.Err("http", err, map[string]any{"method": c.Method(), "path": middleware.RedactPath(c.Path())})
 			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 		},
 	}

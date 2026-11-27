@@ -13,6 +13,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/stargate"
 )
@@ -26,6 +27,9 @@ import (
 // happened repeatedly (CreateInvite, the kick/ban family, and every room/role handler that
 // can hit ErrSpaceNotFound via canManageRoles/canManageRooms all missed at least one case).
 func spaceError(c fiber.Ctx, err error, logFields map[string]any) error {
+	if errors.Is(err, permissions.ErrUnknownBits) {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "unknown permission bits", "code": "unknown_permission_bits"})
+	}
 	if status, msg, ok := HTTPError(err); ok {
 		return c.Status(status).JSON(fiber.Map{"error": msg})
 	}
@@ -43,6 +47,10 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return oe.Status, oe.Message, true
 	}
 	switch {
+	case errors.Is(err, permissions.ErrUnknownBits):
+		return http.StatusBadRequest, "unknown_permission_bits", true
+	case errors.Is(err, permissions.ErrInvalidInput):
+		return http.StatusBadRequest, "invalid permission value", true
 	case errors.Is(err, ErrOriginUnavailable):
 		return http.StatusBadGateway, err.Error(), true
 	case errors.Is(err, ErrRemoteSpace):
@@ -213,8 +221,10 @@ func (h *Handler) GetRooms(c fiber.Ctx) error {
 	}
 	feds := h.svc.RoomFederations(c.Context(), roomIDs)
 	out := make([]fiber.Map, 0, len(roomList))
+	byID := make(map[int64]map[string]interface{}, len(roomList))
 	for _, r := range roomList {
 		m := spaceRoomToJSON(r)
+		byID[r.ID] = m
 		AttachOverrides(m, snap.RoomOverridesFor(r.ID))
 		AttachFederation(m, feds[r.ID])
 		if r.Type == rooms.TypeThread {
@@ -229,6 +239,7 @@ func (h *Handler) GetRooms(c fiber.Ctx) error {
 		}
 		out = append(out, m)
 	}
+	attachBridges(c.Context(), spaceID, byID)
 	return c.JSON(out)
 }
 
@@ -637,7 +648,7 @@ func (h *Handler) CreateRole(c fiber.Ctx) error {
 	}
 	var body CreateSpaceRoleInput
 	if err := json.Unmarshal(c.Body(), &body); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
+		return permBodyError(c, err)
 	}
 	role, err := h.svc.CreateSpaceRole(c.Context(), user.ID, spaceID, &body)
 	if err != nil {
@@ -662,7 +673,7 @@ func (h *Handler) UpdateRole(c fiber.Ctx) error {
 	}
 	var body UpdateSpaceRoleInput
 	if err := json.Unmarshal(c.Body(), &body); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
+		return permBodyError(c, err)
 	}
 	role, err := h.svc.UpdateSpaceRole(c.Context(), user.ID, spaceID, roleID, &body)
 	if err != nil {
@@ -861,7 +872,7 @@ func (h *Handler) PutRoomOverride(c fiber.Ctx) error {
 	}
 	var body PutRoomRoleOverrideInput
 	if err := json.Unmarshal(c.Body(), &body); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
+		return permBodyError(c, err)
 	}
 	if err := h.svc.PutRoomRoleOverride(c.Context(), user.ID, spaceID, roomID, roleID, &body); err != nil {
 		return spaceError(c, err, map[string]any{"space_id": spaceID})
@@ -938,7 +949,7 @@ func (h *Handler) PutRoomUserOverride(c fiber.Ctx) error {
 	}
 	var body PutRoomUserOverrideInput
 	if err := json.Unmarshal(c.Body(), &body); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
+		return permBodyError(c, err)
 	}
 	if err := h.svc.PutRoomUserOverride(c.Context(), user.ID, spaceID, roomID, targetUserID, &body); err != nil {
 		return spaceError(c, err, map[string]any{"space_id": spaceID})
@@ -1054,4 +1065,17 @@ func (h *Handler) PostRoom(c fiber.Ctx) error {
 		return spaceError(c, err, map[string]any{"space_id": spaceID})
 	}
 	return c.Status(http.StatusCreated).JSON(fiber.Map(AttachOverrides(RoomMap(room), RoomOverrides{})))
+}
+
+// permBodyError answers a request body that did not decode: a permission value breaking the
+// string rule (permissions.Input) is 400 unknown_permission_bits / invalid_permissions, anything
+// else "invalid JSON".
+func permBodyError(c fiber.Ctx, err error) error {
+	switch {
+	case errors.Is(err, permissions.ErrUnknownBits):
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "unknown permission bits", "code": "unknown_permission_bits"})
+	case errors.Is(err, permissions.ErrInvalidInput):
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "a permission value must be a decimal string or an integer", "code": "invalid_permissions"})
+	}
+	return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
 }

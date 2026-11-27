@@ -1,6 +1,10 @@
 package spaces
 
-import "time"
+import (
+	"time"
+
+	"github.com/StrafeChat/equinox/internal/modules/permissions"
+)
 
 // EveryoneRoleName is the fixed display name for the built-in @everyone role (cannot rename/delete).
 const EveryoneRoleName = "@everyone"
@@ -306,22 +310,26 @@ const (
 )
 
 // CreateSpaceRoleInput creates a custom role (not @everyone).
+//
+// Permissions (and every other permission value a client writes) is a permissions.Input: a
+// decimal string is the full mask, a JSON number the legacy 31-bit form (bits 31 and up of
+// the stored value are kept; on a create there are none).
 type CreateSpaceRoleInput struct {
-	Name        string `json:"name"`
-	Permissions int64  `json:"permissions"`
-	Color       int    `json:"color,omitempty"`
-	Hoist       bool   `json:"hoist,omitempty"`
-	Mentionable bool   `json:"mentionable,omitempty"`
+	Name        string            `json:"name"`
+	Permissions permissions.Input `json:"permissions"`
+	Color       int               `json:"color,omitempty"`
+	Hoist       bool              `json:"hoist,omitempty"`
+	Mentionable bool              `json:"mentionable,omitempty"`
 }
 
 // UpdateSpaceRoleInput patches a role (cannot rename @everyone).
 type UpdateSpaceRoleInput struct {
-	Name        *string `json:"name,omitempty"`
-	Permissions *int64  `json:"permissions,omitempty"`
-	Position    *int    `json:"position,omitempty"`
-	Color       *int    `json:"color,omitempty"`
-	Hoist       *bool   `json:"hoist,omitempty"`
-	Mentionable *bool   `json:"mentionable,omitempty"`
+	Name        *string            `json:"name,omitempty"`
+	Permissions *permissions.Input `json:"permissions,omitempty"`
+	Position    *int               `json:"position,omitempty"`
+	Color       *int               `json:"color,omitempty"`
+	Hoist       *bool              `json:"hoist,omitempty"`
+	Mentionable *bool              `json:"mentionable,omitempty"`
 }
 
 // RolePosition is one entry of a role reorder (PATCH /spaces/:id/roles, Discord's Modify Guild
@@ -334,14 +342,14 @@ type RolePosition struct {
 
 // PutRoomRoleOverrideInput sets channel overrides for a role in a room.
 type PutRoomRoleOverrideInput struct {
-	Allow int64 `json:"allow"`
-	Deny  int64 `json:"deny"`
+	Allow permissions.Input `json:"allow"`
+	Deny  permissions.Input `json:"deny"`
 }
 
 // PutRoomUserOverrideInput sets channel overrides for a user in a room.
 type PutRoomUserOverrideInput struct {
-	Allow int64 `json:"allow"`
-	Deny  int64 `json:"deny"`
+	Allow permissions.Input `json:"allow"`
+	Deny  permissions.Input `json:"deny"`
 }
 
 // UpdateRoomInput is a partial update: every field is optional and only the ones present

@@ -24,6 +24,15 @@ func (s *Service) pushMessage(ctx context.Context, room *rooms.Room, m *Message,
 	if room.SpaceID != nil {
 		ev.SpaceID = *room.SpaceID
 	}
+	if m.IsWebhookMessage() {
+		ev.SenderName = "Webhook"
+		if q := m.Masquerade(); q != nil && q.Name != "" {
+			ev.SenderName = q.Name
+		}
+	} else if q := m.Masquerade(); q != nil && q.Kind == MasqueradeBridge {
+		// "Alice (Discord)": the bridged person, never the bot that relayed them.
+		ev.SenderName = q.Name + " (" + PlatformLabel(q.Platform, q.PlatformName) + ")"
+	}
 	if !e2ee {
 		ev.Text = m.Plaintext
 		if ev.Text == "" {
