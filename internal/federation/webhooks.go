@@ -40,6 +40,10 @@ func (s *Service) webhookFromEvent(_ context.Context, from string, sc *roomScope
 	if n, err := masquerade.Clean(ev.Webhook.Name); err == nil && utf8.RuneCountInString(n) <= 80 {
 		q.WebhookName = n
 	}
+	if ev.Masquerade != nil && ev.Masquerade.Kind == messages.MasqueradeFollow {
+		// A published copy, posted by the origin's follower webhook.
+		q.Kind = messages.MasqueradeFollow
+	}
 	if ev.Masquerade != nil {
 		q.Name = ev.Masquerade.Name
 		if a := strings.TrimSpace(ev.Masquerade.Avatar); strings.HasPrefix(a, "https://") && len(a) <= maxWebhookAvatarURL {

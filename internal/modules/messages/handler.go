@@ -36,8 +36,8 @@ func (h *Handler) Create(c fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &in); err != nil {
 		return badBody(c, err)
 	}
-	if in.Ciphertext == "" && in.Plaintext == "" && len(in.Attachments) == 0 && len(in.Embeds.List) == 0 {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "ciphertext, plaintext, attachments, or embeds required"})
+	if in.Ciphertext == "" && in.Plaintext == "" && len(in.Attachments) == 0 && len(in.Embeds.List) == 0 && in.MessageReference == nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "ciphertext, plaintext, attachments, embeds or a forward's message_reference required"})
 	}
 	msg, err := h.svc.Create(c.Context(), user.ID, roomID, &in)
 	if err != nil {
@@ -194,6 +194,18 @@ func HTTPError(err error) (status int, body fiber.Map, ok bool) {
 		return http.StatusBadRequest, fiber.Map{"error": eerr.Error(), "code": "invalid_embed", "path": eerr.Path}, true
 	case errors.Is(err, ErrEmbedsForBots), errors.Is(err, ErrEmbedsEncrypted):
 		return http.StatusBadRequest, fiber.Map{"error": err.Error()}, true
+	case errors.Is(err, ErrForwardWithContent):
+		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "forward_with_content"}, true
+	case errors.Is(err, ErrForwardEncryptedTarget):
+		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "forward_encrypted_target"}, true
+	case errors.Is(err, ErrForwardFromEncrypted):
+		return http.StatusForbidden, fiber.Map{"error": err.Error(), "code": "forward_from_encrypted"}, true
+	case errors.Is(err, ErrForwardSource):
+		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "forward_source"}, true
+	case errors.Is(err, ErrBadReference):
+		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "invalid_message_reference"}, true
+	case errors.Is(err, ErrForwardEdit):
+		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "forward_edit"}, true
 	case errors.Is(err, ErrNotParticipant):
 		return http.StatusForbidden, fiber.Map{"error": "not a participant"}, true
 	case errors.Is(err, ErrForbidden):
@@ -478,5 +490,6 @@ func (s *Service) messageToJSON(m *Message, reactions []ReactionSummary) fiber.M
 		out["reactions"] = reactions
 	}
 	s.addWebhookFields(out, m)
+	s.addReferenceFields(out, m)
 	return out
 }

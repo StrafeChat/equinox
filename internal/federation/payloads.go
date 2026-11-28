@@ -119,6 +119,12 @@ type MessageEvent struct {
 	// a Masquerade of kind "bridge" (an older mirror shows it as the bot).
 	Webhook    *WebhookRef     `json:"webhook,omitempty"`
 	Masquerade *MasqueradeWire `json:"masquerade,omitempty"`
+	// Flags are the message's flags (published, a published copy, a forward); Reference its
+	// message_reference; Snapshot a forward's copy (announcements.go). An older instance
+	// leaves them out, and an older receiver ignores them (a forward then reads empty).
+	Flags     int                `json:"flags,omitempty"`
+	Reference *ReferenceWire     `json:"reference,omitempty"`
+	Snapshot  *messages.Snapshot `json:"snapshot,omitempty"`
 }
 
 // WebhookRef is the origin's webhook behind a message: its id there and its name.
@@ -172,6 +178,8 @@ type MessageEdit struct {
 	// from before embeds leaves it out, which keeps whatever the copy has.
 	Embeds *[]messages.Embed `json:"embeds,omitempty"`
 	Emojis []EmojiRef        `json:"emojis,omitempty"`
+	// Flags is the message's flags now (a message was published); absent from older origins.
+	Flags *int `json:"flags,omitempty"`
 }
 
 // MessageDelete: POST /rooms/messages/delete.

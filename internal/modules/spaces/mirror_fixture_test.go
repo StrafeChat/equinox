@@ -286,6 +286,12 @@ func (r *visRooms) UpdateRoomE2EEEnabled(_ context.Context, roomID int64, enable
 	return nil
 }
 
+func (r *visRooms) UpdateRoomAnnouncement(_ context.Context, roomID int64, on bool) error {
+	r.wrote("announcement", roomID)
+	r.byID[roomID].Announcement = &on
+	return nil
+}
+
 func (r *visRooms) UpdateVoiceSettings(_ context.Context, roomID int64, limit, bitrate int) error {
 	r.wrote("voice", roomID)
 	r.byID[roomID].UserLimit, r.byID[roomID].Bitrate = limit, bitrate

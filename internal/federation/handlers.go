@@ -456,6 +456,16 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 		}
 	}
 	msg.SetAttachments(sanitizeAttachments(ev.Attachments))
+	// Flags, the reference and a forward's snapshot. A published copy's mark is the origin's
+	// to give (its follower webhook posted it); a forward needs a snapshot to be one.
+	msg.Flags = messages.CleanFlags(ev.Flags) &^ messages.FlagHasSnapshot
+	if ev.SystemType == "" {
+		msg.SetReference(s.referenceFromWire(ctx, ev.Reference))
+		if snap := s.snapshotFromWire(ctx, ev.Snapshot); snap != nil && ev.Ciphertext == "" {
+			msg.Flags |= messages.FlagHasSnapshot
+			msg.SetSnapshot(snap)
+		}
+	}
 	// History is held to this as news is: a page is served, and kept, as it comes out of here.
 	if ev.SystemType == "" {
 		msg.SetEmbeds(s.acceptEmbeds(ctx, sc.room, sender, ev.Ciphertext, ev.Embeds))
@@ -821,8 +831,17 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 		list := h.svc.acceptEmbeds(c.Context(), sc.room, sender, body.Ciphertext, *body.Embeds)
 		embeds = &list
 	}
-	if _, err := h.svc.msgSvc.EditFederated(c.Context(), sc.room.ID, msgID, body.Ciphertext, h.svc.textFromWire(c.Context(), body.Plaintext), embeds); err != nil {
-		return fail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
+	if body.Ciphertext != "" || body.Plaintext != "" || embeds != nil {
+		if _, err := h.svc.msgSvc.EditFederated(c.Context(), sc.room.ID, msgID, body.Ciphertext, h.svc.textFromWire(c.Context(), body.Plaintext), embeds); err != nil {
+			return fail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
+		}
+	}
+	if body.Flags != nil {
+		// Only what a message's origin may change about it: whether it was published.
+		if m, err := h.svc.msgRepo.GetByID(c.Context(), sc.room.ID, msgID); err == nil && m != nil {
+			flags := (m.Flags &^ messages.FlagPublished) | (*body.Flags & messages.FlagPublished)
+			_ = h.svc.msgSvc.SetFlagsFederated(c.Context(), sc.room.ID, msgID, flags)
+		}
 	}
 	return c.SendStatus(http.StatusNoContent)
 }

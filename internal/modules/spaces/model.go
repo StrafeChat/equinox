@@ -364,6 +364,9 @@ type UpdateRoomInput struct {
 	// Megolm ciphertext for the room and clients must fan the room key out to every
 	// current space member - see messages.Service.roomE2EEOff for the storage rule.
 	E2EEEnabled *bool `json:"e2ee_enabled,omitempty"`
+	// Announcement makes a text room an announcement room (internal/modules/announcements) or
+	// a plain one again, which ends every follow of it. Never with E2EE on.
+	Announcement *bool `json:"announcement,omitempty"`
 	// Voice rooms only: how many people may be connected at once (0 = unlimited, max 99)
 	// and the audio bitrate in bits per second (8000-384000; 0 = the default 64 kbps).
 	UserLimit *int `json:"user_limit,omitempty"`

@@ -24,6 +24,8 @@ func newWebhookHooks(d Deps, roomRepo rooms.Repository, spaceSvc *spaces.Service
 	}
 	svc := webhooks.NewService(webhooks.NewRepository(d.Scylla), roomRepo, spaceSvc, msgSvc, userRepo, d.Redis, d.Config)
 	svc.SetBridgeStore(webhooks.NewBridgeStore(d.Scylla))
+	// A room going (or turning announcements off) ends follows of it and into it.
+	wireAnnouncements(newAnnouncements(d, roomRepo, msgSvc, svc, spaceSvc), svc, msgSvc, spaceSvc)
 	return svc
 }
 
@@ -47,6 +49,10 @@ func registerWebhookRoutes(d Deps, requireAuth fiber.Handler, msgSvc *messages.S
 		d.Federation.SetBridgeFeed(svc)
 	}
 	spaces.SetBridgeDirectory(svc)
+	// Announcement rooms: follows are follower webhooks of this service.
+	ann := newAnnouncements(d, roomRepo, msgSvc, svc, spaceSvc)
+	wireAnnouncements(ann, svc, msgSvc, spaceSvc)
+	registerAnnouncementRoutes(d, requireAuth, ann, msgSvc, spaceSvc)
 
 	d.App.Post("/rooms/:id/webhooks", requireAuth, perUserLimiter(10, time.Minute), h.Create)
 	d.App.Get("/rooms/:id/webhooks", requireAuth, perUserLimiter(60, time.Minute), h.ListRoom)

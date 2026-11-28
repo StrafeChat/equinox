@@ -55,6 +55,8 @@ type Service struct {
 	// directory is the Discover module (SetDirectory): what this instance lists, and
 	// whether a given space may be joined from a peer's directory page. nil until wired.
 	directory DirectorySource
+	// announce is the announcements module (SetAnnouncements); nil until wired.
+	announce Announcements
 
 	// Relays to a peer go out in the order they were made, one at a time: ephemeral ones
 	// (typing, presence, calls) through an in-memory queue per peer, everything else
@@ -962,6 +964,9 @@ func (s *Service) messageEvent(ctx context.Context, ref RoomRef, m *messages.Mes
 		UpdatedAt:       m.UpdatedAt,
 		Reactions:       reactions,
 		PinnedAt:        m.PinnedAt,
+		Flags:           messages.CleanFlags(m.Flags),
+		Reference:       s.referenceToWire(ctx, m.Reference()),
+		Snapshot:        s.snapshotToWire(ctx, m.Snapshot()),
 	}
 	if m.SenderDeviceID != 0 {
 		ev.SenderDeviceID = id.Format(m.SenderDeviceID)
@@ -1041,7 +1046,8 @@ func (s *Service) AfterMessageEdited(ctx context.Context, roomID int64, particip
 	if err != nil {
 		return
 	}
-	body := MessageEdit{Room: ref, Message: s.messageRef(ctx, roomID, m.ID), Ciphertext: m.Ciphertext, Plaintext: s.textToWire(ctx, m.Plaintext)}
+	flags := messages.CleanFlags(m.Flags)
+	body := MessageEdit{Room: ref, Message: s.messageRef(ctx, roomID, m.ID), Ciphertext: m.Ciphertext, Plaintext: s.textToWire(ctx, m.Plaintext), Flags: &flags}
 	var embeds []messages.Embed
 	if m.Ciphertext == "" {
 		// The whole new list, [] when there is none, so a peer drops what its copy had.

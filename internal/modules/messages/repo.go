@@ -12,7 +12,7 @@ import (
 
 var messagesTable = table.New(table.Metadata{
 	Name:    "messages",
-	Columns: []string{"room_id", "id", "sender_id", "sender_device_id", "ciphertext", "plaintext", "reply_to_id", "mentions", "mention_everyone", "mention_roles", "system_type", "system_payload", "attachments", "embeds", "created_at", "updated_at", "deleted_at", "pinned_at", "pinned_by", "thread_id", "webhook_id", "masquerade"},
+	Columns: []string{"room_id", "id", "sender_id", "sender_device_id", "ciphertext", "plaintext", "reply_to_id", "mentions", "mention_everyone", "mention_roles", "system_type", "system_payload", "attachments", "embeds", "created_at", "updated_at", "deleted_at", "pinned_at", "pinned_by", "thread_id", "webhook_id", "masquerade", "flags", "reference", "snapshot"},
 	PartKey: []string{"room_id"},
 	SortKey: []string{"id"},
 })
@@ -62,6 +62,8 @@ type Repository interface {
 	CountPins(ctx context.Context, roomID int64) (int, error)
 	// SetThreadID points a message at the thread started from it (nil clears it).
 	SetThreadID(ctx context.Context, roomID, messageID int64, threadID *int64) error
+	// SetFlags writes a message's flags (repo_announce.go).
+	SetFlags(ctx context.Context, roomID, msgID int64, flags int) error
 	// UpdateWebhookMessage writes an edit made through a webhook: the text, embeds, files and
 	// the mentions re-parsed from the new text, with updated_at.
 	UpdateWebhookMessage(ctx context.Context, m *Message) error
@@ -234,9 +236,9 @@ func (r *repo) ReplaceEmbeds(ctx context.Context, roomID, msgID int64, from, to 
 // non-E2EE rooms) remained fully recoverable from Scylla indefinitely.
 func (r *repo) SoftDelete(ctx context.Context, roomID, msgID int64) error {
 	now := time.Now().UTC()
-	stmt, names := messagesTable.Update("deleted_at", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds")
+	stmt, names := messagesTable.Update("deleted_at", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds", "snapshot")
 	q := r.session.Query(stmt, names).WithContext(ctx)
-	return q.Bind(now, "", "", nil, false, nil, "", "", roomID, msgID).ExecRelease()
+	return q.Bind(now, "", "", nil, false, nil, "", "", "", roomID, msgID).ExecRelease()
 }
 
 func (r *repo) CreateAttachment(ctx context.Context, a *AttachmentRow) error {

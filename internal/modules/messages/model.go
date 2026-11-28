@@ -87,6 +87,14 @@ type Message struct {
 	// source URLs, never proxy URLs). Snapshotted per message, so renaming the webhook does
 	// not rewrite history.
 	MasqueradeJSON string `db:"masquerade" json:"-"`
+	// Flags are Discord's message flags that Strafe uses (FlagPublished, FlagIsCrosspost,
+	// FlagHasSnapshot; forward.go).
+	Flags int `db:"flags" json:"flags,omitempty"`
+	// ReferenceJSON is the message_reference of a published copy (its original) or a forward
+	// (its source), stored form (Reference). SnapshotJSON is a forward's copy of its source
+	// (Snapshot). Both "" on every other message.
+	ReferenceJSON string `db:"reference" json:"-"`
+	SnapshotJSON  string `db:"snapshot" json:"-"`
 }
 
 // Attachments decodes the message's attachment list (nil when there are none).
@@ -213,6 +221,15 @@ type CreateMessageInput struct {
 	// Embeds are a bot's rich embeds (embeds.go): plaintext rooms only, Embed Links in a
 	// space room. An image may name one of Attachments as attachment://<filename or id>.
 	Embeds EmbedList `json:"embeds,omitzero"`
+	// MessageReference with type 1 (RefTypeForward) makes this message a forward of the
+	// message it names (forward.go): no text, files or embeds of its own. A reply keeps
+	// using ReplyToID.
+	MessageReference *ReferenceInput `json:"message_reference,omitempty"`
+	// Snapshot is a forward's copy as the sender's home instance built it, when the message
+	// is relayed to the instance hosting the room (federation only; never from a client).
+	Snapshot *Snapshot `json:"-"`
+	// Reference is the forward's source as that home instance names it (federation only).
+	Reference *Reference `json:"-"`
 }
 
 // EditMessageInput is the payload for PATCH. Exactly one of Ciphertext/Plaintext is used,

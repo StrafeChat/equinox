@@ -71,8 +71,17 @@ type Room struct {
 	ThreadInvitable        *bool      `db:"thread_invitable" json:"thread_invitable,omitempty"`
 	ThreadLastActiveAt     *time.Time `db:"thread_last_active_at" json:"thread_last_active_at,omitempty"`
 	ThreadStarterMessageID *int64     `db:"thread_starter_message_id" json:"thread_starter_message_id,omitempty"`
-	CreatedAt              time.Time  `db:"created_at" json:"created_at"`
-	UpdatedAt              time.Time  `db:"updated_at" json:"updated_at"`
+	// Announcement marks a space text room as an announcement room (Discord's announcement
+	// channel): other spaces follow it, and a message reaches them only when someone publishes
+	// it. Plaintext only - it and E2EE refuse each other. See internal/modules/announcements.
+	Announcement *bool     `db:"announcement" json:"announcement,omitempty"`
+	CreatedAt    time.Time `db:"created_at" json:"created_at"`
+	UpdatedAt    time.Time `db:"updated_at" json:"updated_at"`
+}
+
+// IsAnnouncement reports whether the room is an announcement room.
+func (r *Room) IsAnnouncement() bool {
+	return r != nil && r.Type == TypeSpaceText && r.Announcement != nil && *r.Announcement
 }
 
 // Voice room setting bounds. Bitrates are Opus-sensible: 8 kbps is barely intelligible,

@@ -14,7 +14,7 @@ var webhooksTable = table.New(table.Metadata{
 	Name: "webhooks",
 	Columns: []string{"id", "type", "space_id", "room_id", "name", "avatar", "token_hash", "creator_id", "application_id",
 		"mass_mentions", "platform", "platform_name", "remote", "driver", "settings", "state", "state_reason",
-		"created_at", "updated_at", "last_used_at"},
+		"created_at", "updated_at", "last_used_at", "source_space_id", "source_room_id", "source_domain"},
 	PartKey: []string{"id"},
 })
 
@@ -50,7 +50,7 @@ func (r *repo) Create(ctx context.Context, w *Webhook) error {
 	stmt, _ := webhooksTable.Insert()
 	b.Query(stmt, w.ID, w.Type, w.SpaceID, w.RoomID, w.Name, w.Avatar, w.TokenHash, w.CreatorID, w.ApplicationID,
 		w.MassMentions, w.Platform, w.PlatformName, w.Remote, w.Driver, w.Settings, w.State, w.StateReason,
-		w.CreatedAt, w.UpdatedAt, w.LastUsedAt)
+		w.CreatedAt, w.UpdatedAt, w.LastUsedAt, w.SourceSpaceID, w.SourceRoomID, w.SourceDomain)
 	b.Query("INSERT INTO webhooks_by_room (room_id, id, type) VALUES (?, ?, ?)", w.RoomID, w.ID, w.Type)
 	b.Query("INSERT INTO webhooks_by_space (space_id, id, room_id, type) VALUES (?, ?, ?, ?)", w.SpaceID, w.ID, w.RoomID, w.Type)
 	if w.ApplicationID != nil {

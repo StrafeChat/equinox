@@ -30,6 +30,9 @@ func spaceError(c fiber.Ctx, err error, logFields map[string]any) error {
 	if errors.Is(err, permissions.ErrUnknownBits) {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "unknown permission bits", "code": "unknown_permission_bits"})
 	}
+	if errors.Is(err, ErrAnnouncementEncrypted) {
+		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error(), "code": "announcement_encrypted"})
+	}
 	if status, msg, ok := HTTPError(err); ok {
 		return c.Status(status).JSON(fiber.Map{"error": msg})
 	}
@@ -47,6 +50,8 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return oe.Status, oe.Message, true
 	}
 	switch {
+	case errors.Is(err, ErrAnnouncementEncrypted):
+		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, permissions.ErrUnknownBits):
 		return http.StatusBadRequest, "unknown_permission_bits", true
 	case errors.Is(err, permissions.ErrInvalidInput):

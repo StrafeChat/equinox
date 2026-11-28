@@ -40,6 +40,9 @@ func NewHandler(svc *Service, msgs Serializer) *Handler { return &Handler{svc: s
 
 // ---- errors -----------------------------------------------------------------------------
 
+// Fail answers a webhooks error as the webhook routes do (the announcement routes share it).
+func Fail(c fiber.Ctx, err error) error { return fail(c, err) }
+
 // fail answers an error with a status and a stable code. create409 makes ErrRoomEncrypted the
 // 409 of a create or move (an execute's encrypted room is messages.ErrWebhookEncrypted, 403).
 func fail(c fiber.Ctx, err error) error {

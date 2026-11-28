@@ -117,6 +117,9 @@ type SpaceRoomWire struct {
 	// A pointer because false has to travel (an unsync must reach mirrors), and an origin that
 	// predates the field says nothing, which leaves a mirror's value alone.
 	PermissionsSynced *bool `json:"permissions_synced,omitempty"`
+	// Announcement marks an announcement room (a text room others follow). A pointer for the
+	// same reason as PermissionsSynced: turning it off has to travel.
+	Announcement *bool `json:"announcement,omitempty"`
 	// Thread is set for a thread room (type 6): its state as the origin holds it. Thread
 	// membership is not mirrored, so on a mirror a private thread reaches only those who see
 	// every private thread: the owner, Administrators and Manage Threads holders.
@@ -256,6 +259,10 @@ type SpaceMessageRequest struct {
 	Embeds []messages.Embed `json:"embeds,omitempty"`
 	// Emojis describes the custom emoji the text uses; mentions in it are <@FID> (content.go).
 	Emojis []EmojiRef `json:"emojis,omitempty"`
+	// Snapshot and Reference make the message a forward, as the sender's home instance built
+	// it from the source its user could read (announcements.go).
+	Snapshot  *messages.Snapshot `json:"snapshot,omitempty"`
+	Reference *ReferenceWire     `json:"reference,omitempty"`
 }
 
 // SpaceMessageEditRequest: PATCH /spaces/messages.
@@ -453,6 +460,10 @@ func (s *Service) roomWire(ctx context.Context, room *rooms.Room, ov spaces.Room
 		SlowmodeSeconds: room.SlowmodeSeconds, Position: room.Position,
 		E2EEEnabled: room.E2EEOn(), PermissionsSynced: &synced,
 		UserLimit: room.UserLimit, Bitrate: room.Bitrate, CreatedAt: room.CreatedAt, UpdatedAt: room.UpdatedAt,
+	}
+	if room.Type == rooms.TypeSpaceText {
+		ann := room.IsAnnouncement()
+		w.Announcement = &ann
 	}
 	if room.Type == rooms.TypeThread {
 		tw := &ThreadWire{
@@ -719,6 +730,10 @@ func (s *Service) mirrorRoom(ctx context.Context, origin string, w SpaceRoomWire
 		ID: local, Type: w.Type, Name: clampText(w.Name, spaces.MaxRoomNameRunes), Topic: clampText(w.Topic, spaces.MaxTopicRunes),
 		SlowmodeSeconds: w.SlowmodeSeconds, Position: w.Position, UserLimit: w.UserLimit, Bitrate: w.Bitrate,
 		PermissionsSynced: w.PermissionsSynced, CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
+	}
+	if w.Type == rooms.TypeSpaceText && w.Announcement != nil {
+		ann := *w.Announcement
+		room.Announcement = &ann
 	}
 	if w.Type == rooms.TypeSpaceText || w.Type == rooms.TypeSpaceVoice || w.Type == rooms.TypeThread {
 		e2ee := w.E2EEEnabled
@@ -1326,6 +1341,10 @@ func (s *Service) CreateRemote(ctx context.Context, origin string, room *rooms.R
 			}
 		}
 	}
+	if in.Snapshot != nil {
+		req.Snapshot = s.snapshotToWire(ctx, in.Snapshot)
+		req.Reference = s.referenceToWire(ctx, in.Reference)
+	}
 	var reply MessageEvent
 	if _, err := s.client.Do(ctx, origin, http.MethodPost, "/spaces/messages", req, &reply); err != nil {
 		return nil, messageOriginError(err, origin, "/spaces/messages")
@@ -1819,6 +1838,19 @@ func (h *Handler) SpaceMessageCreate(c fiber.Ctx) error {
 		}
 		if rid, err := id.Parse(raw); err == nil {
 			in.MentionRoles = append(in.MentionRoles, id.Format(rid))
+		}
+	}
+	if body.Snapshot != nil {
+		// A forward: the sender's home built the copy from what its user could read.
+		snap := h.svc.snapshotFromWire(ctx, body.Snapshot)
+		if snap == nil {
+			return spaceFail(c, messages.ErrForwardSource, map[string]any{"room_id": sc.room.ID})
+		}
+		zero := messages.SnowflakeID(0)
+		in.MessageReference = &messages.ReferenceInput{Type: messages.RefTypeForward, RoomID: &zero, MessageID: &zero}
+		in.Snapshot, in.Reference = snap, h.svc.referenceFromWire(ctx, body.Reference)
+		if in.Reference == nil {
+			in.Reference = &messages.Reference{Type: messages.RefTypeForward}
 		}
 	}
 	m, err := h.svc.msgSvc.CreateFromRemote(ctx, actor.ID, sc.room.ID, in, sanitizeAttachments(body.Attachments))

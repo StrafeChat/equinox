@@ -1071,7 +1071,7 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		return err
 	}
 	if in == nil || (in.Name == nil && in.Topic == nil && in.SlowmodeSeconds == nil && in.E2EEEnabled == nil &&
-		in.UserLimit == nil && in.Bitrate == nil && in.PermissionsSynced == nil) {
+		in.UserLimit == nil && in.Bitrate == nil && in.PermissionsSynced == nil && in.Announcement == nil) {
 		return ErrNothingToPatch
 	}
 	room, err := s.roomRepo.GetByID(ctx, roomID)
@@ -1111,6 +1111,25 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		}
 	}
 
+	// Announcement rooms are plaintext: the server copies what they publish into other spaces.
+	// Checked before anything is written, against what the room will be after this request.
+	if in.Announcement != nil || in.E2EEEnabled != nil {
+		if in.Announcement != nil && room.Type != rooms.TypeSpaceText {
+			return ErrInvalidRoomType
+		}
+		willAnnounce := room.IsAnnouncement()
+		if in.Announcement != nil {
+			willAnnounce = *in.Announcement
+		}
+		willEncrypt := room.E2EEOn()
+		if in.E2EEEnabled != nil {
+			willEncrypt = *in.E2EEEnabled
+		}
+		if willAnnounce && willEncrypt {
+			return ErrAnnouncementEncrypted
+		}
+	}
+
 	// E2EE toggle. Only text rooms carry message content; sections have nothing to encrypt
 	// and voice isn't implemented, so reject the flag anywhere else rather than storing a
 	// setting nothing reads.
@@ -1128,6 +1147,15 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 			if s.webhooks != nil {
 				s.webhooks.RoomEncryptionChanged(ctx, spaceID, roomID, *in.E2EEEnabled)
 			}
+		}
+	}
+
+	if in.Announcement != nil && *in.Announcement != room.IsAnnouncement() {
+		if err := s.roomRepo.UpdateRoomAnnouncement(ctx, roomID, *in.Announcement); err != nil {
+			return err
+		}
+		if s.announce != nil {
+			s.announce.AnnouncementChanged(ctx, spaceID, roomID, *in.Announcement)
 		}
 	}
 
@@ -1180,6 +1208,7 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 			"user_limit":         updated.UserLimit,
 			"bitrate":            updated.Bitrate,
 			"permissions_synced": updated.PermissionsSynced != nil && *updated.PermissionsSynced,
+			"announcement":       updated.IsAnnouncement(),
 			"updated_at":         updated.UpdatedAt,
 		})
 		changes := map[string]change{}
@@ -1190,6 +1219,7 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		diff(changes, "user_limit", room.UserLimit, updated.UserLimit)
 		diff(changes, "bitrate", room.Bitrate, updated.Bitrate)
 		diff(changes, "permissions_synced", room.PermissionsSynced != nil && *room.PermissionsSynced, updated.PermissionsSynced != nil && *updated.PermissionsSynced)
+		diff(changes, "announcement", room.IsAnnouncement(), updated.IsAnnouncement())
 		if len(changes) > 0 {
 			s.audit(ctx, spaceID, actorID, AuditRoomUpdate, id.Format(roomID), changes, "")
 		}
@@ -1429,6 +1459,9 @@ func RoomMap(r *rooms.Room) map[string]interface{} {
 	if r.Type == rooms.TypeSpaceVoice {
 		m["user_limit"] = r.UserLimit
 		m["bitrate"] = r.Bitrate
+	}
+	if r.IsAnnouncement() {
+		m["announcement"] = true
 	}
 	if r.SpaceID != nil {
 		m["space_id"] = id.Format(*r.SpaceID)
@@ -1800,4 +1833,24 @@ func AttachThreadState(m map[string]interface{}, st ThreadState) {
 	t["message_count"] = st.MessageCount
 	t["member_count"] = st.MemberCount
 	t["joined"] = st.Joined
+}
+
+// RoleNames names some of a space's roles (messages.RoleNamer: mentions written out as names
+// when text leaves the space - a forward, a published copy).
+func (s *Service) RoleNames(ctx context.Context, spaceID int64, ids []int64) map[int64]string {
+	out := map[int64]string{}
+	roles, err := s.repo.ListSpaceRoles(ctx, spaceID)
+	if err != nil {
+		return out
+	}
+	want := map[int64]bool{}
+	for _, v := range ids {
+		want[v] = true
+	}
+	for _, r := range roles {
+		if want[r.ID] {
+			out[r.ID] = r.Name
+		}
+	}
+	return out
 }

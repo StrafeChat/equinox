@@ -72,6 +72,8 @@ type Service struct {
 	store BridgeStore
 	// runLater runs background work (BRIDGE_OPTOUT fan-out); nil is a goroutine.
 	runLater func(func(ctx context.Context))
+	// followers is told when a follower webhook goes (follower.go); nil without.
+	followers FollowerHooks
 }
 
 // NewService wires the module. cfg may be nil (tests): the defaults apply.
@@ -188,7 +190,7 @@ func (s *Service) managed(ctx context.Context, actor *auth.User, webhookID int64
 	if err != nil {
 		return nil, nil, err
 	}
-	if wh == nil || wh.Type != TypeIncoming {
+	if wh == nil || (wh.Type != TypeIncoming && wh.Type != TypeFollower) {
 		return nil, nil, ErrUnknownWebhook
 	}
 	room, err := s.rooms.GetByID(ctx, wh.RoomID)
@@ -352,12 +354,13 @@ func (s *Service) ListRoom(ctx context.Context, actor *auth.User, roomID int64) 
 	return incoming(list), err
 }
 
-// incoming keeps the type 1 webhooks of a list: bridges (type 4) share the table and the
-// per-room limit but have routes of their own.
+// incoming keeps the webhooks of a list that the webhook routes manage: incoming ones and
+// followers (type 2). Bridges (type 4) share the table and the per-room limit but have routes
+// of their own.
 func incoming(list []Webhook) []Webhook {
 	out := list[:0]
 	for _, w := range list {
-		if w.Type == TypeIncoming {
+		if w.Type == TypeIncoming || w.Type == TypeFollower {
 			out = append(out, w)
 		}
 	}
@@ -418,6 +421,15 @@ func (s *Service) Patch(ctx context.Context, actor *auth.User, webhookID int64, 
 func (s *Service) patch(ctx context.Context, wh *Webhook, room *rooms.Room, actor *auth.User, in PatchInput) (*Webhook, error) {
 	before := *wh
 	changes := map[string]spaces.AuditChange{}
+	if wh.IsFollower() {
+		// A follow is of one room into one room, and it never pings anyone.
+		if in.RoomID != nil && *in.RoomID != wh.RoomID {
+			return nil, &UnsupportedFieldError{Field: "room_id"}
+		}
+		if in.MassMentions != nil && *in.MassMentions {
+			return nil, &UnsupportedFieldError{Field: "mass_mentions"}
+		}
+	}
 	var target *rooms.Room
 	if in.RoomID != nil && *in.RoomID != wh.RoomID {
 		if actor == nil {
@@ -560,6 +572,7 @@ func (s *Service) remove(ctx context.Context, wh *Webhook, actorID int64, reason
 	}
 	s.audit(ctx, wh, actorID, spaces.AuditWebhookDelete, changes, reason)
 	s.webhooksUpdate(ctx, wh.SpaceID, wh.RoomID)
+	s.unfollowed(ctx, wh)
 	return nil
 }
 
@@ -568,6 +581,10 @@ func (s *Service) ResetToken(ctx context.Context, actor *auth.User, webhookID in
 	wh, _, err := s.managed(ctx, actor, webhookID)
 	if err != nil {
 		return nil, err
+	}
+	if wh.IsFollower() {
+		// A follower posts only what its announcement room publishes; it has no token.
+		return nil, &UnsupportedFieldError{Field: "token"}
 	}
 	token, hash, err := NewToken(TokenPrefix)
 	if err != nil {
@@ -950,5 +967,6 @@ func (s *Service) RoomRemoved(ctx context.Context, _, roomID int64) {
 		if wh.Type == TypeBridge {
 			s.cleanupRemovedBridge(ctx, wh)
 		}
+		s.unfollowed(ctx, wh)
 	}
 }

@@ -477,6 +477,7 @@ func (s *Service) EditWebhookMessage(ctx context.Context, in *WebhookEdit) (*Mes
 	if s.bridgeFeed != nil {
 		s.bridgeFeed.MessageUpdated(ctx, room, &updated)
 	}
+	s.publishedEdited(ctx, room, &updated)
 	return &updated, nil
 }
 
@@ -534,7 +535,7 @@ func (s *Service) masqueradeJSON(m *Message) map[string]interface{} {
 	if q.Colour != nil {
 		out["colour"] = *q.Colour
 	}
-	if m.WebhookID != nil && q.Kind == MasqueradeWebhook {
+	if m.WebhookID != nil && (q.Kind == MasqueradeWebhook || q.Kind == MasqueradeFollow) {
 		out["via"] = map[string]interface{}{
 			"webhook": map[string]interface{}{"id": id.Format(*m.WebhookID), "name": q.WebhookName},
 		}

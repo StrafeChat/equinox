@@ -15,9 +15,12 @@ import (
 	"time"
 )
 
-// Webhook types: Discord's numbering, 2 and 3 (channel follower, application) reserved.
+// Webhook types: Discord's numbering (3, application, reserved).
 const (
 	TypeIncoming = 1
+	// TypeFollower is a room following an announcement room (follower.go): it has no token and
+	// posts only what that room publishes.
+	TypeFollower = 2
 	TypeBridge   = 4
 )
 
@@ -43,7 +46,15 @@ type Webhook struct {
 	CreatedAt     time.Time  `db:"created_at"`
 	UpdatedAt     time.Time  `db:"updated_at"`
 	LastUsedAt    *time.Time `db:"last_used_at"`
+	// The announcement room a follower webhook follows: its space and room as the instance
+	// hosting it names them (SourceDomain, "" for this one). Type 2 only.
+	SourceSpaceID *int64 `db:"source_space_id"`
+	SourceRoomID  *int64 `db:"source_room_id"`
+	SourceDomain  string `db:"source_domain"`
 }
+
+// IsFollower reports whether the webhook follows an announcement room.
+func (w *Webhook) IsFollower() bool { return w != nil && w.Type == TypeFollower }
 
 // OwnedBy reports whether a bot (its user id is its application's id) created the webhook,
 // which lets that bot execute it with its bot token instead of the webhook's while it still

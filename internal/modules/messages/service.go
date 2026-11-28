@@ -296,6 +296,10 @@ type Service struct {
 	bridgeFeed BridgeFeed
 	// puppets names bridged people in reactor lists (bridge.go); nil without.
 	puppets PuppetDirectory
+	// roleNamer names roles in text flattened for a forward or a published copy (forward.go).
+	roleNamer RoleNamer
+	// announce carries a published message's edits and deletes to its copies (crosspost.go).
+	announce AnnouncementHooks
 }
 
 func NewService(repo Repository, roomsRepo rooms.Repository, userRepo auth.UserRepository, redis *redis.Client, cfg *config.Config, spaceAuth SpaceChannelAuth) *Service {
@@ -865,6 +869,25 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	if len(in.Mentions) > MaxMentionsPerMessage || len(in.MentionRoles) > MaxMentionsPerMessage {
 		return nil, ErrTooManyMentions
 	}
+	// A forward (forward.go) carries a copy of another message and nothing of its own. The copy
+	// is built here, from the source as the sender may read it, unless the sender's home
+	// instance built it and relayed the message here (federation).
+	isForward, err := forwardRequested(in)
+	if err != nil {
+		return nil, err
+	}
+	var snap *Snapshot
+	var fref *Reference
+	if isForward {
+		if in.Snapshot != nil {
+			snap, fref = in.Snapshot, in.Reference
+			if snap.Empty() {
+				return nil, ErrForwardSource
+			}
+		} else if snap, fref, err = s.buildForward(ctx, userID, in.MessageReference); err != nil {
+			return nil, err
+		}
+	}
 	hasEmbeds := len(in.Embeds.List) > 0
 	if hasEmbeds {
 		if err := s.requireBot(ctx, userID); err != nil {
@@ -874,6 +897,9 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// Attaching files is its own permission (Discord's "Attach Files"): a message that
 	// carries attachments needs it on top of Send Messages. Embeds likewise need Embed Links.
 	need := []int64{permissions.PermSendMessages}
+	if snap != nil {
+		need = append(need, forwardNeeds(snap)...)
+	}
 	if len(in.Attachments) > 0 || len(given) > 0 {
 		need = append(need, permissions.PermAttachFiles)
 	}
@@ -887,6 +913,11 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// The server would be writing plaintext into a room whose content it must not see.
 	if hasEmbeds && !roomE2EEOff(room) {
 		return nil, ErrEmbedsEncrypted
+	}
+	if snap != nil {
+		if err := forwardRoomOK(room); err != nil {
+			return nil, err
+		}
 	}
 	// A direct message across a block is refused here, not merely hidden by the client -
 	// otherwise the blocked side keeps delivering (and notifying) through the existing room.
@@ -942,9 +973,12 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		// checks (slowmode, @everyone, bans) and tells every instance, this one included. It
 		// gets the embeds in their stored form: an attachment:// means nothing over there.
 		fwd := in
-		if hasEmbeds {
+		if hasEmbeds || snap != nil {
 			cp := *in
-			cp.Embeds = EmbedList{Set: true, List: embeds}
+			if hasEmbeds {
+				cp.Embeds = EmbedList{Set: true, List: embeds}
+			}
+			cp.Snapshot, cp.Reference = snap, fref
 			fwd = &cp
 		}
 		m, err := s.federator.CreateRemote(ctx, origin, room, userID, fwd, attachments)
@@ -973,7 +1007,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	var ciphertext, plaintext string
 	if e2eeOff {
 		plaintext = in.Plaintext
-		if plaintext == "" && len(attachments) == 0 && len(embeds) == 0 {
+		if plaintext == "" && len(attachments) == 0 && len(embeds) == 0 && snap == nil {
 			return nil, ErrInvalidInput
 		}
 	} else {
@@ -1015,6 +1049,10 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// content rules read the embeds' text too, or an invite link would only need an embed to
 	// get past them; mentions written in an embed are not mentions, so the cap ignores them.
 	content := withEmbedsText(plaintext, embeds)
+	if snap != nil {
+		// A forward's words are held to the room's rules as if the sender had written them.
+		content = withEmbedsText(snap.Content, snap.Embeds)
+	}
 	if err := s.enforceAutomod(ctx, userID, room, policy, content, e2eeOff, mentionUserIDs, mentionRoleIDs); err != nil {
 		return nil, err
 	}
@@ -1034,6 +1072,11 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	}
 	m.SetAttachments(attachments)
 	m.SetEmbeds(embeds)
+	if snap != nil {
+		m.Flags |= FlagHasSnapshot
+		m.SetSnapshot(snap)
+		m.SetReference(fref)
+	}
 	if err := s.repo.Create(ctx, m); err != nil {
 		return nil, err
 	}
@@ -1327,6 +1370,9 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	if err != nil || msg == nil {
 		return nil, ErrMessageNotFound
 	}
+	if msg.SnapshotJSON != "" {
+		return nil, ErrForwardEdit
+	}
 	if msg.SenderID != userID {
 		return nil, ErrForbidden
 	}
@@ -1399,6 +1445,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	if s.bridgeFeed != nil && updated != nil {
 		s.bridgeFeed.MessageUpdated(ctx, room, updated)
 	}
+	s.publishedEdited(ctx, room, updated)
 	return updated, nil
 }
 
@@ -1492,6 +1539,7 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 	if s.bridgeFeed != nil {
 		s.bridgeFeed.MessageDeleted(ctx, room, msg, actorID)
 	}
+	s.publishedDeleted(ctx, room, msg)
 	return nil
 }
 
@@ -1773,6 +1821,7 @@ func (s *Service) messageEventPayload(m *Message) map[string]interface{} {
 		out["thread_id"] = id.Format(*m.ThreadID)
 	}
 	s.addWebhookFields(out, m)
+	s.addReferenceFields(out, m)
 	return out
 }
 

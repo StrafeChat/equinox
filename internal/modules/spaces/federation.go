@@ -1195,6 +1195,12 @@ func (s *Service) putMirrorRoom(ctx context.Context, spaceID int64, mr MirrorRoo
 			}
 			ch.metadata = true
 		}
+		if room.Announcement != nil && existing.IsAnnouncement() != *room.Announcement {
+			if err := s.roomRepo.UpdateRoomAnnouncement(ctx, room.ID, *room.Announcement); err != nil {
+				return ch, err
+			}
+			ch.metadata = true
+		}
 		if room.Type == rooms.TypeThread {
 			patch := rooms.ThreadPatch{}
 			if room.ThreadInvitable != nil && existing.ThreadIsInvitable() != *room.ThreadInvitable {
@@ -1383,6 +1389,7 @@ func mirrorRoomUpdatePayload(r *rooms.Room) map[string]interface{} {
 		"bitrate":            r.Bitrate,
 		"position":           r.Position,
 		"permissions_synced": r.PermissionsSynced != nil && *r.PermissionsSynced,
+		"announcement":       r.IsAnnouncement(),
 		"updated_at":         r.UpdatedAt,
 	}
 	if r.ParentID != nil {

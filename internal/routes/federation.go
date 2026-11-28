@@ -78,6 +78,12 @@ func SetupFederationRoutes(d Deps) {
 	g.Post("/spaces/reactions/delete", s2s, h.SpaceReactionRemove)
 	g.Post("/spaces/pins", s2s, h.SpacePin)
 	g.Post("/spaces/pins/list", s2s, h.SpacePinsList)
+	// Announcement rooms: a mirror's member publishes; follower instances register their
+	// follower webhooks and receive what the room publishes (announcements.go).
+	g.Post("/spaces/crosspost", s2s, h.SpaceCrosspost)
+	g.Post("/announcements/follow", s2s, h.AnnouncementFollowed)
+	g.Post("/announcements/unfollow", s2s, h.AnnouncementUnfollowed)
+	g.Post("/announcements/deliver", s2s, h.AnnouncementDelivered)
 	// Management of a space hosted here by a member elsewhere, and a mirror's resync.
 	g.Post("/spaces/manage", s2s, h.SpaceManage)
 	g.Post("/spaces/sync", s2s, h.SpaceSync)

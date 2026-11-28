@@ -63,6 +63,8 @@ type Service struct {
 	accessLost func(ctx context.Context, spaceID, roomID int64, userIDs []int64)
 	// webhooks: see SetWebhookHooks.
 	webhooks WebhookHooks
+	// announce is told about announcement rooms changing or going; nil without.
+	announce AnnouncementHooks
 	// runLater runs work that must not hold up the request that caused it; nil is
 	// safego.Go. Tests set it to run in place.
 	runLater func(func())
@@ -107,6 +109,22 @@ type WebhookHooks interface {
 // SetWebhookHooks wires the webhooks module in.
 func (s *Service) SetWebhookHooks(h WebhookHooks) { s.webhooks = h }
 
+// AnnouncementHooks is what an announcement room's changes tell the announcements module.
+type AnnouncementHooks interface {
+	// AnnouncementChanged: a room became an announcement room or stopped being one (which
+	// ends every follow of it).
+	AnnouncementChanged(ctx context.Context, spaceID, roomID int64, on bool)
+	// RoomRemoved: the room is about to be deleted; its followers lose their follow.
+	RoomRemoved(ctx context.Context, spaceID, roomID int64)
+}
+
+// SetAnnouncementHooks wires the announcements module in.
+func (s *Service) SetAnnouncementHooks(h AnnouncementHooks) { s.announce = h }
+
+// ErrAnnouncementEncrypted: an announcement room is plaintext - turning either on while the
+// other is (409 announcement_encrypted).
+var ErrAnnouncementEncrypted = errors.New("an announcement room cannot be end-to-end encrypted")
+
 // lostAccess runs the access-lost hook, if any.
 func (s *Service) lostAccess(ctx context.Context, spaceID, roomID int64, userIDs []int64) {
 	if s.accessLost != nil && len(userIDs) > 0 {
@@ -134,6 +152,9 @@ func (s *Service) roomGoing(ctx context.Context, spaceID, roomID int64) {
 	}
 	if s.webhooks != nil {
 		s.webhooks.RoomRemoved(ctx, spaceID, roomID)
+	}
+	if s.announce != nil {
+		s.announce.RoomRemoved(ctx, spaceID, roomID)
 	}
 }
 

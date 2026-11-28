@@ -58,6 +58,21 @@ func (s *Service) json(ctx context.Context, wh *Webhook, v View, cache *viewCach
 	if wh.ApplicationID != nil {
 		out["application_id"] = id.Format(*wh.ApplicationID)
 	}
+	if wh.IsFollower() {
+		// What it follows (Discord's source_guild / source_channel): ids as the instance
+		// hosting the announcement room names them, and the name it had when followed.
+		src := map[string]interface{}{"label": wh.Remote}
+		if wh.SourceSpaceID != nil {
+			src["space_id"] = id.Format(*wh.SourceSpaceID)
+		}
+		if wh.SourceRoomID != nil {
+			src["room_id"] = id.Format(*wh.SourceRoomID)
+		}
+		if wh.SourceDomain != "" {
+			src["domain"] = wh.SourceDomain
+		}
+		out["source"] = src
+	}
 	var room *rooms.Room
 	if cache != nil {
 		room = cache.rooms[wh.RoomID]
