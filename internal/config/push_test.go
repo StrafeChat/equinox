@@ -70,3 +70,10 @@ func TestPushValidation(t *testing.T) {
 		t.Errorf("disabled push must validate: %v", err)
 	}
 }
+
+func TestParseLocalGateways(t *testing.T) {
+	got := parseLocalGateways("https://a.example/push/=http://pushgateway:4020/push, bad, ftp://x=http://y, https://b.example=http://gw:1")
+	if len(got) != 2 || got[0].Public != "https://a.example/push" || got[0].Internal != "http://pushgateway:4020/push" || got[1].Public != "https://b.example" {
+		t.Fatalf("%+v", got)
+	}
+}

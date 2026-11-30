@@ -2,7 +2,10 @@ package push
 
 import (
 	"context"
+	"net/http/httptest"
+
 	"encoding/binary"
+	"github.com/StrafeChat/equinox/internal/config"
 	"net/http"
 	"testing"
 	"time"
@@ -191,5 +194,49 @@ func TestParseRetryAfter(t *testing.T) {
 	at := time.Now().Add(30 * time.Second).UTC().Format(http.TimeFormat)
 	if d := parseRetryAfter(at); d < 25*time.Second || d > 31*time.Second {
 		t.Errorf("HTTP-date form gave %v", d)
+	}
+}
+
+// A gateway running beside the instance (PUSH_LOCAL_GATEWAY) is reached at its internal
+// address - the instance often cannot reach its own public one from inside a container - while
+// the VAPID audience stays the public origin the gateway checks. Other endpoints are untouched.
+func TestSendToLocalGateway(t *testing.T) {
+	type hit struct{ path, authz string }
+	hits := make(chan hit, 2)
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits <- hit{r.URL.Path, r.Header.Get("Authorization")}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer internal.Close()
+
+	cfg := config.PushConfig{Enabled: true, Workers: 1, LocalGateways: []config.LocalGateway{
+		{Public: "https://chat.example.org/push", Internal: internal.URL + "/push"},
+	}}
+	vapid := testVAPID(t)
+	s := NewSender(cfg, vapid)
+	dev := newTestDevice(t)
+	sub := dev.subscription(1, 2, "https://chat.example.org/push/v1/push/sealed-token", Prefs{})
+	out := s.Send(context.Background(), &sub, []byte(`{"v":1,"t":"test"}`), deliveryFor(TypeTest, 0), false)
+	if out.kind != delivered {
+		t.Fatalf("outcome %+v", out)
+	}
+	h := <-hits
+	if h.path != "/push/v1/push/sealed-token" {
+		t.Fatalf("posted to %q", h.path)
+	}
+	if claims := verifyVAPID(t, h.authz, vapid.PublicKey()); claims["aud"] != "https://chat.example.org" {
+		t.Fatalf("aud %v, want the public origin", claims["aud"])
+	}
+
+	// A look-alike prefix is not the gateway: it goes out to the public address, which the
+	// public-address guard then checks (here it does not resolve, so it fails as unavailable).
+	other := dev.subscription(1, 3, "https://chat.example.org/pushy/v1/push/x", Prefs{})
+	if out := s.Send(context.Background(), &other, []byte(`{}`), deliveryFor(TypeTest, 0), false); out.kind == delivered {
+		t.Fatal("a look-alike endpoint was sent to the local gateway")
+	}
+	select {
+	case h := <-hits:
+		t.Fatalf("local gateway got %q", h.path)
+	default:
 	}
 }

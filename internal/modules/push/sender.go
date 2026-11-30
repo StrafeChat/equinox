@@ -89,6 +89,11 @@ type Sender struct {
 	client  *http.Client
 	vapid   *VAPID
 	checker *endpointChecker
+	// local routes endpoints of a gateway running beside this instance to its internal
+	// address (PUSH_LOCAL_GATEWAY), through localClient: the operator named that address, so
+	// the public-address guard does not apply to it.
+	local       []config.LocalGateway
+	localClient *http.Client
 	// sleep waits between retries; replaceable in tests.
 	sleep func(ctx context.Context, d time.Duration) error
 }
@@ -123,7 +128,32 @@ func NewSender(cfg config.PushConfig, vapid *VAPID) *Sender {
 		vapid:   vapid,
 		checker: newEndpointChecker(cfg),
 		sleep:   sleepCtx,
+		local:   cfg.LocalGateways,
+		localClient: &http.Client{
+			Transport: &http.Transport{
+				DialContext:         (&net.Dialer{Timeout: sendTimeout}).DialContext,
+				ForceAttemptHTTP2:   true,
+				TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+				TLSHandshakeTimeout: sendTimeout,
+				MaxIdleConnsPerHost: 16,
+				IdleConnTimeout:     90 * time.Second,
+			},
+			Timeout:       sendTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
+}
+
+// target is where a push to endpoint is posted, and with which client: the endpoint itself,
+// or its local gateway's internal address when it is under that gateway's public URL.
+func (s *Sender) target(endpoint *url.URL) (string, *http.Client) {
+	raw := endpoint.String()
+	for _, g := range s.local {
+		if strings.HasPrefix(raw, g.Public+"/") {
+			return g.Internal + strings.TrimPrefix(raw, g.Public), s.localClient
+		}
+	}
+	return raw, s.client
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -176,11 +206,14 @@ func (s *Sender) Send(ctx context.Context, sub *Subscription, payload []byte, d 
 }
 
 func (s *Sender) post(ctx context.Context, endpoint *url.URL, body []byte, d delivery) (int, time.Duration, error) {
+	// The VAPID audience is always the endpoint's public origin - what the gateway checks -
+	// wherever the request is actually sent.
 	authz, err := s.vapid.Authorization(endpoint)
 	if err != nil {
 		return 0, 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
+	to, client := s.target(endpoint)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, to, bytes.NewReader(body))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -192,7 +225,7 @@ func (s *Sender) post(ctx context.Context, endpoint *url.URL, body []byte, d del
 		req.Header.Set("Topic", d.topic)
 	}
 	req.Header.Set("Authorization", authz)
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, 0, err
 	}

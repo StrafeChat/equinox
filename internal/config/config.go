@@ -516,6 +516,41 @@ type PushConfig struct {
 	AllowInsecure bool
 	// Workers is how many delivery goroutines each API process runs.
 	Workers int
+	// LocalGateways are push gateways that run beside this instance (deploy's pushgateway
+	// profile): pushes to an endpoint under Public go to Internal over the local network
+	// instead of out to the instance's own public address, which a server often cannot reach
+	// from inside a container. PUSH_LOCAL_GATEWAY="<public URL>=<internal URL>", comma
+	// separated. Set by the operator, so Internal may be a private address.
+	LocalGateways []LocalGateway
+}
+
+// LocalGateway maps a push gateway's public URL to where this instance reaches it.
+type LocalGateway struct {
+	Public   string
+	Internal string
+}
+
+// parseLocalGateways reads PUSH_LOCAL_GATEWAY; malformed pairs are skipped. Both sides are
+// absolute http(s) URLs without query or fragment, kept without a trailing slash.
+func parseLocalGateways(raw string) []LocalGateway {
+	var out []LocalGateway
+	for _, pair := range strings.Split(raw, ",") {
+		pub, internal, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok {
+			continue
+		}
+		pub, internal = strings.TrimRight(strings.TrimSpace(pub), "/"), strings.TrimRight(strings.TrimSpace(internal), "/")
+		if !plainHTTPURL(pub) || !plainHTTPURL(internal) {
+			continue
+		}
+		out = append(out, LocalGateway{Public: pub, Internal: internal})
+	}
+	return out
+}
+
+func plainHTTPURL(raw string) bool {
+	u, err := neturl.Parse(raw)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
 }
 
 type DatabaseConfig struct {
@@ -928,6 +963,7 @@ func loadPushConfig(webURL, federationDomain string) PushConfig {
 		AllowedHosts:    cleanDomains(getEnvArray("PUSH_ALLOWED_HOSTS", nil)),
 		AllowInsecure:   getEnvBool("PUSH_ALLOW_INSECURE", false),
 		Workers:         getEnvInt("PUSH_WORKERS", 4),
+		LocalGateways:   parseLocalGateways(getEnvString("PUSH_LOCAL_GATEWAY", "")),
 	}
 	if p.VAPIDSubject == "" {
 		host := federationDomain
