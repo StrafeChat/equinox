@@ -1174,3 +1174,43 @@ func TestAWebhookMessageOnlyFromTheOrigin(t *testing.T) {
 		t.Fatalf("stored %+v", m.store.stored)
 	}
 }
+
+// A webhook's (or a published copy's) embeds survive the relay: it has no sender to be a bot,
+// but it only comes from the origin into a plaintext room. A person's message still drops them.
+func TestAWebhookMessagesEmbedsCrossInstances(t *testing.T) {
+	m := msgMirror(t, fiber.New())
+	embed := []messages.Embed{{Title: "Build #42 passed", Description: "on `dev`"}}
+
+	ev := m.event(906, rpMemberB, "")
+	ev.Sender = nil
+	ev.Webhook = &WebhookRef{ID: "777", Name: "CI"}
+	ev.Masquerade = &MasqueradeWire{Kind: "webhook", Name: "CI"}
+	ev.Embeds = embed
+	if _, err := m.s.applyMessageEvent(context.Background(), "a.example", m.sc, ev); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.store.stored[906].Embeds(); len(got) != 1 || got[0].Title != "Build #42 passed" {
+		t.Fatalf("webhook embeds %+v", got)
+	}
+
+	ev = m.event(907, rpMemberB, "copy")
+	ev.Sender = nil
+	ev.Webhook = &WebhookRef{ID: "778", Name: "#news"}
+	ev.Masquerade = &MasqueradeWire{Kind: messages.MasqueradeFollow, Name: "Space A"}
+	ev.Embeds = embed
+	if _, err := m.s.applyMessageEvent(context.Background(), "a.example", m.sc, ev); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.store.stored[907].Embeds(); len(got) != 1 {
+		t.Fatalf("published copy embeds %+v", got)
+	}
+
+	ev = m.event(908, rpMemberB, "not a bot")
+	ev.Embeds = embed
+	if _, err := m.s.applyMessageEvent(context.Background(), "a.example", m.sc, ev); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.store.stored[908].Embeds(); len(got) != 0 {
+		t.Fatalf("a person's message kept embeds %+v", got)
+	}
+}

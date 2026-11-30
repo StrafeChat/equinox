@@ -468,7 +468,7 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 	}
 	// History is held to this as news is: a page is served, and kept, as it comes out of here.
 	if ev.SystemType == "" {
-		msg.SetEmbeds(s.acceptEmbeds(ctx, sc.room, sender, ev.Ciphertext, ev.Embeds))
+		msg.SetEmbeds(s.acceptEmbeds(ctx, sc.room, sender, msg.IsWebhookMessage(), ev.Ciphertext, ev.Embeds))
 	}
 	return msg, nil
 }
@@ -823,12 +823,17 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 	var embeds *[]messages.Embed
 	if body.Embeds != nil && body.Ciphertext == "" {
 		var sender *auth.User
+		webhook := false
 		if len(*body.Embeds) > 0 {
 			if m, err := h.svc.msgRepo.GetByID(c.Context(), sc.room.ID, msgID); err == nil && m != nil && m.SenderID != 0 {
-				sender, _ = h.svc.users.GetByID(c.Context(), m.SenderID)
+				// A webhook's message (its sender is the webhook): the edit is the origin's, as
+				// a channel's edits always are (checked above).
+				if webhook = m.IsWebhookMessage(); !webhook {
+					sender, _ = h.svc.users.GetByID(c.Context(), m.SenderID)
+				}
 			}
 		}
-		list := h.svc.acceptEmbeds(c.Context(), sc.room, sender, body.Ciphertext, *body.Embeds)
+		list := h.svc.acceptEmbeds(c.Context(), sc.room, sender, webhook, body.Ciphertext, *body.Embeds)
 		embeds = &list
 	}
 	if body.Ciphertext != "" || body.Plaintext != "" || embeds != nil {

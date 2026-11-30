@@ -1382,7 +1382,7 @@ func (s *Service) EditRemote(ctx context.Context, origin string, room *rooms.Roo
 	// included.
 	var embeds *[]messages.Embed
 	if reply.Ciphertext == "" {
-		list := s.acceptEmbeds(ctx, room, user, reply.Ciphertext, reply.Embeds)
+		list := s.acceptEmbeds(ctx, room, user, false, reply.Ciphertext, reply.Embeds)
 		embeds = &list
 	}
 	updated, err := s.msgSvc.EditFederated(ctx, room.ID, msgID, reply.Ciphertext, s.textFromWire(ctx, reply.Plaintext), embeds)

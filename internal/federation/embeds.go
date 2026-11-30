@@ -104,14 +104,23 @@ func (s *Service) localEmbeds(ctx context.Context, list []messages.Embed) ([]mes
 
 // acceptEmbeds is what this instance keeps of the embeds a peer sent on a message by sender
 // in room: none in an end-to-end encrypted room or on a message with ciphertext, whatever the
-// peer says, and none on a message that is not a bot's (a system notice included), so that a
-// person's message never looks like a bot's card here. Otherwise it is the list as the local
+// peer says, and none on a message that is neither a bot's nor a webhook's (a system notice
+// included), so that a person's message never looks like a bot's card here. Otherwise it is the list as the local
 // validator leaves it, mentions translated. A list the validator refuses is dropped whole and
 // the rest of the message kept: the origin has already accepted it, and losing the text over
 // its embeds would help nobody. A mirror's own write to the origin is judged instead
 // (peerEmbeds).
-func (s *Service) acceptEmbeds(ctx context.Context, room *rooms.Room, sender *auth.User, ciphertext string, list []messages.Embed) []messages.Embed {
-	if len(list) == 0 || ciphertext != "" || sender == nil || !sender.Bot || !messages.EmbedsAllowedIn(room) {
+//
+// webhook says the message is a room webhook's (or a published copy, posted by a follower
+// webhook): it has no sender to be a bot, and it was already held to the webhook rule - only
+// from the channel's origin, only into a room this instance holds in plaintext
+// (webhookFromEvent) - so its embeds are kept like a bot's. Before this, every instance but the
+// origin showed a webhook's message without its embeds.
+func (s *Service) acceptEmbeds(ctx context.Context, room *rooms.Room, sender *auth.User, webhook bool, ciphertext string, list []messages.Embed) []messages.Embed {
+	if len(list) == 0 || ciphertext != "" || !messages.EmbedsAllowedIn(room) {
+		return nil
+	}
+	if !webhook && (sender == nil || !sender.Bot) {
 		return nil
 	}
 	norm, err := s.localEmbeds(ctx, list)
