@@ -93,6 +93,12 @@ Go identifiers, error strings, docs:
   skips the chunking works in tests and then fails outright for whoever crosses 100 first.
   It did: past 100 rooms, `ListRooms` failed and READY went out with no PMs, friends or
   unread state for that one account.
+- **No reversed reads (`ORDER BY` against the clustering order).** On Scylla 2025.4 a reversed
+  read can miss rows for about 12 s after an early-stopping cursor read of the same partition
+  (deleting a room's newest message does one), while reads in the table's own order stay
+  right. `messages.ListAfter` reads natively in id windows and reverses in memory; do the
+  same. `MESSAGES_TEST_SCYLLA=127.0.0.1:9042 go test ./internal/modules/messages/ -run Live`
+  reproduces the failure against a reversed read.
 - **Federation hooks**: services that touch cross-instance state implement a small
   `Federator` interface (`AfterMessageCreated`, etc.) — calls are best-effort and must
   never block or fail the local request.

@@ -2,6 +2,8 @@ package messages
 
 import (
 	"context"
+	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -147,32 +149,85 @@ func (r *repo) List(ctx context.Context, roomID int64, beforeID *int64, limit in
 }
 
 // ListAfter returns up to limit non-deleted messages immediately AFTER afterID, oldest-first
-// (ascending id). Clustering is id DESC, so this reverses it with ORDER BY id ASC to get the
-// rows *closest* to the cursor rather than the newest in the room - that's what "load newer"
-// while reading from a jumped-to window needs. Same soft-delete overfetch as List.
+// (ascending id): the rows *closest* to the cursor, not the newest in the room - what "load
+// newer" from a jumped-to window needs.
+//
+// It never asks Scylla for ascending order. The table is clustered id DESC, and a reversed
+// read (ORDER BY id ASC) on Scylla 2025.4 can miss rows for several seconds after an
+// early-stopping cursor read such as the one deleting a room's newest message does, while
+// reads in the table's own order stay right. So it reads natively over a window of ids past
+// the cursor, reverses that in memory, and moves the window on: it starts at about a minute
+// of snowflake ids, widens fourfold while windows come back sparse (a quiet room or an old
+// cursor costs a handful of empty reads), and narrows when one window holds more rows than
+// a read should carry.
 func (r *repo) ListAfter(ctx context.Context, roomID, afterID int64, limit int) ([]Message, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	cols := strings.Join(messagesTable.Metadata().Columns, ", ")
-	stmt := "SELECT " + cols + " FROM messages WHERE room_id = ? AND id > ? ORDER BY id ASC"
-	q := r.session.Query(stmt, nil).WithContext(ctx).Bind(roomID, afterID)
-	q = q.PageSize(limit + 20)
-	defer q.Release()
-	iter := q.Iter()
-	defer iter.Close()
+	newest, ok, err := r.newestID(ctx, roomID)
+	if err != nil || !ok || newest <= afterID {
+		return nil, err
+	}
 	var out []Message
-	var row Message
-	for iter.StructScan(&row) {
-		if row.DeletedAt != nil && !row.DeletedAt.IsZero() {
+	lo, span := afterID, afterFirstSpan
+	for lo < newest && len(out) < limit {
+		hi := newest
+		if span < newest-lo {
+			hi = lo + span
+		}
+		rows, full, err := r.window(ctx, roomID, lo, hi, afterWindowRows)
+		if err != nil {
+			return nil, err
+		}
+		if full && hi-lo > 1 {
+			// More rows than one read should carry: read a narrower window instead.
+			span = max((hi-lo)/8, 1)
 			continue
 		}
-		out = append(out, row)
-		if len(out) >= limit {
-			break
+		for i := len(rows) - 1; i >= 0 && len(out) < limit; i-- { // rows are newest-first
+			if rows[i].DeletedAt == nil || rows[i].DeletedAt.IsZero() {
+				out = append(out, rows[i])
+			}
+		}
+		lo = hi
+		if len(rows) < afterWindowRows/4 && span <= math.MaxInt64/4 {
+			span *= 4
 		}
 	}
-	return out, iter.Close()
+	return out, nil
+}
+
+const (
+	// afterFirstSpan is ListAfter's first window: about a minute of snowflake ids
+	// (milliseconds above bit 22).
+	afterFirstSpan int64 = 60_000 << 22
+	// afterWindowRows is the most rows one ListAfter window read carries.
+	afterWindowRows = 250
+)
+
+// newestID is the room's newest message id, deleted or not.
+func (r *repo) newestID(ctx context.Context, roomID int64) (int64, bool, error) {
+	var newest int64
+	err := r.session.Session.Query("SELECT id FROM messages WHERE room_id = ? LIMIT 1", roomID).WithContext(ctx).Scan(&newest)
+	if errors.Is(err, gocql.ErrNotFound) {
+		return 0, false, nil
+	}
+	return newest, err == nil, err
+}
+
+// window reads the messages with lo < id <= hi in the table's own order (newest first). full
+// says there were more than most; rows then holds only the newest most of them.
+func (r *repo) window(ctx context.Context, roomID, lo, hi int64, most int) ([]Message, bool, error) {
+	cols := strings.Join(messagesTable.Metadata().Columns, ", ")
+	stmt := "SELECT " + cols + " FROM messages WHERE room_id = ? AND id > ? AND id <= ? LIMIT ?"
+	var rows []Message
+	if err := r.session.Query(stmt, nil).WithContext(ctx).Bind(roomID, lo, hi, most+1).SelectRelease(&rows); err != nil {
+		return nil, false, err
+	}
+	if len(rows) > most {
+		return rows[:most], true, nil
+	}
+	return rows, false, nil
 }
 
 // Update writes exactly one of ciphertext/plaintext (the other passed as ""), matching
