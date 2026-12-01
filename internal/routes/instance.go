@@ -75,6 +75,9 @@ func SetupInstanceRoutes(d Deps) {
 
 	svc := newInstanceService(d, userRepo, sessionRepo)
 	wireAccountDeletion(d, svc, userRepo)
+	// A person deleting their own account re-authenticates first (auth.Service.StepUp).
+	stepUpSvc := auth.NewService(d.Config, userRepo, sessionRepo, auth.NewTwoFactorRepository(d.Scylla), d.Redis)
+	svc.SetStepUp(stepUpSvc.StepUp)
 	h := instance.NewHandler(svc)
 
 	// An instance that already had accounts when invites shipped must not hand its next
@@ -112,6 +115,12 @@ func SetupInstanceRoutes(d Deps) {
 		Expiration:   time.Minute,
 	})
 	d.App.Post("/reports", requireAuth, reportLimiter, h.CreateReport)
+
+	// A person deleting their own account (instance/account_self_delete.go): the same
+	// pipeline as an administrator's, behind a password (and second-factor) step-up. Mounted
+	// before SetupUsersRoutes' /users/@me group, and like it refuses OAuth2 tokens.
+	d.App.Get("/users/@me/deletion-preview", requireAuth, perUserLimiter(30, time.Minute), h.OwnDeletionPreview)
+	d.App.Post("/users/@me/delete", requireAuth, perUserLimiter(5, time.Minute), h.DeleteOwnAccount)
 
 	r := d.App.Group("/instance", requireAuth)
 	r.Get("/me", h.Me)

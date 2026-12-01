@@ -25,6 +25,9 @@ type Service struct {
 	// deleting holds the accounts being deleted by this process (the Redis lock covers
 	// other processes; this one also works without Redis).
 	deleting sync.Map
+	// stepUp re-authenticates a person deleting their own account (account_self_delete.go);
+	// nil until SetStepUp runs, which disables that path.
+	stepUp StepUpFunc
 }
 
 func NewService(cfg *config.Config, repo Repository) *Service {

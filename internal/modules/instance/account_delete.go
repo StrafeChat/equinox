@@ -51,6 +51,9 @@ type purgeOptions struct {
 	deleteBotApp bool
 	// auditNote is appended to the audit reason (who asked, when not an administrator).
 	auditNote string
+	// bySelf: the person deleted their own account (account_self_delete.go); their devices
+	// are told so (SESSION_REVOKED reason self_deleted).
+	bySelf bool
 }
 
 // ------------------------------------------------------------------------- preview ----
@@ -439,7 +442,11 @@ func (s *Service) purgeAccount(ctx context.Context, actorID int64, u *auth.User,
 			botApp = &applicationRef{id: app.ID, name: app.Name}
 		}
 	}
-	s.publishToUser(ctx, u.ID, SessionRevokedEvent, map[string]interface{}{"reason": stargate.SessionRevokedDeleted})
+	revokedReason := stargate.SessionRevokedDeleted
+	if o.bySelf {
+		revokedReason = stargate.SessionRevokedSelfDeleted
+	}
+	s.publishToUser(ctx, u.ID, SessionRevokedEvent, map[string]interface{}{"reason": revokedReason})
 
 	// 3. Snapshot, before anything is torn down.
 	snap, err := s.snapshotAccount(ctx, u)
