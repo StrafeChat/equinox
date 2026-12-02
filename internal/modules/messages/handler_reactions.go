@@ -1,6 +1,7 @@
 package messages
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 
@@ -124,6 +125,9 @@ func reactionError(c fiber.Ctx, err error, roomID int64) error {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
 	case ErrInvalidReaction, ErrTooManyReactions:
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	if errors.Is(err, ErrNoMessagesInRoom) {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "no_messages"})
 	}
 	logger.Err("messages", err, map[string]any{"room_id": roomID})
 	return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})

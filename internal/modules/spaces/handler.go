@@ -33,6 +33,18 @@ func spaceError(c fiber.Ctx, err error, logFields map[string]any) error {
 	if errors.Is(err, ErrAnnouncementEncrypted) {
 		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error(), "code": "announcement_encrypted"})
 	}
+	for _, e := range []struct {
+		err  error
+		code string
+	}{
+		{rooms.ErrInvalidLinkURL, "invalid_link_url"}, {rooms.ErrTooManyForumTags, "too_many_forum_tags"},
+		{rooms.ErrInvalidForumTag, "invalid_forum_tag"}, {rooms.ErrInvalidForumOption, "invalid_forum_option"},
+		{rooms.ErrInvalidEmoji, "invalid_emoji"},
+	} {
+		if errors.Is(err, e.err) {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": e.code})
+		}
+	}
 	if status, msg, ok := HTTPError(err); ok {
 		return c.Status(status).JSON(fiber.Map{"error": msg})
 	}
@@ -52,6 +64,9 @@ func HTTPError(err error) (status int, message string, ok bool) {
 	switch {
 	case errors.Is(err, ErrAnnouncementEncrypted):
 		return http.StatusConflict, err.Error(), true
+	case errors.Is(err, rooms.ErrInvalidLinkURL), errors.Is(err, rooms.ErrTooManyForumTags), errors.Is(err, rooms.ErrInvalidForumTag),
+		errors.Is(err, rooms.ErrInvalidForumOption), errors.Is(err, rooms.ErrInvalidEmoji):
+		return http.StatusBadRequest, err.Error(), true
 	case errors.Is(err, permissions.ErrUnknownBits):
 		return http.StatusBadRequest, "unknown_permission_bits", true
 	case errors.Is(err, permissions.ErrInvalidInput):
@@ -1032,12 +1047,14 @@ func (h *Handler) DeleteRoom(c fiber.Ctx) error {
 
 // postRoomRequest matches client JSON: parent_id is a string snowflake (JS cannot safely use int64 in JSON).
 type postRoomRequest struct {
-	Name        string  `json:"name"`
-	Type        int     `json:"type"`
-	ParentID    *string `json:"parent_id,omitempty"`
-	E2EEEnabled *bool   `json:"e2ee_enabled,omitempty"`
-	UserLimit   *int    `json:"user_limit,omitempty"`
-	Bitrate     *int    `json:"bitrate,omitempty"`
+	Name        string               `json:"name"`
+	Type        int                  `json:"type"`
+	ParentID    *string              `json:"parent_id,omitempty"`
+	E2EEEnabled *bool                `json:"e2ee_enabled,omitempty"`
+	UserLimit   *int                 `json:"user_limit,omitempty"`
+	Bitrate     *int                 `json:"bitrate,omitempty"`
+	LinkURL     string               `json:"link_url,omitempty"`
+	Forum       *rooms.ForumSettings `json:"forum,omitempty"`
 }
 
 // PostRoom POST /spaces/:id/rooms
@@ -1054,7 +1071,7 @@ func (h *Handler) PostRoom(c fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &raw); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
 	}
-	body := CreateRoomInput{Name: raw.Name, Type: raw.Type, E2EEEnabled: raw.E2EEEnabled, UserLimit: raw.UserLimit, Bitrate: raw.Bitrate}
+	body := CreateRoomInput{Name: raw.Name, Type: raw.Type, E2EEEnabled: raw.E2EEEnabled, UserLimit: raw.UserLimit, Bitrate: raw.Bitrate, LinkURL: raw.LinkURL, Forum: raw.Forum}
 	if raw.ParentID != nil && strings.TrimSpace(*raw.ParentID) != "" {
 		pid, err := id.Parse(strings.TrimSpace(*raw.ParentID))
 		if err != nil {

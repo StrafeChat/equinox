@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -1201,6 +1202,24 @@ func (s *Service) putMirrorRoom(ctx context.Context, spaceID int64, mr MirrorRoo
 			}
 			ch.metadata = true
 		}
+		if room.Type == rooms.TypeLink && room.LinkURL != "" && room.LinkURL != existing.LinkURL {
+			if err := s.roomRepo.UpdateRoomLinkURL(ctx, room.ID, room.LinkURL); err != nil {
+				return ch, err
+			}
+			ch.metadata = true
+		}
+		if room.Type == rooms.TypeForum && room.Forum != nil && !jsonEqual(existing.Forum, room.Forum) {
+			if err := s.roomRepo.UpdateRoomForum(ctx, room.ID, room.Forum); err != nil {
+				return ch, err
+			}
+			ch.metadata = true
+		}
+		if room.Post != nil && !jsonEqual(existing.Post, room.Post) {
+			if err := s.roomRepo.UpdatePost(ctx, room.ID, room.Post); err != nil {
+				return ch, err
+			}
+			ch.metadata = true
+		}
 		if room.Type == rooms.TypeThread {
 			patch := rooms.ThreadPatch{}
 			if room.ThreadInvitable != nil && existing.ThreadIsInvitable() != *room.ThreadInvitable {
@@ -1579,4 +1598,11 @@ func logMirror(err error, spaceID int64, what string) {
 	if err != nil {
 		logger.Err("spaces", fmt.Errorf("%s: %w", what, err), map[string]any{"space_id": spaceID})
 	}
+}
+
+// jsonEqual compares two values by their JSON form (a mirror's forum settings and post data).
+func jsonEqual(a, b interface{}) bool {
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && string(ja) == string(jb)
 }

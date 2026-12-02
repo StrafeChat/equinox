@@ -1,6 +1,7 @@
 package messages
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -55,6 +56,9 @@ func searchError(c fiber.Ctx, err error, fields map[string]any) error {
 	}
 	if err == ErrForbidden {
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "missing permission to read this channel"})
+	}
+	if errors.Is(err, ErrNoMessagesInRoom) {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "no_messages"})
 	}
 	logger.Err("messages", err, fields)
 	return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})

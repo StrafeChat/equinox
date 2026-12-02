@@ -83,13 +83,15 @@ func resolveMentionNotifySet(senderID int64, participants, mentionUserIDs []int6
 }
 
 var (
-	ErrRoomNotFound    = errors.New("room not found")
-	ErrNotParticipant  = errors.New("not a participant")
-	ErrMessageNotFound = errors.New("message not found")
-	ErrForbidden       = errors.New("forbidden")
-	ErrAttachForbidden = errors.New("missing permission to attach files in this channel")
-	ErrBlocked         = errors.New("you cannot message this user")
-	ErrSystemReadOnly  = errors.New("this is an official conversation and cannot be replied to")
+	ErrRoomNotFound = errors.New("room not found")
+	// ErrNoMessagesInRoom: a section, a forum (its posts take messages) or a link room.
+	ErrNoMessagesInRoom = errors.New("this room has no messages of its own")
+	ErrNotParticipant   = errors.New("not a participant")
+	ErrMessageNotFound  = errors.New("message not found")
+	ErrForbidden        = errors.New("forbidden")
+	ErrAttachForbidden  = errors.New("missing permission to attach files in this channel")
+	ErrBlocked          = errors.New("you cannot message this user")
+	ErrSystemReadOnly   = errors.New("this is an official conversation and cannot be replied to")
 	// ErrRecipientDeleted refuses a PM to an account that no longer exists.
 	ErrRecipientDeleted = errors.New("this account no longer exists")
 	ErrInvalidInput     = errors.New("invalid message input")
@@ -672,6 +674,9 @@ func (s *Service) authorize(ctx context.Context, userID, roomID int64, need ...i
 	}
 	if room == nil {
 		return nil, nil, ErrRoomNotFound
+	}
+	if room.HasNoMessages() {
+		return nil, nil, ErrNoMessagesInRoom
 	}
 
 	var participants []int64

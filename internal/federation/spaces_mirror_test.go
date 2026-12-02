@@ -393,3 +393,48 @@ func TestBirthdayGreetingOp(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestForumAndLinkRoomsOnTheWire(t *testing.T) {
+	ctx := context.Background()
+	s, _ := mirrorWireFixture()
+	roundTrip := func(room *rooms.Room) *rooms.Room {
+		t.Helper()
+		raw, err := json.Marshal(s.roomWire(ctx, room, spaces.RoomOverrides{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got SpaceRoomWire
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		mr, err := s.mirrorRoom(ctx, "a.example", got, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mr.Room
+	}
+
+	link := roundTrip(&rooms.Room{ID: 5, Type: rooms.TypeLink, Name: "docs", LinkURL: "https://strafe.chat/docs"})
+	if link.LinkURL != "https://strafe.chat/docs" {
+		t.Errorf("link url %q", link.LinkURL)
+	}
+	// A URL this instance would refuse from its own members is not stored from an origin either.
+	if bad := roundTrip(&rooms.Room{ID: 5, Type: rooms.TypeLink, LinkURL: "javascript:alert(1)"}); bad.LinkURL != "" {
+		t.Errorf("a bad url came through: %q", bad.LinkURL)
+	}
+
+	forum := roundTrip(&rooms.Room{ID: 6, Type: rooms.TypeForum, Forum: &rooms.ForumSettings{
+		Tags: []rooms.ForumTag{{ID: 77, Name: "Bug", Moderated: true}}, RequireTag: true, SortOrder: rooms.ForumSortCreation, Layout: rooms.ForumLayoutGallery,
+	}})
+	if f := forum.Forum; f == nil || len(f.Tags) != 1 || f.Tags[0].ID != 77 || !f.Tags[0].Moderated || !f.RequireTag || f.Layout != rooms.ForumLayoutGallery {
+		t.Errorf("forum settings %+v", forum.Forum)
+	}
+
+	post := roundTrip(&rooms.Room{ID: 7, Type: rooms.TypeThread, Post: &rooms.PostInfo{Tags: []int64{77}, Pinned: true}})
+	if post.Post == nil || !post.Post.Pinned || !post.Post.HasTag(77) {
+		t.Errorf("post %+v", post.Post)
+	}
+	if plain := roundTrip(&rooms.Room{ID: 8, Type: rooms.TypeThread}); plain.Post != nil {
+		t.Errorf("a plain thread became a post: %+v", plain.Post)
+	}
+}

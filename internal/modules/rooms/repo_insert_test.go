@@ -30,7 +30,7 @@ func TestInsertRoomsByUserArityMatchesCallers(t *testing.T) {
 // (user_limit, bitrate), then permissions_synced, then the eight thread columns, then announcement were added
 // after the rest, and both callers pass them.
 func TestInsertRoomArityMatchesCallers(t *testing.T) {
-	const wantValues = 25
+	const wantValues = 28
 	if got := strings.Count(insertRoomStmt, "?"); got != wantValues {
 		t.Fatalf("statement has %d bind markers, callers pass %d: %s", got, wantValues, insertRoomStmt)
 	}

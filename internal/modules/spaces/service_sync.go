@@ -100,7 +100,7 @@ func (s *Service) applyPermissionsSync(ctx context.Context, spaceID int64, room 
 		return false, nil
 	}
 	if want {
-		if room.Type != rooms.TypeSpaceText && room.Type != rooms.TypeSpaceVoice {
+		if !rooms.IsSpaceChannel(room.Type) {
 			return false, ErrInvalidRoomType
 		}
 		if room.ParentID == 0 {

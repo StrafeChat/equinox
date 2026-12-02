@@ -73,6 +73,8 @@ func pinError(c fiber.Ctx, err error, roomID int64, forbidden string) error {
 		return res
 	}
 	switch {
+	case errors.Is(err, ErrNoMessagesInRoom):
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "no_messages"})
 	case errors.Is(err, ErrNotParticipant):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "not a participant"})
 	case errors.Is(err, ErrThreadLocked), errors.Is(err, ErrThreadArchived):

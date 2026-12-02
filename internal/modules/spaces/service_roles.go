@@ -49,6 +49,8 @@ const (
 	MaxRoleNameRunes = 100
 	MaxRoomNameRunes = 100
 	MaxTopicRunes    = 1024
+	// MaxForumGuidelinesRunes bounds a forum's guidelines (its topic), as Discord does.
+	MaxForumGuidelinesRunes = 4096
 )
 
 func (s *Service) canManageRoles(ctx context.Context, actorID, spaceID int64) error {
@@ -1071,7 +1073,8 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		return err
 	}
 	if in == nil || (in.Name == nil && in.Topic == nil && in.SlowmodeSeconds == nil && in.E2EEEnabled == nil &&
-		in.UserLimit == nil && in.Bitrate == nil && in.PermissionsSynced == nil && in.Announcement == nil) {
+		in.UserLimit == nil && in.Bitrate == nil && in.PermissionsSynced == nil && in.Announcement == nil &&
+		in.LinkURL == nil && in.Forum == nil) {
 		return ErrNothingToPatch
 	}
 	room, err := s.roomRepo.GetByID(ctx, roomID)
@@ -1095,9 +1098,36 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 	}
 	if in.Topic != nil {
 		topic = strings.TrimSpace(*in.Topic)
-		if utf8.RuneCountInString(topic) > MaxTopicRunes {
+		limit := MaxTopicRunes
+		if room.Type == rooms.TypeForum {
+			limit = MaxForumGuidelinesRunes
+		}
+		if utf8.RuneCountInString(topic) > limit {
 			return ErrInvalidTopic
 		}
+	}
+	// Checked before anything is written: a link room's URL, a forum's settings.
+	var linkURL *string
+	if in.LinkURL != nil {
+		if room.Type != rooms.TypeLink {
+			return ErrInvalidRoomType
+		}
+		u, err := rooms.NormalizeLinkURL(*in.LinkURL)
+		if err != nil {
+			return err
+		}
+		linkURL = &u
+	}
+	var forum *rooms.ForumSettings
+	if in.Forum != nil {
+		if room.Type != rooms.TypeForum {
+			return ErrInvalidRoomType
+		}
+		f, err := rooms.NormalizeForumSettings(in.Forum, room.Forum, s.spaceEmojiCheck(ctx, spaceID))
+		if err != nil {
+			return err
+		}
+		forum = f
 	}
 	if in.SlowmodeSeconds != nil {
 		slowmode = *in.SlowmodeSeconds
@@ -1107,6 +1137,16 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 	}
 	if in.Name != nil || in.Topic != nil || in.SlowmodeSeconds != nil {
 		if err := s.roomRepo.UpdateSpaceRoom(ctx, roomID, name, topic, slowmode); err != nil {
+			return err
+		}
+	}
+	if linkURL != nil && *linkURL != room.LinkURL {
+		if err := s.roomRepo.UpdateRoomLinkURL(ctx, roomID, *linkURL); err != nil {
+			return err
+		}
+	}
+	if forum != nil {
+		if err := s.roomRepo.UpdateRoomForum(ctx, roomID, forum); err != nil {
 			return err
 		}
 	}
@@ -1209,6 +1249,8 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 			"bitrate":            updated.Bitrate,
 			"permissions_synced": updated.PermissionsSynced != nil && *updated.PermissionsSynced,
 			"announcement":       updated.IsAnnouncement(),
+			"link_url":           updated.LinkURL,
+			"forum":              updated.Forum,
 			"updated_at":         updated.UpdatedAt,
 		})
 		changes := map[string]change{}
@@ -1220,6 +1262,10 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		diff(changes, "bitrate", room.Bitrate, updated.Bitrate)
 		diff(changes, "permissions_synced", room.PermissionsSynced != nil && *room.PermissionsSynced, updated.PermissionsSynced != nil && *updated.PermissionsSynced)
 		diff(changes, "announcement", room.IsAnnouncement(), updated.IsAnnouncement())
+		diff(changes, "link_url", room.LinkURL, updated.LinkURL)
+		if forum != nil {
+			changes["forum"] = change{New: "updated"}
+		}
 		if len(changes) > 0 {
 			s.audit(ctx, spaceID, actorID, AuditRoomUpdate, id.Format(roomID), changes, "")
 		}
@@ -1236,6 +1282,15 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		})
 	}
 	return nil
+}
+
+// spaceEmojiCheck reports whether a custom emoji id is one of the space's (forum tags and
+// default reactions may only use the space's own).
+func (s *Service) spaceEmojiCheck(ctx context.Context, spaceID int64) func(int64) bool {
+	return func(emojiID int64) bool {
+		e, err := s.repo.GetEmoji(ctx, spaceID, emojiID)
+		return err == nil && e != nil
+	}
 }
 
 // voiceSettings overlays the requested user limit / bitrate on a voice room's current
@@ -1352,8 +1407,24 @@ func (s *Service) CreateRoom(ctx context.Context, actorID, spaceID int64, in *Cr
 	if err := s.canManageRooms(ctx, actorID, spaceID); err != nil {
 		return nil, err
 	}
-	if in.Type != rooms.TypeSpaceText && in.Type != rooms.TypeSpaceVoice && in.Type != rooms.TypeRoomSection {
+	if !rooms.IsSpaceChannel(in.Type) && in.Type != rooms.TypeRoomSection {
 		return nil, ErrInvalidRoomType
+	}
+	var linkURL string
+	if in.Type == rooms.TypeLink {
+		u, err := rooms.NormalizeLinkURL(in.LinkURL)
+		if err != nil {
+			return nil, err
+		}
+		linkURL = u
+	}
+	var forum *rooms.ForumSettings
+	if in.Type == rooms.TypeForum {
+		f, err := rooms.NormalizeForumSettings(in.Forum, nil, s.spaceEmojiCheck(ctx, spaceID))
+		if err != nil {
+			return nil, err
+		}
+		forum = f
 	}
 	if in.ParentID != nil {
 		if err := s.assertRoomInSpace(ctx, spaceID, *in.ParentID); err != nil {
@@ -1399,6 +1470,8 @@ func (s *Service) CreateRoom(ctx context.Context, actorID, spaceID int64, in *Cr
 		Position:        maxPos + 1,
 		CreatorID:       creatorID,
 		SlowmodeSeconds: 0,
+		LinkURL:         linkURL,
+		Forum:           forum,
 	}
 	if in.Type == rooms.TypeSpaceText || in.Type == rooms.TypeSpaceVoice {
 		// Off unless explicitly requested at creation, and only text rooms can opt in.
@@ -1414,7 +1487,7 @@ func (s *Service) CreateRoom(ctx context.Context, actorID, spaceID int64, in *Cr
 	}
 	// A channel created inside a section follows the section's permissions by default, the way
 	// a new Discord channel inherits its category. Sections themselves are never synced.
-	if in.ParentID != nil && (in.Type == rooms.TypeSpaceText || in.Type == rooms.TypeSpaceVoice) {
+	if in.ParentID != nil && rooms.IsSpaceChannel(in.Type) {
 		synced := true
 		room.PermissionsSynced = &synced
 	}
@@ -1462,6 +1535,19 @@ func RoomMap(r *rooms.Room) map[string]interface{} {
 	}
 	if r.IsAnnouncement() {
 		m["announcement"] = true
+	}
+	if r.Type == rooms.TypeLink {
+		m["link_url"] = r.LinkURL
+	}
+	if r.Type == rooms.TypeForum {
+		f := r.Forum
+		if f == nil {
+			f = rooms.DefaultForumSettings()
+		}
+		m["forum"] = f
+	}
+	if r.Post != nil {
+		m["post"] = r.Post
 	}
 	if r.SpaceID != nil {
 		m["space_id"] = id.Format(*r.SpaceID)
@@ -1537,7 +1623,7 @@ func (s *Service) listRoomIDsForReorderGroup(ctx context.Context, spaceID int64,
 				out = append(out, room.ID)
 			}
 		case "channels":
-			if room.Type != rooms.TypeSpaceText && room.Type != rooms.TypeSpaceVoice {
+			if !rooms.IsSpaceChannel(room.Type) {
 				continue
 			}
 			if parentSectionID == nil {
@@ -1624,7 +1710,7 @@ func (s *Service) orderedSpaceChannelIDs(ctx context.Context, spaceID int64, par
 	}
 	out := make([]int64, 0)
 	for _, room := range list {
-		if room.Type != rooms.TypeSpaceText && room.Type != rooms.TypeSpaceVoice {
+		if !rooms.IsSpaceChannel(room.Type) {
 			continue
 		}
 		if parentSectionID == nil {
@@ -1655,7 +1741,7 @@ func (s *Service) MoveSpaceChannel(ctx context.Context, actorID, spaceID, channe
 	if err != nil || ch == nil || ch.SpaceID == nil || *ch.SpaceID != spaceID {
 		return ErrInvalidRoom
 	}
-	if ch.Type != rooms.TypeSpaceText && ch.Type != rooms.TypeSpaceVoice {
+	if !rooms.IsSpaceChannel(ch.Type) {
 		return ErrInvalidReorder
 	}
 	var newParent *int64
@@ -1671,7 +1757,7 @@ func (s *Service) MoveSpaceChannel(ctx context.Context, actorID, spaceID, channe
 	}
 	if beforeRoomID != nil {
 		br, err := s.roomRepo.GetByID(ctx, *beforeRoomID)
-		if err != nil || br == nil || (br.Type != rooms.TypeSpaceText && br.Type != rooms.TypeSpaceVoice) {
+		if err != nil || br == nil || !rooms.IsSpaceChannel(br.Type) {
 			return ErrInvalidReorder
 		}
 		if br.SpaceID == nil || *br.SpaceID != spaceID {

@@ -110,6 +110,8 @@ func (h *Handler) UploadAttachment(c fiber.Ctx) error {
 			return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "missing permission to send messages in this channel"})
 		case ErrRoomNotFound:
 			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "room not found"})
+		case ErrNoMessagesInRoom:
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "no_messages"})
 		case ErrAttachmentTooLarge:
 			return c.Status(http.StatusRequestEntityTooLarge).JSON(fiber.Map{"error": err.Error()})
 		case ErrUploadsDisabled:
@@ -118,6 +120,9 @@ func (h *Handler) UploadAttachment(c fiber.Ctx) error {
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid upload"})
 		case ErrAttachmentBadUpload:
 			return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+		}
+		if errors.Is(err, ErrNoMessagesInRoom) {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "no_messages"})
 		}
 		logger.Err("messages", err, map[string]any{"room_id": roomID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
@@ -164,6 +169,9 @@ func (h *Handler) Get(c fiber.Ctx) error {
 		if err == ErrMessageNotFound {
 			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
 		}
+		if errors.Is(err, ErrNoMessagesInRoom) {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "no_messages"})
+		}
 		logger.Err("messages", err, map[string]any{"room_id": roomID, "message_id": msgID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -208,6 +216,8 @@ func HTTPError(err error) (status int, body fiber.Map, ok bool) {
 		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "forward_edit"}, true
 	case errors.Is(err, ErrNotParticipant):
 		return http.StatusForbidden, fiber.Map{"error": "not a participant"}, true
+	case errors.Is(err, ErrNoMessagesInRoom):
+		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "no_messages"}, true
 	case errors.Is(err, ErrForbidden):
 		return http.StatusForbidden, fiber.Map{"error": "missing permission to send messages in this channel"}, true
 	case errors.Is(err, ErrInvalidInput):
@@ -330,6 +340,9 @@ func (h *Handler) List(c fiber.Ctx) error {
 		if err == ErrForbidden {
 			return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "missing permission to read this channel"})
 		}
+		if err == ErrNoMessagesInRoom {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "no_messages"})
+		}
 		logger.Err("messages", err, map[string]any{"room_id": roomID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -431,6 +444,9 @@ func (h *Handler) Delete(c fiber.Ctx) error {
 		}
 		if err == ErrForbidden {
 			return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "cannot delete this message"})
+		}
+		if errors.Is(err, ErrNoMessagesInRoom) {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "no_messages"})
 		}
 		logger.Err("messages", err, nil)
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})

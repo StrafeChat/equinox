@@ -68,6 +68,7 @@ var (
 	ErrCannotViewParent    = errors.New("that member cannot view the channel this thread is in")
 	ErrInvalidSlowmode     = errors.New("slowmode must be between 0 and 21600 seconds")
 	ErrSystemMessageThread = errors.New("a thread cannot be started from a system message")
+	ErrSlowmode            = errors.New("slow down: this forum's slowmode limits how often you can start a post")
 )
 
 // Federation tells whether a space is hosted on another instance.
@@ -100,6 +101,8 @@ type CreateInput struct {
 	// its members may add others (Discord's invitable; default true).
 	Private   bool  `json:"private"`
 	Invitable *bool `json:"invitable"`
+	// post makes the thread a forum post (CreatePost; forum.go).
+	post *rooms.PostInfo
 }
 
 // UpdateInput is PATCH /rooms/:id/thread; nil fields are left alone.
@@ -110,6 +113,9 @@ type UpdateInput struct {
 	Invitable          *bool   `json:"invitable"`
 	AutoArchiveMinutes *int    `json:"auto_archive_minutes"`
 	SlowmodeSeconds    *int    `json:"slowmode_seconds"`
+	// Forum posts only (forum.go): the tags it applies, and whether it is the forum's pinned post.
+	Tags   *[]string `json:"applied_tags"`
+	Pinned *bool     `json:"pinned"`
 }
 
 // Thread is a thread room with the per-viewer state the wire form carries.
@@ -324,6 +330,7 @@ func (s *Service) create(ctx context.Context, actorID int64, parent *rooms.Room,
 		ThreadInvitable:        boolPtr(invitable),
 		ThreadLastActiveAt:     &now,
 		ThreadStarterMessageID: starter,
+		Post:                   in.post,
 	}
 	_ = t
 	if err := s.rooms.CreateThread(ctx, room); err != nil {
@@ -343,8 +350,9 @@ func (s *Service) create(ctx context.Context, actorID int64, parent *rooms.Room,
 	// Tell the other instances first: a mirror must know the thread before the notice
 	// (relayed as a message in the same per-peer order) names it.
 	s.spaces.FedRoomChanged(ctx, spaceID, threadID, false)
-	if !private {
-		// Discord's THREAD_CREATED notice in the channel: "X started a thread: name".
+	if !private && parent.Type != rooms.TypeForum {
+		// Discord's THREAD_CREATED notice in the channel: "X started a thread: name". A forum
+		// has no messages of its own; its posts are its content.
 		s.postNotice(ctx, parent, SystemThreadCreated, map[string]interface{}{
 			"actor_id": id.Format(actorID), "thread_id": id.Format(threadID), "name": name,
 		})
@@ -441,8 +449,36 @@ func (s *Service) Update(ctx context.Context, actorID, threadID int64, in Update
 		(patch.Name != nil || patch.AutoArchiveMinutes != nil || patch.Invitable != nil || patch.SlowmodeSeconds != nil) {
 		return nil, ErrArchived
 	}
+	postChanged, err := s.updatePost(ctx, room, in, mgr, creator)
+	if err != nil {
+		return nil, err
+	}
+	// Archiving a post unpins it (Discord's rule: the pinned post is an active one).
+	if room.IsForumPost() && room.Post.Pinned && patch.Archived != nil && *patch.Archived && (in.Pinned == nil || !*in.Pinned) {
+		info := rooms.PostInfo{Tags: room.Post.Tags}
+		if latest, _ := s.loadThread(ctx, threadID); latest != nil && latest.Post != nil {
+			info.Tags = latest.Post.Tags
+		}
+		if err := s.rooms.UpdatePost(ctx, threadID, &info); err != nil {
+			return nil, err
+		}
+		postChanged = true
+	}
 	if patch == (rooms.ThreadPatch{}) {
-		return s.thread(ctx, actorID, room)
+		if !postChanged {
+			return s.thread(ctx, actorID, room)
+		}
+		updated, err := s.loadThread(ctx, threadID)
+		if err != nil {
+			return nil, err
+		}
+		thread, err := s.thread(ctx, actorID, updated)
+		if err != nil {
+			return nil, err
+		}
+		s.publish(ctx, updated, "THREAD_UPDATE", s.threadJSON(thread))
+		s.spaces.FedRoomChanged(ctx, *updated.SpaceID, threadID, false)
+		return thread, nil
 	}
 	// Any of these is "activity": the auto-archive timer starts over from now.
 	now := time.Now().UTC()
@@ -684,6 +720,10 @@ func (s *Service) ListActive(ctx context.Context, userID, spaceID int64) ([]Thre
 // first; `before` pages by archive time.
 func (s *Service) ListArchived(ctx context.Context, userID, channelID int64, before *time.Time, limit int) ([]Thread, bool, error) {
 	parent, err := s.loadTextChannel(ctx, channelID)
+	if errors.Is(err, ErrNotTextChannel) {
+		// A forum's archived posts too.
+		parent, err = s.loadForum(ctx, channelID)
+	}
 	if err != nil {
 		return nil, false, err
 	}

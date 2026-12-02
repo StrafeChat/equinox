@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
+	"github.com/StrafeChat/equinox/internal/modules/rooms"
 )
 
 // EveryoneRoleName is the fixed display name for the built-in @everyone role (cannot rename/delete).
@@ -375,6 +376,10 @@ type UpdateRoomInput struct {
 	// overrides (Discord category sync), or unsyncs it. Syncing clears the channel's own
 	// overrides; unsyncing copies the section's current overrides down so nothing changes.
 	PermissionsSynced *bool `json:"permissions_synced,omitempty"`
+	// LinkURL is a link room's destination; Forum a forum room's whole settings (rooms/forum.go:
+	// tags keep their ids when sent back with them).
+	LinkURL *string              `json:"link_url,omitempty"`
+	Forum   *rooms.ForumSettings `json:"forum,omitempty"`
 }
 
 // CreateRoomInput is the service-layer input (parent as int64). HTTP JSON is decoded in the handler (string snowflake parent_id).
@@ -388,6 +393,9 @@ type CreateRoomInput struct {
 	// Voice rooms only (see UpdateRoomInput).
 	UserLimit *int
 	Bitrate   *int
+	// Link rooms: the URL (required). Forum rooms: the settings (optional; defaults).
+	LinkURL string
+	Forum   *rooms.ForumSettings
 }
 
 // ReorderRoomsInput reorders either all sections (scope "sections") or all text/voice channels in one parent group (scope "channels").

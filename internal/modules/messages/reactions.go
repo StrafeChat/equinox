@@ -169,3 +169,8 @@ func (r *repo) ListReactionsForMessages(ctx context.Context, roomID int64, messa
 	}
 	return out, iter.Close()
 }
+
+// SummarizeReactions is summarize for other modules (a forum post's preview).
+func SummarizeReactions(rows []Reaction, viewerID int64) []ReactionSummary {
+	return summarize(rows, viewerID)
+}

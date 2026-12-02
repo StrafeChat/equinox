@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -12,6 +13,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/messages"
 )
 
 type Handler struct {
@@ -32,6 +34,13 @@ func fail(c fiber.Ctx, err error, fields map[string]any) error {
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrMessageNotFound):
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+	case errors.Is(err, ErrSlowmode):
+		return c.Status(http.StatusTooManyRequests).JSON(fiber.Map{"error": err.Error(), "code": "slowmode"})
+	case errors.Is(err, ErrModeratedTag):
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "moderated_tag"})
+	case errors.Is(err, ErrTagRequired), errors.Is(err, ErrTooManyPostTags), errors.Is(err, ErrUnknownTag),
+		errors.Is(err, ErrNotForum), errors.Is(err, ErrNotPost):
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": postErrorCode(err)})
 	case errors.Is(err, ErrMissingPerm), errors.Is(err, ErrNotMember), errors.Is(err, ErrNotInvitable), errors.Is(err, ErrLocked):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error()})
 	case errors.Is(err, ErrNotThread), errors.Is(err, ErrNotTextChannel), errors.Is(err, ErrInvalidName),
@@ -304,4 +313,99 @@ func (h *Handler) ListArchived(c fiber.Ctx) error {
 		out = append(out, h.svc.ThreadJSON(&list[i]))
 	}
 	return c.JSON(fiber.Map{"threads": out, "has_more": hasMore})
+}
+
+// CreatePost POST /rooms/:id/posts - a post in a forum; its body follows as the thread's first
+// message (forum.go).
+func (h *Handler) CreatePost(c fiber.Ctx) error {
+	user := auth.GetUser(c)
+	if user == nil {
+		return unauthorized(c)
+	}
+	roomID, err := id.Parse(c.Params("id"))
+	if err != nil {
+		return badID(c, "room")
+	}
+	var in PostInput
+	if err := json.Unmarshal(c.Body(), &in); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
+	}
+	t, err := h.svc.CreatePost(c.Context(), user.ID, roomID, in)
+	if err != nil {
+		return fail(c, err, map[string]any{"room_id": roomID})
+	}
+	return h.threadResponse(c, http.StatusCreated, t)
+}
+
+// ListPosts GET /rooms/:id/posts?archived=&sort=activity|creation&before=<post id>&tags=<id,id>&q=&limit=
+func (h *Handler) ListPosts(c fiber.Ctx) error {
+	user := auth.GetUser(c)
+	if user == nil {
+		return unauthorized(c)
+	}
+	roomID, err := id.Parse(c.Params("id"))
+	if err != nil {
+		return badID(c, "room")
+	}
+	in := ListPostsInput{Archived: c.Query("archived") == "true", Query: c.Query("q")}
+	if c.Query("sort") == "creation" {
+		in.Sort = 1
+	}
+	if raw := c.Query("before"); raw != "" {
+		if in.Before, err = id.Parse(raw); err != nil {
+			return badID(c, "post")
+		}
+	}
+	if raw := c.Query("tags"); raw != "" {
+		tags, err := parseTagIDs(strings.Split(raw, ","))
+		if err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		}
+		in.Tags = tags
+	}
+	if raw := c.Query("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			in.Limit = n
+		}
+	}
+	posts, hasMore, err := h.svc.ListPosts(c.Context(), user.ID, roomID, in)
+	if err != nil {
+		return fail(c, err, map[string]any{"room_id": roomID})
+	}
+	out := make([]map[string]interface{}, 0, len(posts))
+	for i := range posts {
+		m := h.svc.ThreadJSON(&posts[i].Thread)
+		if p := posts[i].Preview; p != nil {
+			reactions := p.Reactions
+			if reactions == nil {
+				reactions = []messages.ReactionSummary{}
+			}
+			m["message"] = fiber.Map{
+				"id":          id.Format(p.Message.ID),
+				"sender_id":   id.Format(p.Message.SenderID),
+				"plaintext":   p.Message.Plaintext,
+				"attachments": p.Message.Attachments(),
+				"created_at":  p.Message.CreatedAt,
+				"reactions":   reactions,
+			}
+		} else {
+			m["message"] = nil
+		}
+		out = append(out, m)
+	}
+	return c.JSON(fiber.Map{"posts": out, "has_more": hasMore})
+}
+
+func postErrorCode(err error) string {
+	switch {
+	case errors.Is(err, ErrTagRequired):
+		return "tag_required"
+	case errors.Is(err, ErrTooManyPostTags):
+		return "too_many_tags"
+	case errors.Is(err, ErrUnknownTag):
+		return "unknown_tag"
+	case errors.Is(err, ErrNotForum):
+		return "not_forum"
+	}
+	return "not_post"
 }

@@ -14,7 +14,20 @@ const (
 	TypeSpaceVoice  = 4
 	TypeRoomSection = 5
 	TypeThread      = 6
+	// TypeForum is a space room of posts (Discord's forum channel): each post is a public
+	// thread (TypeThread) whose parent is the forum, and the forum has no messages of its own.
+	// Its settings are Room.Forum; a post's own are Room.Post. See forum.go.
+	TypeForum = 7
+	// TypeLink is a space room whose only content is a URL (Fluxer's link channel): it sits in
+	// the room list like any other room, opens LinkURL when clicked, and has no messages.
+	TypeLink = 8
 )
+
+// IsSpaceChannel reports whether a room type is one of a space's channels - what a section
+// can hold, the room list orders and moves, and what can follow its section's permissions.
+func IsSpaceChannel(t int) bool {
+	return t == TypeSpaceText || t == TypeSpaceVoice || t == TypeForum || t == TypeLink
+}
 
 // NotifyMode is a per-user, per-room override of the client's global notification
 // default for that room type - mirrors Discord's per-channel notification setting.
@@ -74,9 +87,15 @@ type Room struct {
 	// Announcement marks a space text room as an announcement room (Discord's announcement
 	// channel): other spaces follow it, and a message reaches them only when someone publishes
 	// it. Plaintext only - it and E2EE refuse each other. See internal/modules/announcements.
-	Announcement *bool     `db:"announcement" json:"announcement,omitempty"`
-	CreatedAt    time.Time `db:"created_at" json:"created_at"`
-	UpdatedAt    time.Time `db:"updated_at" json:"updated_at"`
+	Announcement *bool `db:"announcement" json:"announcement,omitempty"`
+	// LinkURL is a link room's destination (TypeLink only).
+	LinkURL string `db:"link_url" json:"link_url,omitempty"`
+	// Forum is a forum room's settings (TypeForum only); Post a forum post's own data (a
+	// thread whose parent is a forum). Both are stored as JSON text (forum.go).
+	Forum     *ForumSettings `db:"forum" json:"forum,omitempty"`
+	Post      *PostInfo      `db:"post" json:"post,omitempty"`
+	CreatedAt time.Time      `db:"created_at" json:"created_at"`
+	UpdatedAt time.Time      `db:"updated_at" json:"updated_at"`
 }
 
 // IsAnnouncement reports whether the room is an announcement room.
@@ -223,6 +242,15 @@ type RoomBySpaceRow struct {
 
 // IsThread reports whether the room is a thread (see the threads module).
 func (r *Room) IsThread() bool { return r != nil && r.Type == TypeThread }
+
+// IsForumPost reports whether the room is a post in a forum room.
+func (r *Room) IsForumPost() bool { return r != nil && r.Type == TypeThread && r.Post != nil }
+
+// HasNoMessages reports whether the room never carries messages of its own: a section, a
+// forum (its posts do) or a link room.
+func (r *Room) HasNoMessages() bool {
+	return r != nil && (r.Type == TypeRoomSection || r.Type == TypeForum || r.Type == TypeLink)
+}
 
 func (r *Room) ThreadIsArchived() bool {
 	return r != nil && r.ThreadArchived != nil && *r.ThreadArchived

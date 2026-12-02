@@ -20,6 +20,9 @@ func registerThreadRoutes(d Deps, requireAuth fiber.Handler, svc *threads.Servic
 	r.Post("/:id/messages/:msg_id/threads", perUserLimiter(20, time.Minute), h.CreateFromMessage)
 	r.Post("/:id/threads", perUserLimiter(20, time.Minute), h.Create)
 	r.Get("/:id/threads/archived", perUserLimiter(60, time.Minute), h.ListArchived)
+	// Forum rooms: start a post, list posts (threads/forum.go).
+	r.Post("/:id/posts", perUserLimiter(20, time.Minute), h.CreatePost)
+	r.Get("/:id/posts", perUserLimiter(60, time.Minute), h.ListPosts)
 	r.Get("/:id/thread", h.Get)
 	r.Patch("/:id/thread", perUserLimiter(30, time.Minute), h.Update)
 	r.Delete("/:id/thread", h.Delete)

@@ -124,6 +124,12 @@ type SpaceRoomWire struct {
 	// membership is not mirrored, so on a mirror a private thread reaches only those who see
 	// every private thread: the owner, Administrators and Manage Threads holders.
 	Thread *ThreadWire `json:"thread,omitempty"`
+	// A link room's URL, a forum room's settings, a forum post's tags and pin (rooms/forum.go).
+	// Tag ids are the origin's on every instance: a post names the same ids its forum does. An
+	// origin that predates them sends none, and an older mirror ignores the room types.
+	LinkURL string               `json:"link_url,omitempty"`
+	Forum   *rooms.ForumSettings `json:"forum,omitempty"`
+	Post    *rooms.PostInfo      `json:"post,omitempty"`
 }
 
 // ThreadWire is a thread's state on the wire (see rooms.Room's Thread* fields).
@@ -465,6 +471,16 @@ func (s *Service) roomWire(ctx context.Context, room *rooms.Room, ov spaces.Room
 		ann := room.IsAnnouncement()
 		w.Announcement = &ann
 	}
+	switch room.Type {
+	case rooms.TypeLink:
+		w.LinkURL = room.LinkURL
+	case rooms.TypeForum:
+		w.Forum = room.Forum
+		if w.Forum == nil {
+			w.Forum = rooms.DefaultForumSettings()
+		}
+	}
+	w.Post = room.Post
 	if room.Type == rooms.TypeThread {
 		tw := &ThreadWire{
 			Archived: room.ThreadIsArchived(), ArchivedAt: room.ThreadArchivedAt, AutoArchiveMinutes: room.ThreadAutoArchiveMin,
@@ -726,8 +742,12 @@ func (s *Service) mirrorRoom(ctx context.Context, origin string, w SpaceRoomWire
 	if err != nil {
 		return spaces.MirrorRoom{}, err
 	}
+	topicLimit := spaces.MaxTopicRunes
+	if w.Type == rooms.TypeForum {
+		topicLimit = spaces.MaxForumGuidelinesRunes
+	}
 	room := &rooms.Room{
-		ID: local, Type: w.Type, Name: clampText(w.Name, spaces.MaxRoomNameRunes), Topic: clampText(w.Topic, spaces.MaxTopicRunes),
+		ID: local, Type: w.Type, Name: clampText(w.Name, spaces.MaxRoomNameRunes), Topic: clampText(w.Topic, topicLimit),
 		SlowmodeSeconds: w.SlowmodeSeconds, Position: w.Position, UserLimit: w.UserLimit, Bitrate: w.Bitrate,
 		PermissionsSynced: w.PermissionsSynced, CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
 	}
@@ -738,6 +758,24 @@ func (s *Service) mirrorRoom(ctx context.Context, origin string, w SpaceRoomWire
 	if w.Type == rooms.TypeSpaceText || w.Type == rooms.TypeSpaceVoice || w.Type == rooms.TypeThread {
 		e2ee := w.E2EEEnabled
 		room.E2EEEnabled = &e2ee
+	}
+	// What the origin says is checked as a local write would be: a URL this instance would not
+	// accept from its own members is dropped, settings out of bounds fall back to defaults.
+	switch w.Type {
+	case rooms.TypeLink:
+		if u, err := rooms.NormalizeLinkURL(w.LinkURL); err == nil {
+			room.LinkURL = u
+		}
+	case rooms.TypeForum:
+		if f, err := rooms.NormalizeForumSettings(w.Forum, w.Forum, nil); err == nil {
+			room.Forum = f
+		} else {
+			room.Forum = rooms.DefaultForumSettings()
+		}
+	}
+	if w.Type == rooms.TypeThread && w.Post != nil && len(w.Post.Tags) <= rooms.MaxPostTags {
+		p := *w.Post
+		room.Post = &p
 	}
 	if w.Type == rooms.TypeThread && w.Thread != nil {
 		archived, locked, private, invitable := w.Thread.Archived, w.Thread.Locked, w.Thread.Private, w.Thread.Invitable
