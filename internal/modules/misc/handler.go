@@ -59,6 +59,23 @@ type Features struct {
 	// Activities: the gateway takes op 9 (what the user is playing) and presence carries
 	// it. Always on; a client only reports one when its user turned sharing on.
 	Activities Feature `json:"activities"`
+	// SSO is sign-in through the operator's own identity provider: mode off, optional (a
+	// button beside the password form) or required (the only way in).
+	SSO SSOFeature `json:"sso"`
+}
+
+// SSOFeature is what a sign-in page needs to show single sign-on. Nothing about the provider
+// beyond the button's text: the client is sent there by POST /auth/sso/start.
+type SSOFeature struct {
+	Mode        string `json:"mode"`
+	ButtonLabel string `json:"button_label,omitempty"`
+}
+
+func ssoFeature(cfg *config.Config) SSOFeature {
+	if !cfg.SSO.Enabled() {
+		return SSOFeature{Mode: config.SSOModeOff}
+	}
+	return SSOFeature{Mode: cfg.SSO.Mode, ButtonLabel: cfg.SSO.ButtonLabel}
 }
 
 // Service is one component that makes up a running instance, advertised on GET / so clients
@@ -186,6 +203,7 @@ func (h *Handler) Index(c fiber.Ctx) error {
 			Voice:      Feature{Enabled: h.cfg.Voice.Enabled},
 			Gifs:       gifsFeature(h.cfg),
 			Activities: activitiesFeature(),
+			SSO:        ssoFeature(h.cfg),
 		},
 		Services: services(h.cfg),
 		Federation: Federation{

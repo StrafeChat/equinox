@@ -44,7 +44,18 @@ func passwordMatches(ctx context.Context, repo UserRepository, u *User, password
 	if err != nil {
 		return nil, err
 	}
-	if real == nil || real.ID != u.ID || real.PasswordHash == "" {
+	if real == nil || real.ID != u.ID {
+		return nil, ErrInvalidCredentials
+	}
+	// A step-up token from an SSO re-authentication stands in for the password (an SSO
+	// account may not have one). Anything else, a token that is not live included, is
+	// compared as a password.
+	if ok, err := checkSSOStepUp(ctx, real.ID, password); err != nil {
+		return nil, err
+	} else if ok {
+		return real, nil
+	}
+	if real.PasswordHash == "" {
 		return nil, ErrInvalidCredentials
 	}
 	if bcrypt.CompareHashAndPassword([]byte(real.PasswordHash), []byte(password)) != nil {

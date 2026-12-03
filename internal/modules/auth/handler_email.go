@@ -17,6 +17,8 @@ import (
 // token errors only ever describe a token the caller already holds.
 func emailErrorStatus(err error) (int, string) {
 	switch {
+	case errors.Is(err, ErrSSORequired):
+		return http.StatusForbidden, "sso_required"
 	case errors.Is(err, ErrEmailDisabled):
 		return http.StatusServiceUnavailable, "email_disabled"
 	case errors.Is(err, ErrEmailAlreadyVerified):

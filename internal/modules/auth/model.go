@@ -156,6 +156,9 @@ type Session struct {
 type LoginInput struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	// SSOLinkTicket is set when the person is signing in to link the SSO identity they just
+	// proved (the 409 sso_link_required answer of /auth/sso/complete).
+	SSOLinkTicket string `json:"sso_link_ticket"`
 }
 
 // ProfilePublicExtras are the profile fields to merge into any PUBLIC user object: pronouns

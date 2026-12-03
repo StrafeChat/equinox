@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -18,6 +19,14 @@ type Handler struct {
 	// challenger is set when the provider issues its own challenges (ALTCHA); the hosted
 	// providers hand the browser a site key instead and leave this nil.
 	challenger captcha.Challenger
+	// ssoLinkTickets reports whether a link ticket from an SSO sign-in is live; nil when SSO
+	// is off (SetSSOLinkTickets).
+	ssoLinkTickets func(ctx context.Context, ticket string) (bool, error)
+}
+
+// SetSSOLinkTickets lets /auth/login take a password sign-in that links an SSO identity.
+func (h *Handler) SetSSOLinkTickets(fn func(ctx context.Context, ticket string) (bool, error)) {
+	h.ssoLinkTickets = fn
 }
 
 // NewHandlerWithCaptcha wires an optional registration challenge. Pass nil to disable.
@@ -60,11 +69,35 @@ func (h *Handler) Login(c fiber.Ctx) error {
 	ip := c.IP()
 	userAgent := c.Get("User-Agent")
 
-	result, err := h.svc.Login(c.Context(), in.Email, in.Password, ip, userAgent)
+	var result *LoginResult
+	var err error
+	if in.SSOLinkTicket != "" {
+		// Signing in with a password to link the SSO identity just proven: the one password
+		// sign-in an SSO-only instance still takes from everyone. The link itself is made
+		// afterwards, with the new session (POST /users/@me/sso/link).
+		backend, ok := h.svc.(SSOBackend)
+		if h.ssoLinkTickets == nil || !ok {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "single sign-on is not enabled", "code": "sso_disabled"})
+		}
+		valid, terr := h.ssoLinkTickets(c.Context(), in.SSOLinkTicket)
+		if terr != nil {
+			logger.Err("auth", terr, map[string]any{"stage": "sso_link_ticket"})
+			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+		}
+		if !valid {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "the single sign-on link has expired, start again", "code": "sso_ticket_invalid"})
+		}
+		result, err = backend.LoginLinkingSSO(c.Context(), in.Email, in.Password, ip, userAgent)
+	} else {
+		result, err = h.svc.Login(c.Context(), in.Email, in.Password, ip, userAgent)
+	}
 	if err != nil {
 		if err == ErrInvalidCredentials {
 			logger.Info("auth", "login failed: invalid credentials")
 			return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "invalid email or password"})
+		}
+		if errors.Is(err, ErrSSORequired) {
+			return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "sso_required"})
 		}
 		var banned *BannedError
 		if errors.As(err, &banned) {
@@ -162,6 +195,8 @@ func (h *Handler) Register(c fiber.Ctx) error {
 	user, err := h.svc.Register(c.Context(), in)
 	if err != nil {
 		switch err {
+		case ErrSSORequired:
+			return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "sso_required"})
 		case ErrInviteOnly:
 			return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "invite-only mode enabled"})
 		case ErrInviteRequired:

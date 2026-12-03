@@ -132,10 +132,12 @@ type AccountDeletionDeps struct {
 	OAuth         AccountOAuth
 	Push          AccountPush
 	Connections   AccountConnections
-	Apps          AccountApps
-	Voice         AccountVoice
-	Federation    AccountFederation
-	Partitions    AccountPartitions
+	// SSO releases the account's single sign-on identities (nil when SSO is off).
+	SSO        AccountSSO
+	Apps       AccountApps
+	Voice      AccountVoice
+	Federation AccountFederation
+	Partitions AccountPartitions
 	// Broadcast tells the account's friends and rooms it was deleted (users.BroadcastDeleted).
 	Broadcast func(ctx context.Context, u *auth.User)
 	// Publish sends an event to one account's own channel (stargate.PublishToUser); used for
@@ -144,6 +146,13 @@ type AccountDeletionDeps struct {
 	// DeleteProfileImages removes the account's current avatar and banner from this
 	// instance's object store, best-effort.
 	DeleteProfileImages func(ctx context.Context, u *auth.User)
+}
+
+// AccountSSO is the sso module's deletion step: release the account's identities, or keep
+// them claimed by nobody (block) when the account was banned, so the person cannot sign
+// straight back up through the provider.
+type AccountSSO interface {
+	PurgeUser(ctx context.Context, userID int64, block bool) error
 }
 
 // SetAccountDeletion wires the deletion pipeline's dependencies.

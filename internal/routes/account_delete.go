@@ -2,6 +2,7 @@ package routes
 
 import (
 	"context"
+	"github.com/StrafeChat/equinox/internal/modules/sso"
 	"strings"
 	"time"
 
@@ -76,6 +77,9 @@ func wireAccountDeletion(d Deps, svc *instance.Service, userRepo auth.UserReposi
 	}
 	if ev != nil {
 		deps.Voice = ev
+	}
+	if d.Config.SSO.Enabled() {
+		deps.SSO = sso.NewService(d.Config, sso.NewRepository(d.Scylla), nil, nil, nil, nil)
 	}
 	if d.Federation != nil {
 		deps.Federation = d.Federation

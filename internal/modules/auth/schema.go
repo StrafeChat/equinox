@@ -10,8 +10,9 @@ import (
 )
 
 var loginSchema = z.Struct(z.Shape{
-	"Email":    z.String().Trim().Email(z.Message("email must be valid")).Required(z.Message("email is required")),
-	"Password": z.String().Required(z.Message("password is required")),
+	"Email":         z.String().Trim().Email(z.Message("email must be valid")).Required(z.Message("email is required")),
+	"Password":      z.String().Required(z.Message("password is required")),
+	"SSOLinkTicket": z.String().Trim().Max(128).Optional(),
 })
 
 var registerSchema = z.Struct(z.Shape{

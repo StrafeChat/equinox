@@ -160,6 +160,8 @@ func SetupAuthRoutes(d Deps) {
 	r.Post("/password/forgot", emailRequestLimiter, h.ForgotPassword)
 	r.Post("/password/reset", authLimiter, h.ResetPassword)
 
+	setupSSORoutes(d, r, svc, h, userRepo, requireAuth)
+
 	r.Post("/logout", requireAuth, h.Logout)
 	r.Post("/logout_all", requireAuth, func(c fiber.Ctx) error {
 		// "Sign out everywhere" revokes the sessions, but the gateway learns of a revoked

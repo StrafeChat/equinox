@@ -17,6 +17,8 @@ import (
 // step-up rows (invalid_password, invalid_code, invalid_recovery_code). 0 means 500.
 func emailChangeErrorStatus(err error) (int, string) {
 	switch {
+	case errors.Is(err, ErrSSORequired):
+		return http.StatusForbidden, "sso_required"
 	case errors.Is(err, ErrEmailChangeFieldsRequired), errors.Is(err, ErrStepUpBothCodes), errors.Is(err, ErrEmailChangeTokenRequired):
 		return http.StatusBadRequest, "invalid_body"
 	case errors.Is(err, ErrInvalidEmail):

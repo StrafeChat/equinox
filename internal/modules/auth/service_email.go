@@ -340,6 +340,13 @@ func (s *service) RequestPasswordReset(ctx context.Context, email string) error 
 	if !canBeMailed(u) || u.PasswordHash == "" || !strings.EqualFold(u.Email, email) {
 		return nil
 	}
+	// On an SSO-only instance only an administrator's password still signs in, so nobody
+	// else is sent a reset link (and the answer is the same 200 either way).
+	if ok, err := s.passwordSignInAllowed(ctx, u.ID); err != nil {
+		return err
+	} else if !ok {
+		return nil
+	}
 	token, err := s.storeEmailToken(ctx, s.passwordResetKey, u, passwordResetTTL)
 	if err != nil {
 		return err
@@ -381,6 +388,12 @@ func (s *service) ResetPassword(ctx context.Context, token, password string) (*U
 	u, err := s.redeemEmailToken(ctx, s.passwordResetKey(token), ErrResetTokenInvalid, true)
 	if err != nil {
 		return nil, err
+	}
+	// A link sent before the instance switched to SSO-only is no way around it.
+	if ok, err := s.passwordSignInAllowed(ctx, u.ID); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, ErrSSORequired
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {

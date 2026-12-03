@@ -151,9 +151,20 @@ type GateSetter interface {
 }
 
 func (s *service) Register(ctx context.Context, in RegisterInput) (*User, error) {
+	// An SSO-only instance creates accounts through its provider (RegisterExternal).
+	if s.cfg.SSO.Required() {
+		return nil, ErrSSORequired
+	}
+	return s.register(ctx, in, false)
+}
+
+// register is both kinds of registration. external is an SSO one: the provider vouched for
+// the email and admitted the person, so there is no password and no invite to spend (the
+// first-account claim still applies), and the address is stored verified.
+func (s *service) register(ctx context.Context, in RegisterInput, external bool) (*User, error) {
 	// Without the instance module there is no way to redeem an invite, so invite-only can
 	// only mean "closed" - what the flag did before invites existed.
-	if s.cfg.Flags.InviteOnly && s.gate == nil {
+	if s.cfg.Flags.InviteOnly && s.gate == nil && !external {
 		return nil, ErrInviteOnly
 	}
 
@@ -173,7 +184,7 @@ func (s *service) Register(ctx context.Context, in RegisterInput) (*User, error)
 	if !usernameRe.MatchString(in.Username) {
 		return nil, ErrInvalidUsername
 	}
-	if len(in.Password) > bcryptMaxPasswordBytes {
+	if !external && len(in.Password) > bcryptMaxPasswordBytes {
 		return nil, ErrPasswordTooLong
 	}
 
@@ -193,9 +204,14 @@ func (s *service) Register(ctx context.Context, in RegisterInput) (*User, error)
 		return nil, ErrUsernameTaken
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-	if err != nil {
-		return nil, err
+	// An SSO account has no password: password sign-in refuses an empty hash, and the
+	// person can add one later through "forgot password" where the instance allows it.
+	var hash []byte
+	if !external {
+		hash, err = bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	userID := id.Next()
@@ -231,7 +247,7 @@ func (s *service) Register(ctx context.Context, in RegisterInput) (*User, error)
 			}
 		}()
 	}
-	if s.cfg.Flags.InviteOnly && !firstAccount {
+	if s.cfg.Flags.InviteOnly && !firstAccount && !external {
 		code := strings.TrimSpace(in.Invite)
 		if code == "" {
 			return nil, ErrInviteRequired
@@ -253,7 +269,7 @@ func (s *service) Register(ctx context.Context, in RegisterInput) (*User, error)
 		DisplayName:   in.Username,
 		Bot:           false,
 		System:        false,
-		VerifiedEmail: false,
+		VerifiedEmail: external,
 		Presence: UserPresence{
 			Online: false,
 			// The user's *chosen* status; "offline" is not one of the choices
@@ -283,6 +299,12 @@ func (s *service) Register(ctx context.Context, in RegisterInput) (*User, error)
 }
 
 func (s *service) Login(ctx context.Context, email, password, ip, userAgent string) (*LoginResult, error) {
+	return s.login(ctx, email, password, ip, userAgent, false)
+}
+
+// login is Login; linkingSSO lets a non-administrator sign in with a password on an SSO-only
+// instance, to link the SSO identity they just proved (LoginLinkingSSO).
+func (s *service) login(ctx context.Context, email, password, ip, userAgent string, linkingSSO bool) (*LoginResult, error) {
 	email = strings.ToLower(email)
 
 	u, err := s.repo.GetByEmail(ctx, email)
@@ -298,6 +320,22 @@ func (s *service) Login(ctx context.Context, email, password, ip, userAgent stri
 		return nil, ErrInvalidCredentials
 	}
 
+	// After the password, like the ban below: only the account's owner learns that it must
+	// use single sign-on here.
+	if !linkingSSO {
+		if ok, err := s.passwordSignInAllowed(ctx, u.ID); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, ErrSSORequired
+		}
+	}
+	return s.afterPassword(ctx, u, ip, userAgent, false)
+}
+
+// afterPassword is everything a sign-in does once the person has proven who they are, with
+// a password or through SSO (external): the ban check, the verified-address rule (an SSO
+// address is the provider's and already verified), the second factor, then a session.
+func (s *service) afterPassword(ctx context.Context, u *User, ip, userAgent string, external bool) (*LoginResult, error) {
 	// After the password, not before: a banned account still has to prove it is that
 	// account before learning it is banned, or the endpoint tells anyone who is.
 	if s.bans != nil {
@@ -314,7 +352,7 @@ func (s *service) Login(ctx context.Context, email, password, ip, userAgent stri
 	// only the account owner's to learn. Re-send the link while we are here (the
 	// per-account cooldown keeps a stuck user from being mailed on every attempt), so
 	// "verify your email first" always arrives together with the means to.
-	if s.mailer != nil && s.cfg.Mail.VerificationRequired && !u.VerifiedEmail {
+	if !external && s.mailer != nil && s.cfg.Mail.VerificationRequired && !u.VerifiedEmail {
 		err := s.SendVerificationEmail(ctx, u)
 		if err != nil && !errors.Is(err, ErrEmailCooldown) {
 			logger.Err("auth", err, map[string]any{"stage": "verification_email", "user_id": u.ID})

@@ -399,6 +399,10 @@ func (s *service) queueConfirmMail(u *User, rec *pendingEmailChangeRecord, token
 }
 
 func (s *service) RequestEmailChange(ctx context.Context, u *User, in EmailChangeInput) (*EmailState, bool, error) {
+	// On an SSO-only instance the address is the provider's.
+	if s.cfg.SSO.Required() {
+		return nil, false, ErrSSORequired
+	}
 	if strings.TrimSpace(in.Email) == "" || in.Password == "" {
 		return nil, false, ErrEmailChangeFieldsRequired
 	}

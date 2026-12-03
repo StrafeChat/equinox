@@ -643,8 +643,13 @@ func (s *Service) purgeAccountData(ctx context.Context, actorID int64, u *auth.U
 		warn("birthday", s.mod.Users.SetBirthdayIndex(ctx, u.ID, int(u.DateOfBirth.Month()), u.DateOfBirth.Day(), false))
 	}
 	// A ban row keyed by an id that will never sign in again means nothing. An IP ban stays;
-	// the result says the ban went, so the administrator can add one.
-	if b, err := s.mod.Repo.GetBan(ctx, u.ID); err == nil && b != nil {
+	// the result says the ban went, so the administrator can add one. The account's SSO
+	// identity goes first, and stays blocked when the account was banned.
+	b, banErr := s.mod.Repo.GetBan(ctx, u.ID)
+	if s.del.SSO != nil {
+		warn("sso", s.del.SSO.PurgeUser(ctx, u.ID, banErr == nil && b != nil))
+	}
+	if banErr == nil && b != nil {
 		if err := s.mod.Repo.DeleteBan(ctx, u.ID); err != nil {
 			warn("ban", err)
 		} else {

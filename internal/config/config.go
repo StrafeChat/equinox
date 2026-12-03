@@ -34,8 +34,11 @@ type Config struct {
 	Webhooks   WebhooksConfig
 	// Connections is the profile connections (internal/modules/connections).
 	Connections ConnectionsConfig
-	Database    DatabaseConfig
-	Log         LogConfig
+	// SSO is sign-in through the operator's own OpenID Connect provider
+	// (internal/modules/sso). Off unless SSO_MODE says otherwise.
+	SSO      SSOConfig
+	Database DatabaseConfig
+	Log      LogConfig
 }
 
 // MediaProxyConfig is the image proxy (internal/modules/media) that serves the external
@@ -658,6 +661,7 @@ func Load() (*Config, error) {
 	cfg.Media = loadMediaProxyConfig()
 	cfg.Webhooks = loadWebhooksConfig(cfg.Mail.InstanceName)
 	cfg.Connections = loadConnectionsConfig(cfg.App.WebURL, cfg.Federation.PublicURL)
+	cfg.SSO = loadSSOConfig()
 
 	// The body limit has to fit the largest attachment plus multipart overhead, or uploads
 	// fail with a 413 before the attachment code ever sees them. Deriving it means raising
@@ -776,6 +780,9 @@ func validate(cfg *Config) error {
 		return err
 	}
 	if err := validateMediaProxy(cfg.Media); err != nil {
+		return err
+	}
+	if err := validateSSO(cfg.SSO, cfg.App.WebURL); err != nil {
 		return err
 	}
 	return nil
