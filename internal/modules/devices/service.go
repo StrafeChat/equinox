@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -225,6 +226,12 @@ func (s *Service) UploadKeys(ctx context.Context, userID, deviceID int64, in *Up
 func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[string][]string) (*QueryKeysOutput, error) {
 	out := &QueryKeysOutput{DeviceKeys: map[string]map[string]json.RawMessage{}}
 	remote := map[string]map[string][]string{}
+	type localUser struct {
+		key    string
+		id     int64
+		wanted []string
+	}
+	var local []localUser
 	for userIDStr, deviceIDStrs := range req {
 		idPart, server := splitMatrixUserID(userIDStr)
 		if s.isRemoteServer(server) {
@@ -238,34 +245,11 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 		if err != nil {
 			continue
 		}
-		devices, err := s.repo.ListDeviceKeys(ctx, userID)
-		if err != nil {
-			return nil, err
-		}
-		wanted := make(map[int64]bool, len(deviceIDStrs))
-		for _, ds := range deviceIDStrs {
-			if did, err := id.Parse(ds); err == nil {
-				wanted[did] = true
-			}
-		}
-		byDevice := map[string]json.RawMessage{}
-		for _, d := range devices {
-			if d.KeysJSON == "" {
-				continue // device created but never uploaded keys yet
-			}
-			if len(wanted) > 0 && !wanted[d.DeviceID] {
-				continue
-			}
-			byDevice[strconv.FormatInt(d.DeviceID, 10)] = d.Keys()
-		}
-		// Every local user asked about is answered, with no devices when they have none (a bot,
-		// an account never signed in on a device), as a Matrix server does. Left out, the
-		// client's engine counted them as still being looked up and held every encrypted send
-		// in their rooms for its full five-second wait.
-		out.DeviceKeys[userIDStr] = byDevice
+		local = append(local, localUser{userIDStr, userID, deviceIDStrs})
 	}
-	timing.Mark(ctx, "keys_local")
-	// Each peer at once: one slow instance used to hold up the others behind it.
+
+	// Other instances are asked first, each at once, so they answer while the local reads run:
+	// one slow instance used to hold up the others behind it, and all of them the local users.
 	type peerAnswer struct {
 		domain string
 		res    *QueryKeysOutput
@@ -274,10 +258,66 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 	answers := make(chan peerAnswer, len(remote))
 	for domain, sub := range remote {
 		safego.Go("devices", func() {
-			res, err := s.router.QueryRemote(ctx, domain, requesterID, sub)
-			answers <- peerAnswer{domain, res, err}
+			var a peerAnswer
+			timing.Time(ctx, "keys_remote", func() {
+				res, err := s.router.QueryRemote(ctx, domain, requesterID, sub)
+				a = peerAnswer{domain, res, err}
+			})
+			answers <- a
 		})
 	}
+
+	// Local users are read concurrently: a room's member list was read one user after another,
+	// so a large room paid the database's latency once per member (seconds whenever the
+	// database had a slow moment).
+	results := make([]map[string]json.RawMessage, len(local))
+	errs := make([]error, len(local))
+	sem := make(chan struct{}, keyQueryConcurrency)
+	var wg sync.WaitGroup
+	timing.Time(ctx, "keys_local", func() {
+		for i, u := range local {
+			wg.Add(1)
+			sem <- struct{}{}
+			safego.Go("devices", func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				devices, err := s.repo.ListDeviceKeys(ctx, u.id)
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				wanted := make(map[int64]bool, len(u.wanted))
+				for _, ds := range u.wanted {
+					if did, err := id.Parse(ds); err == nil {
+						wanted[did] = true
+					}
+				}
+				byDevice := map[string]json.RawMessage{}
+				for _, d := range devices {
+					if d.KeysJSON == "" {
+						continue // device created but never uploaded keys yet
+					}
+					if len(wanted) > 0 && !wanted[d.DeviceID] {
+						continue
+					}
+					byDevice[strconv.FormatInt(d.DeviceID, 10)] = d.Keys()
+				}
+				results[i] = byDevice
+			})
+		}
+		wg.Wait()
+	})
+	for i, u := range local {
+		if errs[i] != nil {
+			return nil, errs[i]
+		}
+		// Every local user asked about is answered, with no devices when they have none (a bot,
+		// an account never signed in on a device), as a Matrix server does. Left out, the
+		// client's engine counted them as still being looked up and held every encrypted send
+		// in their rooms for its full five-second wait.
+		out.DeviceKeys[u.key] = results[i]
+	}
+
 	for range remote {
 		a := <-answers
 		if a.err != nil || a.res == nil {
@@ -301,9 +341,11 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 			out.DeviceKeys[k] = v
 		}
 	}
-	timing.Mark(ctx, "keys_remote")
 	return out, nil
 }
+
+// keyQueryConcurrency is how many users' devices one keys query reads at once.
+const keyQueryConcurrency = 16
 
 // ClaimKeys atomically consumes one one-time (or fallback) key per requested device,
 // forwarding to other instances for their users.
