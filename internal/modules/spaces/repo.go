@@ -244,7 +244,7 @@ func (r *repo) GetByID(ctx context.Context, id int64) (*Space, error) {
 	stmt, names := spacesTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(id).GetRelease(&s); err != nil {
+	if err := q.Bind(id).Get(&s); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -451,7 +451,7 @@ func (r *repo) GetInviteByCode(ctx context.Context, code string) (*SpaceInvite, 
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var inv SpaceInvite
-	if err := q.Bind(code).GetRelease(&inv); err != nil {
+	if err := q.Bind(code).Get(&inv); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -613,7 +613,7 @@ func (r *repo) GetMember(ctx context.Context, spaceID, userID int64) (*SpaceMemb
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var m SpaceMember
-	if err := q.Bind(spaceID, userID).GetRelease(&m); err != nil {
+	if err := q.Bind(spaceID, userID).Get(&m); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -729,7 +729,7 @@ func (r *repo) GetSpaceRole(ctx context.Context, spaceID, roleID int64) (*SpaceR
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var row SpaceRole
-	if err := q.Bind(spaceID, roleID).GetRelease(&row); err != nil {
+	if err := q.Bind(spaceID, roleID).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -813,7 +813,7 @@ func (r *repo) DeleteSpaceRole(ctx context.Context, spaceID, roleID int64) error
 	stmt, names := spaceRolesTable.Delete()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(spaceID, roleID).ExecRelease()
+	return q.Bind(spaceID, roleID).Exec()
 }
 
 func (r *repo) UpsertRoomRoleOverride(ctx context.Context, o *SpaceRoomRoleOverride) error {
@@ -843,7 +843,7 @@ func (r *repo) DeleteRoomRoleOverride(ctx context.Context, spaceID, roomID, role
 	stmt, names := spaceRoomRoleOverridesTable.Delete()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(spaceID, roomID, roleID).ExecRelease()
+	return q.Bind(spaceID, roomID, roleID).Exec()
 }
 
 func (r *repo) UpsertRoomUserOverride(ctx context.Context, o *SpaceRoomUserOverride) error {
@@ -873,7 +873,7 @@ func (r *repo) DeleteRoomUserOverride(ctx context.Context, spaceID, roomID, user
 	stmt, names := spaceRoomUserOverridesTable.Delete()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(spaceID, roomID, userID).ExecRelease()
+	return q.Bind(spaceID, roomID, userID).Exec()
 }
 
 func (r *repo) CreateBan(ctx context.Context, ban *SpaceBan) error {
@@ -887,7 +887,7 @@ func (r *repo) GetBan(ctx context.Context, spaceID, userID int64) (*SpaceBan, er
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var ban SpaceBan
-	if err := q.Bind(spaceID, userID).GetRelease(&ban); err != nil {
+	if err := q.Bind(spaceID, userID).Get(&ban); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -900,7 +900,7 @@ func (r *repo) DeleteBan(ctx context.Context, spaceID, userID int64) error {
 	stmt, names := spaceBansTable.Delete()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(spaceID, userID).ExecRelease()
+	return q.Bind(spaceID, userID).Exec()
 }
 
 func (r *repo) ListBans(ctx context.Context, spaceID int64) ([]SpaceBan, error) {
@@ -952,7 +952,7 @@ func (r *repo) GetEmoji(ctx context.Context, spaceID, emojiID int64) (*SpaceEmoj
 	stmt, names := spaceEmojiTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(spaceID, emojiID).GetRelease(&e); err != nil {
+	if err := q.Bind(spaceID, emojiID).Get(&e); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -966,7 +966,7 @@ func (r *repo) GetEmojiByID(ctx context.Context, emojiID int64) (*SpaceEmojiRef,
 	stmt, names := spaceEmojiByIDTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(emojiID).GetRelease(&e); err != nil {
+	if err := q.Bind(emojiID).Get(&e); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}

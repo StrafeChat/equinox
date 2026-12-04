@@ -103,7 +103,7 @@ func (r *repo) GetByID(ctx context.Context, roomID, msgID int64) (*Message, erro
 	stmt, names := messagesTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(roomID, msgID).GetRelease(&m); err != nil {
+	if err := q.Bind(roomID, msgID).Get(&m); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -310,7 +310,7 @@ func (r *repo) GetAttachment(ctx context.Context, roomID, attachmentID int64) (*
 	stmt, names := attachmentsTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(roomID, attachmentID).GetRelease(&a); err != nil {
+	if err := q.Bind(roomID, attachmentID).Get(&a); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}

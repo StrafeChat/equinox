@@ -190,7 +190,7 @@ func (r *repo) GetRoomMapping(ctx context.Context, roomID int64) (*RoomMapping, 
 	stmt, names := roomsTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(roomID).GetRelease(&m); err != nil {
+	if err := q.Bind(roomID).Get(&m); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -224,7 +224,7 @@ func (r *repo) GetRoomByOrigin(ctx context.Context, originDomain string, originR
 	stmt, names := roomsByOriginTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(originDomain, originRoomID).GetRelease(&row); err != nil {
+	if err := q.Bind(originDomain, originRoomID).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -260,7 +260,7 @@ func (r *repo) GetSpaceMapping(ctx context.Context, spaceID int64) (*SpaceMappin
 	stmt, names := spacesTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(spaceID).GetRelease(&m); err != nil {
+	if err := q.Bind(spaceID).Get(&m); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -274,7 +274,7 @@ func (r *repo) GetSpaceByOrigin(ctx context.Context, originDomain string, origin
 	stmt, names := spacesByOriginTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(originDomain, originSpaceID).GetRelease(&row); err != nil {
+	if err := q.Bind(originDomain, originSpaceID).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -312,7 +312,7 @@ func (r *repo) ListSpaceMappings(ctx context.Context) ([]SpaceMapping, error) {
 	q := r.session.Query(stmt, nil).WithContext(ctx)
 	defer q.Release()
 	var out []SpaceMapping
-	if err := q.SelectRelease(&out); err != nil {
+	if err := q.Select(&out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -323,7 +323,7 @@ func (r *repo) ListSpacePeers(ctx context.Context, spaceID int64) ([]string, err
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var rows []SpacePeer
-	if err := q.Bind(spaceID).SelectRelease(&rows); err != nil {
+	if err := q.Bind(spaceID).Select(&rows); err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(rows))
@@ -338,7 +338,7 @@ func (r *repo) IsSpacePeer(ctx context.Context, spaceID int64, domain string) (b
 	stmt, names := spacePeersTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(spaceID, domain).GetRelease(&p); err != nil {
+	if err := q.Bind(spaceID, domain).Get(&p); err != nil {
 		if err == gocql.ErrNotFound {
 			return false, nil
 		}
@@ -367,7 +367,7 @@ func (r *repo) GetMessageMapping(ctx context.Context, roomID, messageID int64) (
 	stmt, names := messagesTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(roomID, messageID).GetRelease(&m); err != nil {
+	if err := q.Bind(roomID, messageID).Get(&m); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -381,7 +381,7 @@ func (r *repo) GetMessageByOrigin(ctx context.Context, originDomain string, orig
 	stmt, names := messagesByOriginTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(originDomain, originMessageID).GetRelease(&row); err != nil {
+	if err := q.Bind(originDomain, originMessageID).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -405,7 +405,7 @@ func (r *repo) GetPeer(ctx context.Context, domain string) (*Peer, error) {
 	stmt, names := peersTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(domain).GetRelease(&p); err != nil {
+	if err := q.Bind(domain).Get(&p); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -424,7 +424,7 @@ func (r *repo) ListPeers(ctx context.Context) ([]Peer, error) {
 	q := r.session.Query(stmt, nil).WithContext(ctx)
 	defer q.Release()
 	var out []Peer
-	if err := q.SelectRelease(&out); err != nil {
+	if err := q.Select(&out); err != nil {
 		return nil, err
 	}
 	return out, nil

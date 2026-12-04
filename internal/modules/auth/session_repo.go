@@ -67,7 +67,7 @@ func (r *scyllaSessionRepo) GetByTokenHash(ctx context.Context, tokenHash string
 	stmt, names := sessionsByTokenTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(tokenHash).GetRelease(&s); err != nil {
+	if err := q.Bind(tokenHash).Get(&s); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -81,7 +81,7 @@ func (r *scyllaSessionRepo) GetByUserSession(ctx context.Context, userID, sessio
 	stmt, names := sessionsByUserTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(userID, sessionID).GetRelease(&s); err != nil {
+	if err := q.Bind(userID, sessionID).Get(&s); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}

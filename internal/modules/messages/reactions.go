@@ -144,7 +144,7 @@ func (r *repo) ListReactions(ctx context.Context, roomID, messageID int64) ([]Re
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var out []Reaction
-	if err := q.Bind(roomID, messageID).SelectRelease(&out); err != nil {
+	if err := q.Bind(roomID, messageID).Select(&out); err != nil {
 		return nil, err
 	}
 	return out, nil

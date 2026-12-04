@@ -64,7 +64,7 @@ func (r *repo) GetByID(ctx context.Context, id int64) (*Application, error) {
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var a Application
-	if err := q.Bind(id).GetRelease(&a); err != nil {
+	if err := q.Bind(id).Get(&a); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}

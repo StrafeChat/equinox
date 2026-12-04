@@ -224,7 +224,7 @@ func (r *repo) GetByID(ctx context.Context, id int64) (*Room, error) {
 	stmt, names := roomsTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(id).GetRelease(&room); err != nil {
+	if err := q.Bind(id).Get(&room); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -288,7 +288,7 @@ func (r *repo) GetPMRoom(ctx context.Context, userA, userB int64) (*Room, error)
 	stmt, names := pmRoomsTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(ua, ub).GetRelease(&row); err != nil {
+	if err := q.Bind(ua, ub).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -302,7 +302,7 @@ func (r *repo) GetRoomRow(ctx context.Context, userID, roomID int64) (*RoomRow, 
 	stmt, names := roomsByUserTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(userID, roomID).GetRelease(&row); err != nil {
+	if err := q.Bind(userID, roomID).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -331,7 +331,7 @@ func (r *repo) UpdateLastMessageID(ctx context.Context, roomID int64, participan
 	stmtRoom, namesRoom := roomsTable.Update("last_message_id", "updated_at")
 	q := r.session.Query(stmtRoom, namesRoom).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(msgID, now, roomID).ExecRelease(); err != nil {
+	if err := q.Bind(msgID, now, roomID).Exec(); err != nil {
 		return err
 	}
 	if len(participants) == 0 {
@@ -361,7 +361,7 @@ func (r *repo) ClearLastMessageID(ctx context.Context, roomID int64, participant
 	stmtRoom, namesRoom := roomsTable.Update("last_message_id", "updated_at")
 	q := r.session.Query(stmtRoom, namesRoom).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(nil, now, roomID).ExecRelease(); err != nil {
+	if err := q.Bind(nil, now, roomID).Exec(); err != nil {
 		return err
 	}
 	if len(participants) == 0 {
@@ -389,14 +389,14 @@ func (r *repo) UpdateReadState(ctx context.Context, userID, roomID, lastReadMess
 	stmt, names := roomsByUserTable.Update("last_read_message_id", "mention_count")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(lastReadMessageID, 0, userID, roomID).ExecRelease()
+	return q.Bind(lastReadMessageID, 0, userID, roomID).Exec()
 }
 
 func (r *repo) SetRoomNotifySettings(ctx context.Context, userID, roomID int64, muted bool, mutedUntil *time.Time, notifyMode int) error {
 	stmt, names := roomsByUserTable.Update("muted", "muted_until", "notify_mode")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(muted, mutedUntil, notifyMode, userID, roomID).ExecRelease()
+	return q.Bind(muted, mutedUntil, notifyMode, userID, roomID).Exec()
 }
 
 // IncrementMentionCounts bumps room_mention_counts by 1 for each user. Counter updates
@@ -453,7 +453,7 @@ func (r *repo) SetMentionCountBaseline(ctx context.Context, userID, roomID, base
 	stmt, names := roomsByUserTable.Update("mention_count_baseline")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(baseline, userID, roomID).ExecRelease()
+	return q.Bind(baseline, userID, roomID).Exec()
 }
 
 func (r *repo) GetMentionCount(ctx context.Context, userID, roomID int64) (int, error) {
@@ -493,7 +493,7 @@ func (r *repo) UpdateRoomName(ctx context.Context, roomID int64, name string) er
 	stmt, names := roomsTable.Update("name", "updated_at")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(name, now, roomID).ExecRelease()
+	return q.Bind(name, now, roomID).Exec()
 }
 
 func (r *repo) UpdateRoomE2EEEnabled(ctx context.Context, roomID int64, enabled bool) error {
@@ -501,7 +501,7 @@ func (r *repo) UpdateRoomE2EEEnabled(ctx context.Context, roomID int64, enabled 
 	stmt, names := roomsTable.Update("e2ee_enabled", "updated_at")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(enabled, now, roomID).ExecRelease()
+	return q.Bind(enabled, now, roomID).Exec()
 }
 
 func (r *repo) updateRoomColumn(ctx context.Context, roomID int64, column string, value interface{}) error {
@@ -529,7 +529,7 @@ func (r *repo) UpdateRoomAnnouncement(ctx context.Context, roomID int64, on bool
 	stmt, names := roomsTable.Update("announcement", "updated_at")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(on, now, roomID).ExecRelease()
+	return q.Bind(on, now, roomID).Exec()
 }
 
 func (r *repo) UpdateRoomPermissionsSynced(ctx context.Context, roomID int64, synced bool) error {
@@ -537,7 +537,7 @@ func (r *repo) UpdateRoomPermissionsSynced(ctx context.Context, roomID int64, sy
 	stmt, names := roomsTable.Update("permissions_synced", "updated_at")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(synced, now, roomID).ExecRelease()
+	return q.Bind(synced, now, roomID).Exec()
 }
 
 func (r *repo) ListBySpace(ctx context.Context, spaceID int64) ([]RoomBySpaceRow, error) {

@@ -130,7 +130,7 @@ func (r *repo) GetBan(ctx context.Context, userID int64) (*Ban, error) {
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var b Ban
-	if err := q.Bind(userID).GetRelease(&b); err != nil {
+	if err := q.Bind(userID).Get(&b); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -144,7 +144,7 @@ func (r *repo) ListBans(ctx context.Context) ([]Ban, error) {
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var out []Ban
-	if err := q.Bind(listBucket).SelectRelease(&out); err != nil && err != gocql.ErrNotFound {
+	if err := q.Bind(listBucket).Select(&out); err != nil && err != gocql.ErrNotFound {
 		return nil, err
 	}
 	return out, nil
@@ -173,7 +173,7 @@ func (r *repo) ListIPBans(ctx context.Context) ([]IPBan, error) {
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var out []IPBan
-	if err := q.Bind(listBucket).SelectRelease(&out); err != nil && err != gocql.ErrNotFound {
+	if err := q.Bind(listBucket).Select(&out); err != nil && err != gocql.ErrNotFound {
 		return nil, err
 	}
 	return out, nil
@@ -211,7 +211,7 @@ func (r *repo) GetReport(ctx context.Context, id int64) (*Report, error) {
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var rep Report
-	if err := q.Bind(id).GetRelease(&rep); err != nil {
+	if err := q.Bind(id).Get(&rep); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -228,7 +228,7 @@ func (r *repo) ListReportsByStatus(ctx context.Context, status string, limit int
 	).WithContext(ctx)
 	defer q.Release()
 	var out []Report
-	if err := q.Bind(status, limit).SelectRelease(&out); err != nil && err != gocql.ErrNotFound {
+	if err := q.Bind(status, limit).Select(&out); err != nil && err != gocql.ErrNotFound {
 		return nil, err
 	}
 	return out, nil
@@ -239,7 +239,7 @@ func (r *repo) ListReportsByTarget(ctx context.Context, targetType string, targe
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var out []ReportSummary
-	if err := q.Bind(targetType, targetID).SelectRelease(&out); err != nil && err != gocql.ErrNotFound {
+	if err := q.Bind(targetType, targetID).Select(&out); err != nil && err != gocql.ErrNotFound {
 		return nil, err
 	}
 	return out, nil
@@ -273,7 +273,7 @@ func (r *repo) ListAudit(ctx context.Context, limit int) ([]AuditEntry, error) {
 	).WithContext(ctx)
 	defer q.Release()
 	var out []AuditEntry
-	if err := q.Bind(listBucket, limit).SelectRelease(&out); err != nil && err != gocql.ErrNotFound {
+	if err := q.Bind(listBucket, limit).Select(&out); err != nil && err != gocql.ErrNotFound {
 		return nil, err
 	}
 	return out, nil
@@ -291,7 +291,7 @@ func (r *repo) ListPeerPolicy(ctx context.Context) ([]PeerPolicyEntry, error) {
 	).WithContext(ctx)
 	defer q.Release()
 	var out []PeerPolicyEntry
-	if err := q.Bind(listBucket).SelectRelease(&out); err != nil && err != gocql.ErrNotFound {
+	if err := q.Bind(listBucket).Select(&out); err != nil && err != gocql.ErrNotFound {
 		return nil, err
 	}
 	return out, nil

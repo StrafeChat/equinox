@@ -102,7 +102,7 @@ func (r *repo) HasRequest(ctx context.Context, from, to int64) (bool, error) {
 	stmt, names := recipientTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(to, from).GetRelease(&row); err != nil {
+	if err := q.Bind(to, from).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return false, nil
 		}

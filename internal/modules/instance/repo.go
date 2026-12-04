@@ -84,7 +84,7 @@ func (r *repo) GetInviteByCode(ctx context.Context, code string) (*Invite, error
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var inv Invite
-	if err := q.Bind(code).GetRelease(&inv); err != nil {
+	if err := q.Bind(code).Get(&inv); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -98,7 +98,7 @@ func (r *repo) ListInvites(ctx context.Context) ([]Invite, error) {
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var out []Invite
-	if err := q.Bind(listBucket).SelectRelease(&out); err != nil {
+	if err := q.Bind(listBucket).Select(&out); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}

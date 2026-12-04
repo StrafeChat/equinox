@@ -169,7 +169,7 @@ func (r *scyllaTwoFactorRepo) GetWebAuthnCredential(ctx context.Context, userID 
 	stmt, names := webauthnCredentialsTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(userID, credentialID).GetRelease(&row); err != nil {
+	if err := q.Bind(userID, credentialID).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}

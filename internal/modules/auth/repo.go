@@ -235,7 +235,7 @@ func (r *scyllaUserRepo) GetByRemote(ctx context.Context, homeDomain string, rem
 	stmt, names := usersByRemoteTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(homeDomain, remoteID).GetRelease(&row); err != nil {
+	if err := q.Bind(homeDomain, remoteID).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -249,7 +249,7 @@ func (r *scyllaUserRepo) GetByID(ctx context.Context, id int64) (*User, error) {
 	stmt, names := userTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(id).GetRelease(&u); err != nil {
+	if err := q.Bind(id).Get(&u); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -297,7 +297,7 @@ func (r *scyllaUserRepo) GetByEmail(ctx context.Context, email string) (*User, e
 	stmt, names := usersByEmailTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(email).GetRelease(&row); err != nil {
+	if err := q.Bind(email).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -311,7 +311,7 @@ func (r *scyllaUserRepo) GetByUsername(ctx context.Context, username string) (*U
 	stmt, names := usersByUsernameTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(usernameKey(username)).GetRelease(&row); err != nil {
+	if err := q.Bind(usernameKey(username)).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -325,7 +325,7 @@ func (r *scyllaUserRepo) EmailExists(ctx context.Context, email string) (bool, e
 	stmt, names := usersByEmailTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(email).GetRelease(&row); err != nil {
+	if err := q.Bind(email).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return false, nil
 		}
@@ -339,7 +339,7 @@ func (r *scyllaUserRepo) UsernameTaken(ctx context.Context, username string) (bo
 	stmt, names := usersByUsernameTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(usernameKey(username)).GetRelease(&row); err != nil {
+	if err := q.Bind(usernameKey(username)).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
 			return false, nil
 		}

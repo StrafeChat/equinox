@@ -145,7 +145,7 @@ func (r *repo) UpsertDeviceKeys(ctx context.Context, userID, deviceID int64, key
 	return q.BindStruct(&DeviceKeys{
 		UserID: userID, DeviceID: deviceID, KeysJSON: keysJSON,
 		CreatedAt: createdAt, UpdatedAt: now,
-	}).ExecRelease()
+	}).Exec()
 }
 
 func (r *repo) GetDeviceKeys(ctx context.Context, userID, deviceID int64) (*DeviceKeys, error) {
@@ -153,7 +153,7 @@ func (r *repo) GetDeviceKeys(ctx context.Context, userID, deviceID int64) (*Devi
 	stmt, names := deviceKeysTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(userID, deviceID).GetRelease(&d); err != nil {
+	if err := q.Bind(userID, deviceID).Get(&d); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -372,7 +372,7 @@ func (r *repo) UpsertKeyBackup(ctx context.Context, userID int64, encryptedBacku
 	now := time.Now().UTC()
 	q := r.session.Query(upsertKeyBackupStmt, upsertKeyBackupNames).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(userID, encryptedBackup, salt, roomKeys, now, now).ExecRelease()
+	return q.Bind(userID, encryptedBackup, salt, roomKeys, now, now).Exec()
 }
 
 func (r *repo) GetKeyBackup(ctx context.Context, userID int64) (*DeviceKeyBackup, error) {
@@ -380,7 +380,7 @@ func (r *repo) GetKeyBackup(ctx context.Context, userID int64) (*DeviceKeyBackup
 	stmt, names := deviceKeyBackupsTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(userID).GetRelease(&b); err != nil {
+	if err := q.Bind(userID).Get(&b); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -426,7 +426,7 @@ func (r *repo) GetBackupVersion(ctx context.Context, userID, version int64) (*Ke
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var v KeyBackupVersion
-	if err := q.Bind(userID, version).GetRelease(&v); err != nil {
+	if err := q.Bind(userID, version).Get(&v); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}

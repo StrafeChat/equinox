@@ -56,7 +56,7 @@ func (r *repo) Get(ctx context.Context, kind string, id int64) (*Listing, error)
 	stmt, names := listingsTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	if err := q.Bind(kind, id).GetRelease(&l); err != nil {
+	if err := q.Bind(kind, id).Get(&l); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
@@ -103,7 +103,7 @@ func (r *repo) ListRemote(ctx context.Context) ([]RemoteListing, error) {
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var out []RemoteListing
-	if err := q.Bind(remoteBucket).SelectRelease(&out); err != nil && err != gocql.ErrNotFound {
+	if err := q.Bind(remoteBucket).Select(&out); err != nil && err != gocql.ErrNotFound {
 		return nil, err
 	}
 	return out, nil
@@ -114,7 +114,7 @@ func (r *repo) GetRemote(ctx context.Context, domain string, spaceID int64) (*Re
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	var l RemoteListing
-	if err := q.Bind(remoteBucket, domain, spaceID).GetRelease(&l); err != nil {
+	if err := q.Bind(remoteBucket, domain, spaceID).Get(&l); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
