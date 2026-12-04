@@ -25,6 +25,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/nebula"
 	"github.com/StrafeChat/equinox/internal/stargate"
+	"github.com/StrafeChat/equinox/internal/timing"
 )
 
 var (
@@ -912,6 +913,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		need = append(need, permissions.PermEmbedLinks)
 	}
 	room, participants, err := s.authorize(ctx, userID, roomID, need...)
+	timing.Mark(ctx, "msg_authorize")
 	if err != nil {
 		return nil, err
 	}
@@ -954,6 +956,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// Attachments are claimed before content validation so an attachment-only message
 	// (no text) is valid in a plaintext room; E2EE rooms always carry ciphertext because
 	// the attachment metadata itself lives inside it.
+	timing.Mark(ctx, "msg_pm_checks")
 	attachments := given
 	if attachments == nil {
 		attachments, err = s.claimAttachments(ctx, userID, roomID, in.Attachments, !roomE2EEOff(room))
@@ -973,6 +976,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 			return nil, err
 		}
 	}
+	timing.Mark(ctx, "msg_attachments")
 	if origin := s.remoteOrigin(ctx, room); origin != "" {
 		// A channel of a space hosted elsewhere: the origin applies the write with its own
 		// checks (slowmode, @everyone, bans) and tells every instance, this one included. It
@@ -987,6 +991,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 			fwd = &cp
 		}
 		m, err := s.federator.CreateRemote(ctx, origin, room, userID, fwd, attachments)
+		timing.Mark(ctx, "msg_origin_create")
 		if err != nil {
 			return nil, err
 		}
@@ -1062,6 +1067,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		return nil, err
 	}
 
+	timing.Mark(ctx, "msg_policy")
 	msgID := id.Next()
 	m := &Message{
 		RoomID:          roomID,
@@ -1085,6 +1091,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	if err := s.repo.Create(ctx, m); err != nil {
 		return nil, err
 	}
+	timing.Mark(ctx, "msg_db_insert")
 	s.warmEmbeds(m)
 	if room.Type == rooms.TypeThread && s.threads != nil {
 		// The thread is active again (unarchived if need be), the sender and the people they
@@ -1093,12 +1100,15 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		participants = s.spaceParticipants(ctx, room, nil)
 	}
 	s.claimUploads(ctx, roomID, msgID, attachments)
+	timing.Mark(ctx, "msg_threads_uploads")
 	if err := s.rooms.UpdateLastMessageID(ctx, roomID, participants, msgID); err != nil {
 		// non-fatal: message is stored
 	}
+	timing.Mark(ctx, "msg_last_message")
 	if s.markOwnMessageRead(ctx, userID, room, roomID, msgID) {
 		s.pushRead(ctx, userID, room, msgID)
 	}
+	timing.Mark(ctx, "msg_read_state")
 	// Role mentions (<@&roleId>) were parsed into mentionRoleIDs above but, until this
 	// expansion, were never turned into anyone's mention count - the message rendered the
 	// role as a highlighted mention, but nobody holding that role ever got a badge for it.
@@ -1118,7 +1128,9 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 			roleMentioned = roleMentionRecipients(notify, fromRoles)
 		}
 	}
+	timing.Mark(ctx, "msg_mentions")
 	s.pushMessage(ctx, room, m, participants, notifyUserIDs, mentionEveryone, len(attachments))
+	timing.Mark(ctx, "msg_push")
 	if s.redis != nil && s.cfg != nil {
 		if deliverToUser != 0 {
 			stargate.PublishToUserIn(ctx, s.redis, deliverToUser, s.roomScope(ctx, room, roomID), "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m), s.region())
@@ -1128,12 +1140,15 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	}
 	// Role holders' badges, which their clients cannot work out from MESSAGE_CREATE alone.
 	s.publishRoleMentionCounts(room, msgID, roleMentioned)
+	timing.Mark(ctx, "msg_publish")
 	if s.federator != nil {
 		s.federator.AfterMessageCreated(ctx, roomID, participants, m)
 	}
+	timing.Mark(ctx, "msg_federation")
 	if s.bridgeFeed != nil {
 		s.bridgeFeed.MessageCreated(ctx, room, m)
 	}
+	timing.Mark(ctx, "msg_bridges")
 	return m, nil
 }
 

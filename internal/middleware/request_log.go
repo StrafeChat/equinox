@@ -7,15 +7,34 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/timing"
 )
 
-// RequestLog logs each HTTP request when LOG_LEVEL is info or debug.
+// SlowRequest is how long a request may take before it is logged as slow, whatever
+// LOG_LEVEL says, with the phases it spent its time in.
+const SlowRequest = time.Second
+
+// RequestLog logs each HTTP request when LOG_LEVEL is info or debug, and every slow one
+// always. Each request carries a timing.Recorder: the phases services mark are sent back as
+// Server-Timing (the browser's Timing tab shows where the wait was) and go in the slow log.
 func RequestLog() fiber.Handler {
 	return func(c fiber.Ctx) error {
 		start := time.Now()
+		rec := timing.New()
+		c.SetContext(timing.With(c.Context(), rec))
 		err := c.Next()
+		elapsed := time.Since(start)
 		status := c.Response().StatusCode()
-		logger.Request(c.Method(), RedactPath(c.Path()), status, time.Since(start))
+		c.Set("Server-Timing", rec.Header())
+		// An origin CORS already lets read the response (the web client, the desktop app) may
+		// read its timing too; nobody else.
+		if allowed := c.GetRespHeader(fiber.HeaderAccessControlAllowOrigin); allowed != "" {
+			c.Set("Timing-Allow-Origin", allowed)
+		}
+		logger.Request(c.Method(), RedactPath(c.Path()), status, elapsed)
+		if elapsed >= SlowRequest {
+			logger.Warn("http", "slow request %s %s -> %d in %v: %s", c.Method(), RedactPath(c.Route().Path), status, elapsed.Round(time.Millisecond), rec.Summary())
+		}
 		return err
 	}
 }

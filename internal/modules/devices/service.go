@@ -16,6 +16,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/safego"
 	"github.com/StrafeChat/equinox/internal/stargate"
+	"github.com/StrafeChat/equinox/internal/timing"
 )
 
 var (
@@ -263,6 +264,7 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 		// in their rooms for its full five-second wait.
 		out.DeviceKeys[userIDStr] = byDevice
 	}
+	timing.Mark(ctx, "keys_local")
 	// Each peer at once: one slow instance used to hold up the others behind it.
 	type peerAnswer struct {
 		domain string
@@ -299,6 +301,7 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 			out.DeviceKeys[k] = v
 		}
 	}
+	timing.Mark(ctx, "keys_remote")
 	return out, nil
 }
 
@@ -339,6 +342,7 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 			out.OneTimeKeys[userIDStr] = claimed
 		}
 	}
+	timing.Mark(ctx, "claim_local")
 	for domain, sub := range remote {
 		res, err := s.router.ClaimRemote(ctx, domain, requesterID, sub)
 		if err != nil {
@@ -352,6 +356,7 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 			out.OneTimeKeys[k] = v
 		}
 	}
+	timing.Mark(ctx, "claim_remote")
 	return out, nil
 }
 
@@ -386,6 +391,8 @@ func (s *Service) SendToDevice(ctx context.Context, senderUserID, senderDeviceID
 	if err := s.deliverLocal(ctx, senderUserID, senderDeviceID, s.localFID(senderUserID), eventType, local); err != nil {
 		return err
 	}
+	timing.Mark(ctx, "to_device_local")
+	defer timing.Mark(ctx, "to_device_remote")
 	for domain, sub := range remote {
 		if err := s.router.SendToDeviceRemote(ctx, domain, senderUserID, senderDeviceID, eventType, sub); err != nil {
 			logger.Err("devices", err, map[string]any{"federation_peer": domain, "op": "to_device"})
