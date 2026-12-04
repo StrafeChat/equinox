@@ -37,6 +37,8 @@ const (
 	sweepEvery   = 15 * time.Minute
 	sweepBatch   = 500
 	objectPrefix = "media-cache/"
+	// touchEvery is how often a kept image's expiry is moved on while it is in use.
+	touchEvery = 24 * time.Hour
 )
 
 type record struct {
@@ -141,6 +143,44 @@ func (s *Service) keep(ctx context.Context, h string, f *fetched) {
 	if err != nil {
 		logger.Err("media", err, map[string]any{"stage": "cache_record"})
 	}
+}
+
+// touch moves a kept image's expiry to MEDIA_PROXY_CACHE_TTL from now: a picture stays kept
+// for as long as people keep looking at it (or messages keep using it), not a fixed time after
+// it was first fetched. Before, every embed image was dropped a week after its message was
+// posted and fetched again on the next view - and a source that had gone by then (a bridged
+// Discord attachment's link expires within a day) left the message with a broken picture.
+// At most once per touchEvery per image, so views cost no Redis write most of the time.
+func (s *Service) touch(ctx context.Context, h string, rec *record) {
+	if s.redis == nil || rec == nil {
+		return
+	}
+	every := touchEvery
+	if half := s.cfg.CacheTTL / 2; half < every {
+		every = half
+	}
+	now := s.now()
+	until := now.Add(s.cfg.CacheTTL)
+	if rec.Stored {
+		m := entry(h, rec.Ext, rec.Size)
+		score, err := s.redis.ZScore(ctx, s.indexKey(), m).Result()
+		if err != nil {
+			// Not indexed (swept, or never stored): nothing to extend.
+			return
+		}
+		if time.Unix(int64(score), 0).After(until.Add(-every)) {
+			return
+		}
+		// XX: only an entry still indexed moves, so a sweep in between never leaves bytes
+		// counted twice or an object nobody will delete.
+		if err := s.redis.ZAddXX(ctx, s.indexKey(), redis.Z{Score: float64(until.Unix()), Member: m}).Err(); err != nil {
+			logger.Err("media", err, map[string]any{"stage": "cache_touch"})
+			return
+		}
+	} else if ttl, err := s.redis.TTL(ctx, s.recordKey(h)).Result(); err != nil || ttl > s.cfg.CacheTTL-every {
+		return
+	}
+	_ = s.redis.Expire(ctx, s.recordKey(h), s.cfg.CacheTTL).Err()
 }
 
 // track makes room for an object in the cache and indexes it, before it is uploaded: nothing

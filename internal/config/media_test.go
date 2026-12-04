@@ -6,11 +6,11 @@ import (
 	"time"
 )
 
-// Nothing set: the proxy is on with an 8 MB cap and a week's cache of at most 5 GB, and
+// Nothing set: the proxy is on with an 8 MB cap and a 30-day (since last use) cache of at most 5 GB, and
 // validates - an instance gets it without configuring anything.
 func TestMediaProxyDefaults(t *testing.T) {
 	m := loadMediaProxyConfig()
-	if !m.Enabled || m.Key != "" || m.MaxBytes != 8*1024*1024 || m.CacheTTL != 7*24*time.Hour || m.CacheMaxBytes != 5<<30 || m.AllowPrivate {
+	if !m.Enabled || m.Key != "" || m.MaxBytes != 8*1024*1024 || m.CacheTTL != 30*24*time.Hour || m.CacheMaxBytes != 5<<30 || m.AllowPrivate {
 		t.Fatalf("unexpected defaults: %+v", m)
 	}
 	if err := validateMediaProxy(m); err != nil {

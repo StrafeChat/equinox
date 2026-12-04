@@ -930,3 +930,49 @@ func mustOpen(t *testing.T, s *Service, src, client string) []byte {
 	img, err := s.Open(context.Background(), src, client)
 	return readImage(t, img, err)
 }
+
+// A kept image's time runs from its last view, not its first fetch: one still being looked at
+// outlives MEDIA_PROXY_CACHE_TTL after it was fetched (its source may be long gone by then),
+// and one left alone is swept a full TTL after that last view.
+func TestAViewKeepsTheImage(t *testing.T) {
+	cfg := testConfig()
+	s, neb, _, fr := cachedService(t, cfg)
+	src := newSource(t)
+	ctx := context.Background()
+	body := pngOf(t, 4, 3)
+	u := src.serve("/kept.png", answer{body: body})
+	if _, _, ok := s.Warm(ctx, u); !ok {
+		t.Fatal("warm failed")
+	}
+	start := time.Now()
+	// Viewed five days later: the expiry moves to five days plus the TTL.
+	s.now = func() time.Time { return start.Add(5 * 24 * time.Hour) }
+	if got := mustOpen(t, s, u, "ip:reader"); !bytes.Equal(got, body) {
+		t.Fatal("not served")
+	}
+	if ttl := fr.TTL(s.recordKey(s.hash(u))); ttl != cfg.Media.CacheTTL {
+		t.Fatalf("the record is kept for %v after the view", ttl)
+	}
+	// Past the first expiry the sweeper leaves it.
+	s.now = func() time.Time { return start.Add(cfg.Media.CacheTTL + time.Hour) }
+	s.sweep(ctx)
+	if len(neb.keys()) != 1 {
+		t.Fatal("a viewed image was swept at its first expiry")
+	}
+	// A view within a day of the last move costs no write: the expiry stays put.
+	before := fr.SortedSet(s.indexKey())
+	s.now = func() time.Time { return start.Add(5*24*time.Hour + time.Hour) }
+	mustOpen(t, s, u, "ip:reader")
+	if after := fr.SortedSet(s.indexKey()); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Fatalf("expiry moved again within a day: %v -> %v", before, after)
+	}
+	// A full TTL after the last view it goes, and the source was fetched only once.
+	s.now = func() time.Time { return start.Add(5*24*time.Hour + cfg.Media.CacheTTL + time.Minute) }
+	s.sweep(ctx)
+	if len(neb.keys()) != 0 {
+		t.Fatal("not swept a TTL after its last view")
+	}
+	if n := src.count("/kept.png"); n != 1 {
+		t.Fatalf("fetched %d times", n)
+	}
+}

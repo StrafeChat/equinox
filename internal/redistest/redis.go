@@ -334,9 +334,26 @@ func (r *Redis) run(cmd redis.Cmder) {
 			r.zsets[key] = map[string]float64{}
 		}
 		var added int64
-		for i := 2; i+1 < len(args); i += 2 {
+		// XX: only members already there move; NX: only new members are added.
+		i, xx, nx := 2, false, false
+		for ; i < len(args); i++ {
+			switch strings.ToLower(text(args[i])) {
+			case "xx":
+				xx = true
+				continue
+			case "nx":
+				nx = true
+				continue
+			}
+			break
+		}
+		for ; i+1 < len(args); i += 2 {
 			score, _ := strconv.ParseFloat(text(args[i]), 64)
-			if _, ok := r.zsets[key][text(args[i+1])]; !ok {
+			_, exists := r.zsets[key][text(args[i+1])]
+			if (xx && !exists) || (nx && exists) {
+				continue
+			}
+			if !exists {
 				added++
 			}
 			r.zsets[key][text(args[i+1])] = score

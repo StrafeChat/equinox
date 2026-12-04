@@ -250,13 +250,7 @@ func (h *Handler) GetRooms(c fiber.Ctx) error {
 		if r.Type == rooms.TypeThread {
 			AttachThreadState(m, threadStates[r.ID])
 		}
-		row := userRows[r.ID]
-		if row != nil && row.LastReadMessageID != nil {
-			m["last_read_message_id"] = id.Format(*row.LastReadMessageID)
-		}
-		if mc := row.DisplayMentionCount(mentionCounts[r.ID]); mc > 0 {
-			m["mention_count"] = mc
-		}
+		AttachViewerRoomState(m, userRows[r.ID], mentionCounts[r.ID])
 		out = append(out, m)
 	}
 	attachBridges(c.Context(), spaceID, byID)

@@ -54,8 +54,9 @@ type MediaProxyConfig struct {
 	Key string
 	// MaxBytes caps one proxied image (MEDIA_PROXY_MAX_MB, default 8).
 	MaxBytes int
-	// CacheTTL is how long a fetched image stays in Nebula's media-cache/ before it is
-	// fetched again (MEDIA_PROXY_CACHE_TTL: a Go duration or "<n>d", default 7d).
+	// CacheTTL is how long a fetched image stays in Nebula's media-cache/ after it was last
+	// viewed or used by a message, before it is fetched again (MEDIA_PROXY_CACHE_TTL: a Go
+	// duration or "<n>d", default 30d).
 	CacheTTL time.Duration
 	// CacheMaxBytes caps what media-cache/ holds in all (MEDIA_PROXY_CACHE_MAX_GB, default
 	// 5). Past it a fetched image is still served, just not kept, until the sweeper frees room.
@@ -798,7 +799,7 @@ func loadMediaProxyConfig() MediaProxyConfig {
 		AllowPrivate: getEnvBool("MEDIA_PROXY_ALLOW_PRIVATE", false),
 	}
 	// A value that does not parse leaves 0, which validate refuses by name.
-	m.CacheTTL, _ = parseDays(strings.TrimSpace(getEnvString("MEDIA_PROXY_CACHE_TTL", "7d")))
+	m.CacheTTL, _ = parseDays(strings.TrimSpace(getEnvString("MEDIA_PROXY_CACHE_TTL", "30d")))
 	if gb, err := strconv.Atoi(strings.TrimSpace(getEnvString("MEDIA_PROXY_CACHE_MAX_GB", "5"))); err == nil && gb > 0 && gb <= maxMediaCacheGB {
 		m.CacheMaxBytes = int64(gb) << 30
 	}

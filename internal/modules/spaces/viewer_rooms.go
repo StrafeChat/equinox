@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"context"
+	"time"
 
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
@@ -55,18 +56,7 @@ func (s *Service) ViewerSpaceRooms(ctx context.Context, userID, spaceID int64, r
 		if r.Type == rooms.TypeThread {
 			AttachThreadState(m, threadStates[r.ID])
 		}
-		ur := rs.Rows[r.ID]
-		if ur != nil {
-			if ur.LastReadMessageID != nil {
-				m["last_read_message_id"] = id.Format(*ur.LastReadMessageID)
-			}
-			if ur.LastMessageID != nil {
-				m["last_message_id"] = id.Format(*ur.LastMessageID)
-			}
-		}
-		if mc := ur.DisplayMentionCount(rs.Mentions[r.ID]); mc > 0 {
-			m["mention_count"] = mc
-		}
+		AttachViewerRoomState(m, rs.Rows[r.ID], rs.Mentions[r.ID])
 		out = append(out, m)
 	}
 	// What each room is bridged with (the header badge), for everyone who can view it.
@@ -106,4 +96,31 @@ func (s *Service) publishSpaceCreate(ctx context.Context, sp *Space, userID int6
 	}
 	sc := stargate.InSpace(sp.ID).Subscribing(opens...)
 	stargate.PublishToUserIn(ctx, s.redis, userID, sc, "SPACE_CREATE", space, s.stargateRegion())
+}
+
+// AttachViewerRoomState puts one viewer's own state for a room on its map: read markers,
+// mention count, and their mute / notify-mode override. READY, SPACE_CREATE and
+// GET /spaces/:id/rooms all go through here - the REST list used to leave the mute off, so a
+// muted room came back unmuted whenever a client refreshed it.
+func AttachViewerRoomState(m map[string]interface{}, ur *rooms.RoomRow, rawMentions int) {
+	if ur != nil {
+		if ur.LastReadMessageID != nil {
+			m["last_read_message_id"] = id.Format(*ur.LastReadMessageID)
+		}
+		if ur.LastMessageID != nil {
+			m["last_message_id"] = id.Format(*ur.LastMessageID)
+		}
+		if ur.Muted {
+			m["muted"] = true
+		}
+		if ur.MutedUntil != nil && ur.MutedUntil.After(time.Now()) {
+			m["muted_until"] = *ur.MutedUntil
+		}
+		if ur.NotifyMode != 0 {
+			m["notify_mode"] = ur.NotifyMode
+		}
+	}
+	if mc := ur.DisplayMentionCount(rawMentions); mc > 0 {
+		m["mention_count"] = mc
+	}
 }

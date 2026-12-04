@@ -99,6 +99,7 @@ func (s *Service) Open(ctx context.Context, src, client string) (*Image, error) 
 	}
 	if rec := s.record(ctx, h); rec != nil && rec.Stored {
 		if body, size, err := s.openStored(h, rec); err == nil {
+			s.touch(ctx, h, rec)
 			return &Image{ContentType: rec.ContentType, Size: size, Body: body}, nil
 		}
 		// The object is gone (swept, or Nebula lost it): forget it and fetch again.
@@ -126,6 +127,8 @@ func (s *Service) Warm(ctx context.Context, src string) (int, int, bool) {
 		return 0, 0, false
 	}
 	if rec := s.record(ctx, h); rec != nil {
+		// Another message showing the same picture keeps it for as long again.
+		s.touch(ctx, h, rec)
 		return rec.Width, rec.Height, rec.Width > 0 && rec.Height > 0
 	}
 	f, err := s.fetchShared(src, h, nil)

@@ -14,6 +14,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/safego"
 	"github.com/StrafeChat/equinox/internal/stargate"
 )
 
@@ -256,18 +257,42 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 			}
 			byDevice[strconv.FormatInt(d.DeviceID, 10)] = d.Keys()
 		}
-		if len(byDevice) > 0 {
-			out.DeviceKeys[userIDStr] = byDevice
-		}
+		// Every local user asked about is answered, with no devices when they have none (a bot,
+		// an account never signed in on a device), as a Matrix server does. Left out, the
+		// client's engine counted them as still being looked up and held every encrypted send
+		// in their rooms for its full five-second wait.
+		out.DeviceKeys[userIDStr] = byDevice
 	}
+	// Each peer at once: one slow instance used to hold up the others behind it.
+	type peerAnswer struct {
+		domain string
+		res    *QueryKeysOutput
+		err    error
+	}
+	answers := make(chan peerAnswer, len(remote))
 	for domain, sub := range remote {
-		res, err := s.router.QueryRemote(ctx, domain, requesterID, sub)
-		if err != nil {
+		safego.Go("devices", func() {
+			res, err := s.router.QueryRemote(ctx, domain, requesterID, sub)
+			answers <- peerAnswer{domain, res, err}
+		})
+	}
+	for range remote {
+		a := <-answers
+		if a.err != nil || a.res == nil {
 			// A peer being down must not break key discovery for everyone else in the room.
-			logger.Err("devices", err, map[string]any{"federation_peer": domain, "op": "keys/query"})
+			// It is named in failures (Matrix's convention), which tells the client's engine
+			// not to wait on that instance's users - it keeps the devices it already knows.
+			if a.err != nil {
+				logger.Err("devices", a.err, map[string]any{"federation_peer": a.domain, "op": "keys/query"})
+			}
+			if out.Failures == nil {
+				out.Failures = map[string]json.RawMessage{}
+			}
+			out.Failures[a.domain] = json.RawMessage(`{"errcode":"M_UNAVAILABLE"}`)
 			continue
 		}
-		for k, v := range res.DeviceKeys {
+		sub := remote[a.domain]
+		for k, v := range a.res.DeviceKeys {
 			if _, asked := sub[k]; !asked {
 				continue // a peer answers for the users it was asked about, nobody else
 			}
