@@ -47,7 +47,7 @@ var upsertKeyBackupStmt, upsertKeyBackupNames = qb.Insert("device_key_backups").
 
 var keyBackupVersionsTable = table.New(table.Metadata{
 	Name:    "key_backup_versions",
-	Columns: []string{"user_id", "version", "algorithm", "auth_data", "wrapped_private_key", "salt", "etag", "created_at"},
+	Columns: []string{"user_id", "version", "algorithm", "auth_data", "wrapped_private_key", "salt", "etag", "created_at", "passphrase_wrapped_private_key", "passphrase_salt", "passphrase_iterations"},
 	PartKey: []string{"user_id"},
 	SortKey: []string{"version"},
 })
@@ -103,6 +103,9 @@ type Repository interface {
 	ListBackupVersions(ctx context.Context, userID int64, limit int) ([]KeyBackupVersion, error)
 	GetBackupVersion(ctx context.Context, userID, version int64) (*KeyBackupVersion, error)
 	DeleteBackupVersion(ctx context.Context, userID, version int64) error
+	// SetBackupPassphrase replaces (or with empty values, clears) a version's passphrase copy
+	// of its private key. The caller has checked the version exists.
+	SetBackupPassphrase(ctx context.Context, userID, version int64, p BackupPassphrase) error
 	// GetBackupSessions looks up the stored copies of specific sessions so a write can
 	// decide whether the incoming copy is an improvement (see KeyBackupSession.BetterThan).
 	GetBackupSessions(ctx context.Context, userID, version int64, roomID string, sessionIDs []string) (map[string]KeyBackupSession, error)
@@ -433,6 +436,12 @@ func (r *repo) GetBackupVersion(ctx context.Context, userID, version int64) (*Ke
 		return nil, err
 	}
 	return &v, nil
+}
+
+func (r *repo) SetBackupPassphrase(ctx context.Context, userID, version int64, p BackupPassphrase) error {
+	stmt, names := keyBackupVersionsTable.Update("passphrase_wrapped_private_key", "passphrase_salt", "passphrase_iterations")
+	q := r.session.Query(stmt, names).WithContext(ctx)
+	return q.Bind(p.WrappedPrivateKey, p.Salt, p.Iterations, userID, version).ExecRelease()
 }
 
 func (r *repo) DeleteBackupVersion(ctx context.Context, userID, version int64) error {

@@ -452,11 +452,12 @@ func (h *Handler) CreateBackupVersion(c fiber.Ctx) error {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
 	}
 	var in struct {
-		Algorithm         string          `json:"algorithm"`
-		AuthData          json.RawMessage `json:"auth_data"`
-		WrappedPrivateKey string          `json:"wrapped_private_key"`
-		Salt              string          `json:"salt"`
-		Password          string          `json:"password"`
+		Algorithm         string            `json:"algorithm"`
+		AuthData          json.RawMessage   `json:"auth_data"`
+		WrappedPrivateKey string            `json:"wrapped_private_key"`
+		Salt              string            `json:"salt"`
+		Passphrase        *BackupPassphrase `json:"passphrase,omitempty"`
+		Password          string            `json:"password"`
 	}
 	if err := json.Unmarshal(c.Body(), &in); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid json"})
@@ -464,7 +465,7 @@ func (h *Handler) CreateBackupVersion(c fiber.Ctx) error {
 	if ok, err := h.checkPassword(c, user.ID, in.Password); !ok {
 		return err
 	}
-	v, err := h.svc.CreateBackupVersion(c.Context(), user.ID, in.Algorithm, string(in.AuthData), in.WrappedPrivateKey, in.Salt)
+	v, err := h.svc.CreateBackupVersion(c.Context(), user.ID, in.Algorithm, string(in.AuthData), in.WrappedPrivateKey, in.Salt, in.Passphrase)
 	if err != nil {
 		if err == ErrInvalidInput {
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid backup version"})
@@ -508,6 +509,8 @@ func (h *Handler) GetBackupVersion(c fiber.Ctx) error {
 		"etag":       v.Etag,
 		"count":      count,
 		"created_at": v.CreatedAt,
+		// Whether a passphrase opens it too, so a restore can offer it. Nothing else about it.
+		"has_passphrase": v.HasPassphrase(),
 	}
 	if previous != nil {
 		// Just enough for a client to offer "restore from the backup this one replaced"
@@ -560,7 +563,61 @@ func (h *Handler) GetBackupRecovery(c fiber.Ctx) error {
 		"auth_data":           json.RawMessage(v.AuthData),
 		"wrapped_private_key": v.WrappedPrivateKey,
 		"salt":                v.Salt,
+		"passphrase":          passphraseJSON(v),
 	})
+}
+
+// passphraseJSON is a version's passphrase copy for a restoring client, or nil when none.
+func passphraseJSON(v *KeyBackupVersion) any {
+	if !v.HasPassphrase() {
+		return nil
+	}
+	return fiber.Map{
+		"algorithm":           "pbkdf2-sha512-aes-gcm",
+		"wrapped_private_key": v.PassphraseWrappedPrivateKey,
+		"salt":                v.PassphraseSalt,
+		"iterations":          v.PassphraseIterations,
+	}
+}
+
+// SetBackupPassphrase adds, replaces or (DELETE) removes the passphrase that opens a backup
+// version alongside its recovery code. PUT /devices/backup/passphrase?version=N with body
+// {"wrapped_private_key","salt","iterations","password"}; DELETE with {"password"}. The
+// password is checked again like creating a version: see Service.SetBackupPassphrase.
+func (h *Handler) SetBackupPassphrase(c fiber.Ctx) error {
+	user := auth.GetUser(c)
+	if user == nil {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+	}
+	version, ok := backupVersionParam(c)
+	if !ok {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "version required"})
+	}
+	var in struct {
+		BackupPassphrase
+		Password string `json:"password"`
+	}
+	if err := json.Unmarshal(c.Body(), &in); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid json"})
+	}
+	if ok, err := h.checkPassword(c, user.ID, in.Password); !ok {
+		return err
+	}
+	var p *BackupPassphrase
+	if c.Method() != http.MethodDelete {
+		p = &in.BackupPassphrase
+	}
+	if err := h.svc.SetBackupPassphrase(c.Context(), user.ID, version, p); err != nil {
+		switch err {
+		case ErrInvalidInput:
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid passphrase copy"})
+		case ErrBackupVersionNotFound:
+			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "backup version not found"})
+		}
+		logger.Err("devices", err, map[string]any{"user_id": user.ID, "version": version})
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+	}
+	return c.SendStatus(http.StatusNoContent)
 }
 
 // DeleteBackupVersion discards a backup and every key in it, immediately - the retention

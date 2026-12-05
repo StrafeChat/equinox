@@ -125,10 +125,16 @@ type KeyBackupVersion struct {
 	AuthData string `db:"auth_data" json:"-"`
 	// WrappedPrivateKey is the backup decryption key, AES-256-GCM encrypted under a key
 	// derived from the user's recovery code. Ciphertext as far as the server is concerned.
-	WrappedPrivateKey string    `db:"wrapped_private_key" json:"-"`
-	Salt              string    `db:"salt" json:"-"`
-	Etag              string    `db:"etag" json:"-"`
-	CreatedAt         time.Time `db:"created_at" json:"-"`
+	WrappedPrivateKey string `db:"wrapped_private_key" json:"-"`
+	Salt              string `db:"salt" json:"-"`
+	// PassphraseWrappedPrivateKey is the same private key wrapped a second way, under a key
+	// derived from a passphrase the user chose (PBKDF2-SHA-512 over PassphraseSalt,
+	// PassphraseIterations rounds). Empty when no passphrase is set. Ciphertext here too.
+	PassphraseWrappedPrivateKey string    `db:"passphrase_wrapped_private_key" json:"-"`
+	PassphraseSalt              string    `db:"passphrase_salt" json:"-"`
+	PassphraseIterations        int       `db:"passphrase_iterations" json:"-"`
+	Etag                        string    `db:"etag" json:"-"`
+	CreatedAt                   time.Time `db:"created_at" json:"-"`
 }
 
 // KeyBackupSession is one backed-up Megolm session. SessionData is opaque ciphertext
@@ -178,4 +184,16 @@ type PutBackupKeysInput struct {
 	Rooms map[string]struct {
 		Sessions map[string]BackupSessionData `json:"sessions"`
 	} `json:"rooms"`
+}
+
+// HasPassphrase reports whether a passphrase opens this version as well as the recovery code.
+func (v *KeyBackupVersion) HasPassphrase() bool {
+	return v != nil && v.PassphraseWrappedPrivateKey != "" && v.PassphraseSalt != "" && v.PassphraseIterations > 0
+}
+
+// BackupPassphrase is the passphrase copy of a backup's private key, as a client sends it.
+type BackupPassphrase struct {
+	WrappedPrivateKey string `json:"wrapped_private_key"`
+	Salt              string `json:"salt"`
+	Iterations        int    `json:"iterations"`
 }

@@ -708,7 +708,7 @@ func (s *Service) RecoverableBackupVersion(ctx context.Context, userID, version 
 // of the two requests that decide where every device sends the account's room keys. Devices
 // pinned to the old version are told over the gateway and stop uploading; the retained copy
 // is what the user restores from if the new version was not theirs.
-func (s *Service) CreateBackupVersion(ctx context.Context, userID int64, algorithm, authData, wrappedPrivateKey, salt string) (*KeyBackupVersion, error) {
+func (s *Service) CreateBackupVersion(ctx context.Context, userID int64, algorithm, authData, wrappedPrivateKey, salt string, passphrase *BackupPassphrase) (*KeyBackupVersion, error) {
 	if algorithm != backupAlgorithm {
 		return nil, ErrInvalidInput
 	}
@@ -721,6 +721,11 @@ func (s *Service) CreateBackupVersion(ctx context.Context, userID int64, algorit
 	if err := validateBackupAuthData(authData); err != nil {
 		return nil, err
 	}
+	if passphrase != nil {
+		if err := validateBackupPassphrase(*passphrase); err != nil {
+			return nil, err
+		}
+	}
 
 	v := &KeyBackupVersion{
 		UserID:            userID,
@@ -731,6 +736,11 @@ func (s *Service) CreateBackupVersion(ctx context.Context, userID int64, algorit
 		Salt:              salt,
 		Etag:              id.Format(id.Next()),
 		CreatedAt:         time.Now().UTC(),
+	}
+	if passphrase != nil {
+		v.PassphraseWrappedPrivateKey = passphrase.WrappedPrivateKey
+		v.PassphraseSalt = passphrase.Salt
+		v.PassphraseIterations = passphrase.Iterations
 	}
 	if err := s.repo.CreateBackupVersion(ctx, v); err != nil {
 		return nil, err
@@ -948,4 +958,52 @@ func decodeBackupCursor(cursor string) (roomID, sessionID string, err error) {
 
 func (s *Service) CountBackupSessions(ctx context.Context, userID, version int64) (int, error) {
 	return s.repo.CountBackupSessions(ctx, userID, version)
+}
+
+// The fewest and most PBKDF2-SHA-512 rounds a passphrase copy may claim. The floor is the
+// server's only say in how hard a weak passphrase is to guess from a stolen database (Element
+// uses 500,000); the ceiling keeps a client from making every restore of the account hang.
+const (
+	minPassphraseIterations = 300_000
+	maxPassphraseIterations = 10_000_000
+)
+
+func validateBackupPassphrase(p BackupPassphrase) error {
+	if p.WrappedPrivateKey == "" || p.Salt == "" {
+		return ErrInvalidInput
+	}
+	if len(p.WrappedPrivateKey) > maxWrappedPrivateKeyBytes || len(p.Salt) > maxBackupSaltBytes {
+		return ErrInvalidInput
+	}
+	if p.Iterations < minPassphraseIterations || p.Iterations > maxPassphraseIterations {
+		return ErrInvalidInput
+	}
+	return nil
+}
+
+// SetBackupPassphrase adds or replaces the passphrase copy of a version's private key; nil
+// removes it, leaving the recovery code as the only way in. Only the account holder's client
+// can produce a copy that opens anything (it needs the private key, so it has unlocked the
+// backup first); the password the handler checks stops a stolen session from replacing the
+// copy with junk and locking the owner out of their passphrase.
+func (s *Service) SetBackupPassphrase(ctx context.Context, userID, version int64, p *BackupPassphrase) error {
+	existing, err := s.repo.GetBackupVersion(ctx, userID, version)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		return ErrBackupVersionNotFound
+	}
+	next := BackupPassphrase{}
+	if p != nil {
+		if err := validateBackupPassphrase(*p); err != nil {
+			return err
+		}
+		next = *p
+	}
+	if err := s.repo.SetBackupPassphrase(ctx, userID, version, next); err != nil {
+		return err
+	}
+	s.publishBackupUpdate(ctx, userID, "passphrase", version)
+	return nil
 }

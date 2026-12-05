@@ -140,6 +140,10 @@ func SetupDevicesRoutes(d Deps) {
 	r.Get("/backup/version", keysLimiter, devHandler.GetBackupVersion)
 	r.Get("/backup/recovery", backupLimiter, devHandler.GetBackupRecovery)
 	r.Delete("/backup/version", backupLimiter, devHandler.DeleteBackupVersion)
+	// A passphrase that opens the backup besides the recovery code: password-checked and on
+	// the recovery-material budget, like creating a version.
+	r.Put("/backup/passphrase", backupLimiter, devHandler.SetBackupPassphrase)
+	r.Delete("/backup/passphrase", backupLimiter, devHandler.SetBackupPassphrase)
 	r.Put("/backup/keys", keysLimiter, devHandler.PutBackupKeys)
 	r.Get("/backup/keys", keysLimiter, devHandler.GetBackupKeys)
 

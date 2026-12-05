@@ -211,6 +211,17 @@ func (r *fakeBackupRepo) GetBackupVersion(_ context.Context, userID, version int
 	return nil, nil
 }
 
+func (r *fakeBackupRepo) SetBackupPassphrase(_ context.Context, userID, version int64, p BackupPassphrase) error {
+	for i := range r.versions[userID] {
+		if r.versions[userID][i].Version == version {
+			r.versions[userID][i].PassphraseWrappedPrivateKey = p.WrappedPrivateKey
+			r.versions[userID][i].PassphraseSalt = p.Salt
+			r.versions[userID][i].PassphraseIterations = p.Iterations
+		}
+	}
+	return nil
+}
+
 func (r *fakeBackupRepo) DeleteBackupVersion(_ context.Context, userID, version int64) error {
 	kept := r.versions[userID][:0]
 	for _, v := range r.versions[userID] {
@@ -298,7 +309,7 @@ func newBackupService() (*Service, *fakeBackupRepo) {
 
 func mustCreateBackup(t *testing.T, svc *Service) *KeyBackupVersion {
 	t.Helper()
-	v, err := svc.CreateBackupVersion(context.Background(), testBackupUser, backupAlgorithm, `{"public_key":"pk"}`, "wrapped", "salt")
+	v, err := svc.CreateBackupVersion(context.Background(), testBackupUser, backupAlgorithm, `{"public_key":"pk"}`, "wrapped", "salt", nil)
 	if err != nil {
 		t.Fatalf("CreateBackupVersion: %v", err)
 	}
@@ -549,5 +560,51 @@ func TestRetainedBackupVersions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A passphrase is a second, optional copy of the backup's private key: it can come with the
+// version or be added later, is held to a minimum PBKDF2 cost, and removing it leaves the
+// recovery-code copy alone.
+func TestBackupPassphrase(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newBackupService()
+	good := BackupPassphrase{WrappedPrivateKey: "pw-wrapped", Salt: "pw-salt", Iterations: 500_000}
+
+	v, err := svc.CreateBackupVersion(ctx, testBackupUser, backupAlgorithm, `{"public_key":"pk"}`, "wrapped", "salt", &good)
+	if err != nil {
+		t.Fatalf("create with passphrase: %v", err)
+	}
+	got, _ := svc.RecoverableBackupVersion(ctx, testBackupUser, v.Version)
+	if !got.HasPassphrase() || got.PassphraseIterations != 500_000 || got.WrappedPrivateKey != "wrapped" {
+		t.Fatalf("stored version = %+v", got)
+	}
+
+	weak := good
+	weak.Iterations = 1000
+	if _, err := svc.CreateBackupVersion(ctx, testBackupUser, backupAlgorithm, `{"public_key":"pk"}`, "wrapped", "salt", &weak); err != ErrInvalidInput {
+		t.Fatalf("too few iterations accepted on create: %v", err)
+	}
+	if err := svc.SetBackupPassphrase(ctx, testBackupUser, v.Version, &weak); err != ErrInvalidInput {
+		t.Fatalf("too few iterations accepted on set: %v", err)
+	}
+	if err := svc.SetBackupPassphrase(ctx, testBackupUser, v.Version+1, &good); err != ErrBackupVersionNotFound {
+		t.Fatalf("set on a missing version: %v", err)
+	}
+
+	if err := svc.SetBackupPassphrase(ctx, testBackupUser, v.Version, nil); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	got, _ = svc.RecoverableBackupVersion(ctx, testBackupUser, v.Version)
+	if got.HasPassphrase() || got.WrappedPrivateKey != "wrapped" {
+		t.Fatalf("after removing the passphrase = %+v", got)
+	}
+
+	if err := svc.SetBackupPassphrase(ctx, testBackupUser, v.Version, &good); err != nil {
+		t.Fatalf("add later: %v", err)
+	}
+	got, _ = svc.RecoverableBackupVersion(ctx, testBackupUser, v.Version)
+	if !got.HasPassphrase() {
+		t.Fatal("passphrase added later was not stored")
 	}
 }
