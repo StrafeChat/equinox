@@ -132,6 +132,8 @@ type AccountDeletionDeps struct {
 	OAuth         AccountOAuth
 	Push          AccountPush
 	Connections   AccountConnections
+	// Themes removes the themes the account published to Discover (nil skips it).
+	Themes AccountThemes
 	// SSO releases the account's single sign-on identities (nil when SSO is off).
 	SSO        AccountSSO
 	Apps       AccountApps
@@ -146,6 +148,11 @@ type AccountDeletionDeps struct {
 	// DeleteProfileImages removes the account's current avatar and banner from this
 	// instance's object store, best-effort.
 	DeleteProfileImages func(ctx context.Context, u *auth.User)
+}
+
+// AccountThemes is the discover module's deletion step for published themes.
+type AccountThemes interface {
+	PurgeAuthor(ctx context.Context, userID int64) (int, error)
 }
 
 // AccountSSO is the sso module's deletion step: release the account's identities, or keep

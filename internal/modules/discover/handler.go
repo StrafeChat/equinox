@@ -14,6 +14,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
+	"github.com/StrafeChat/equinox/internal/themecss"
 )
 
 type Handler struct{ svc *Service }
@@ -24,8 +25,14 @@ func errorFor(c fiber.Ctx, err error) error {
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrNotApproved), errors.Is(err, applications.ErrNotFound):
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
-	case errors.Is(err, ErrNotAdmin), errors.Is(err, applications.ErrNotOwner):
+	case errors.Is(err, ErrNotAdmin), errors.Is(err, applications.ErrNotOwner), errors.Is(err, ErrNotThemeAuthor):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error()})
+	case errors.Is(err, themecss.ErrForbidden), errors.Is(err, themecss.ErrTooLong), errors.Is(err, themecss.ErrInvalid):
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "theme_css_refused"})
+	case errors.Is(err, ErrInvalidTheme):
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "theme_invalid"})
+	case errors.Is(err, ErrTooManyThemes):
+		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error(), "code": "too_many_themes"})
 	case errors.Is(err, ErrNotListable), errors.Is(err, ErrInvalidKind), errors.Is(err, ErrInvalidStatus), errors.Is(err, ErrInvalidTagline),
 		errors.Is(err, ErrInvalidTags), errors.Is(err, ErrInvalidNote), errors.Is(err, ErrInvalidDecision):
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
@@ -58,6 +65,93 @@ func idParam(c fiber.Ctx, what string) (int64, bool) {
 // Spaces GET /discover/spaces?q= and Bots GET /discover/bots?q= - the directory.
 func (h *Handler) Spaces(c fiber.Ctx) error { return h.directory(c, KindSpace) }
 func (h *Handler) Bots(c fiber.Ctx) error   { return h.directory(c, KindBot) }
+
+// Themes GET /discover/themes?q= - approved themes, without their CSS.
+func (h *Handler) Themes(c fiber.Ctx) error { return h.directory(c, KindTheme) }
+
+// Theme GET /discover/themes/:id - one theme with its CSS, to install or edit.
+func (h *Handler) Theme(c fiber.Ctx) error {
+	user, ok := h.actor(c)
+	if !ok {
+		return nil
+	}
+	tid, ok := idParam(c, "theme")
+	if !ok {
+		return nil
+	}
+	e, err := h.svc.Theme(c.Context(), user.ID, tid)
+	if err != nil {
+		return errorFor(c, err)
+	}
+	return c.JSON(e)
+}
+
+// MyThemes GET /discover/themes/mine - the actor's submissions and what became of them.
+func (h *Handler) MyThemes(c fiber.Ctx) error {
+	user, ok := h.actor(c)
+	if !ok {
+		return nil
+	}
+	list, err := h.svc.MyThemes(c.Context(), user.ID)
+	if err != nil {
+		return errorFor(c, err)
+	}
+	return c.JSON(list)
+}
+
+// SubmitTheme POST /discover/themes.
+func (h *Handler) SubmitTheme(c fiber.Ctx) error {
+	user, ok := h.actor(c)
+	if !ok {
+		return nil
+	}
+	var in ThemeInput
+	if err := c.Bind().Body(&in); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
+	}
+	e, err := h.svc.SubmitTheme(c.Context(), user.ID, in)
+	if err != nil {
+		return errorFor(c, err)
+	}
+	return c.Status(http.StatusCreated).JSON(e)
+}
+
+// UpdateTheme PUT /discover/themes/:id - the author's own.
+func (h *Handler) UpdateTheme(c fiber.Ctx) error {
+	user, ok := h.actor(c)
+	if !ok {
+		return nil
+	}
+	tid, ok := idParam(c, "theme")
+	if !ok {
+		return nil
+	}
+	var in ThemeInput
+	if err := c.Bind().Body(&in); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid body"})
+	}
+	e, err := h.svc.UpdateTheme(c.Context(), user.ID, tid, in)
+	if err != nil {
+		return errorFor(c, err)
+	}
+	return c.JSON(e)
+}
+
+// DeleteTheme DELETE /discover/themes/:id - its author, or an administrator.
+func (h *Handler) DeleteTheme(c fiber.Ctx) error {
+	user, ok := h.actor(c)
+	if !ok {
+		return nil
+	}
+	tid, ok := idParam(c, "theme")
+	if !ok {
+		return nil
+	}
+	if err := h.svc.DeleteTheme(c.Context(), user.ID, tid); err != nil {
+		return errorFor(c, err)
+	}
+	return c.SendStatus(http.StatusNoContent)
+}
 
 func (h *Handler) directory(c fiber.Ctx, kind string) error {
 	if _, ok := h.actor(c); !ok {

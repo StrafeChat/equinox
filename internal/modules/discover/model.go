@@ -14,6 +14,9 @@ import (
 const (
 	KindSpace = "space"
 	KindBot   = "bot"
+	// KindTheme is a theme someone made (themes.go): its listing row is the usual one, its
+	// colours and CSS live in discover_themes.
+	KindTheme = "theme"
 
 	StatusPending  = "pending"
 	StatusApproved = "approved"
@@ -34,6 +37,7 @@ const (
 	// Instance audit target types; the space one matches instance.TargetSpace.
 	targetSpace       = "space"
 	targetApplication = "application"
+	targetTheme       = "theme"
 )
 
 var (
@@ -47,6 +51,9 @@ var (
 	ErrInvalidDecision = errors.New("decision must be approve or deny")
 	ErrNotListable     = errors.New("that cannot be listed on this instance")
 	ErrNotAdmin        = errors.New("instance administrator required")
+	ErrNotThemeAuthor  = errors.New("only the theme's author can change it")
+	ErrInvalidTheme    = errors.New("a theme needs a name of 1-60 characters, dark or light, and colours as #rrggbb")
+	ErrTooManyThemes   = errors.New("you can have at most 25 themes on Discover")
 )
 
 // Listing is one application to Discover and what became of it.
@@ -136,10 +143,49 @@ type BotCard struct {
 	Bot           *UserRef `json:"bot,omitempty"`
 }
 
+// ThemeCard is a listed theme. CSS is left out of the directory (it can be large) and
+// filled when one theme is fetched to install, and in the review queue, where it is what
+// an administrator reads.
+type ThemeCard struct {
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Appearance string            `json:"appearance"`
+	Colors     map[string]string `json:"colors"`
+	HasCSS     bool              `json:"has_css"`
+	CSS        *string           `json:"css,omitempty"`
+	Author     *UserRef          `json:"author,omitempty"`
+	UpdatedAt  time.Time         `json:"updated_at"`
+}
+
+// ThemeInput is a theme submitted or updated by its author. Description and tags are the
+// listing's tagline and tags.
+type ThemeInput struct {
+	Name        string            `json:"name"`
+	Appearance  string            `json:"appearance"`
+	Colors      map[string]string `json:"colors"`
+	CSS         string            `json:"css"`
+	Description string            `json:"description"`
+	Tags        []string          `json:"tags"`
+}
+
+// Theme is a discover_themes row.
+type Theme struct {
+	Bucket     int               `db:"bucket"`
+	ID         int64             `db:"id"`
+	AuthorID   int64             `db:"author_id"`
+	Name       string            `db:"name"`
+	Appearance string            `db:"appearance"`
+	Colors     map[string]string `db:"colors"`
+	CSS        string            `db:"css"`
+	CreatedAt  time.Time         `db:"created_at"`
+	UpdatedAt  time.Time         `db:"updated_at"`
+}
+
 // Entry is a listing with the thing it lists; the review queue also names the applicant.
 type Entry struct {
 	Listing
 	Space           *SpaceCard `json:"space,omitempty"`
 	Bot             *BotCard   `json:"bot,omitempty"`
+	Theme           *ThemeCard `json:"theme,omitempty"`
 	RequestedByUser *UserRef   `json:"requested_by_user,omitempty"`
 }

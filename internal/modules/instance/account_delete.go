@@ -634,6 +634,11 @@ func (s *Service) purgeAccountData(ctx context.Context, actorID int64, u *auth.U
 			warn("connections", err)
 		}
 	}
+	if s.del.Themes != nil {
+		if _, err := s.del.Themes.PurgeAuthor(ctx, u.ID); err != nil {
+			warn("themes", err)
+		}
+	}
 	if rdb := s.mod.Redis; rdb != nil {
 		prefix := auth.RedisKeyPrefix(s.cfg)
 		warn("email_state", auth.PurgeAccountRedisState(ctx, rdb, prefix, u.ID))

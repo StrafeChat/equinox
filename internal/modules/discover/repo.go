@@ -29,6 +29,15 @@ var remoteListingsTable = table.New(table.Metadata{
 
 const remoteBucket = 0
 
+var themesTable = table.New(table.Metadata{
+	Name:    "discover_themes",
+	Columns: []string{"bucket", "id", "author_id", "name", "appearance", "colors", "css", "created_at", "updated_at"},
+	PartKey: []string{"bucket"},
+	SortKey: []string{"id"},
+})
+
+const themeBucket = 0
+
 type Repository interface {
 	Get(ctx context.Context, kind string, id int64) (*Listing, error)
 	Put(ctx context.Context, l *Listing) error
@@ -45,6 +54,11 @@ type Repository interface {
 	ListRemote(ctx context.Context) ([]RemoteListing, error)
 	// GetRemote is one peer's listing of one space, for the join path.
 	GetRemote(ctx context.Context, domain string, spaceID int64) (*RemoteListing, error)
+
+	// GetTheme, PutTheme and DeleteTheme are a theme's content (themes.go).
+	GetTheme(ctx context.Context, id int64) (*Theme, error)
+	PutTheme(ctx context.Context, t *Theme) error
+	DeleteTheme(ctx context.Context, id int64) error
 }
 
 type repo struct{ session gocqlx.Session }
@@ -131,4 +145,29 @@ func (r *repo) List(ctx context.Context, kind string) ([]Listing, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func (r *repo) GetTheme(ctx context.Context, id int64) (*Theme, error) {
+	var t Theme
+	stmt, names := themesTable.Get()
+	q := r.session.Query(stmt, names).WithContext(ctx)
+	defer q.Release()
+	if err := q.Bind(themeBucket, id).Get(&t); err != nil {
+		if err == gocql.ErrNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (r *repo) PutTheme(ctx context.Context, t *Theme) error {
+	t.Bucket = themeBucket
+	stmt, names := themesTable.Insert()
+	return r.session.Query(stmt, names).WithContext(ctx).BindStruct(t).ExecRelease()
+}
+
+func (r *repo) DeleteTheme(ctx context.Context, id int64) error {
+	stmt, names := themesTable.Delete()
+	return r.session.Query(stmt, names).WithContext(ctx).Bind(themeBucket, id).ExecRelease()
 }

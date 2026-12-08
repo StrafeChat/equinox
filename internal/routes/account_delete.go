@@ -68,8 +68,10 @@ func wireAccountDeletion(d Deps, svc *instance.Service, userRepo auth.UserReposi
 		OAuth:         oauth.NewService(oauth.NewRepository(d.Scylla), appRepo, userRepo),
 		Push:          push.NewPurger(push.NewRepository(d.Scylla), d.Redis),
 		Connections:   newConnectionsService(d, userRepo),
-		Apps:          apps,
-		Partitions:    instance.NewAccountPartitions(d.Scylla),
+		// Published themes go with their author; the purge needs no administrator.
+		Themes:     discover.NewService(discover.NewRepository(d.Scylla), spaceSvc, appRepo, userRepo, nil, d.Redis, d.Config),
+		Apps:       apps,
+		Partitions: instance.NewAccountPartitions(d.Scylla),
 		Broadcast: func(ctx context.Context, u *auth.User) {
 			users.BroadcastDeleted(ctx, d.Redis, roomRepo, region, u)
 		},

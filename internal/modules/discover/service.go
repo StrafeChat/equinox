@@ -56,7 +56,7 @@ const directoryTTL = time.Minute
 
 var tagRe = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} _\-]*$`)
 
-func validKind(kind string) bool { return kind == KindSpace || kind == KindBot }
+func validKind(kind string) bool { return kind == KindSpace || kind == KindBot || kind == KindTheme }
 
 func cleanInput(in ApplyInput) (string, []string, error) {
 	tagline := strings.TrimSpace(in.Tagline)
@@ -212,7 +212,7 @@ func (s *Service) Queue(ctx context.Context, actorID int64, status string) ([]En
 		return nil, ErrInvalidStatus
 	}
 	out := []Entry{}
-	for _, kind := range []string{KindSpace, KindBot} {
+	for _, kind := range []string{KindSpace, KindBot, KindTheme} {
 		list, err := s.repo.List(ctx, kind)
 		if err != nil {
 			return nil, err
@@ -285,8 +285,11 @@ func (s *Service) Review(ctx context.Context, actorID int64, kind string, id int
 		return nil, err
 	}
 	target := targetSpace
-	if kind == KindBot {
+	switch kind {
+	case KindBot:
 		target = targetApplication
+	case KindTheme:
+		target = targetTheme
 	}
 	s.admin.RecordAudit(ctx, actorID, action, target, id, note)
 	s.invalidate(ctx)
@@ -348,6 +351,12 @@ func (e *Entry) matches(q string) bool {
 			hay = append(hay, e.Bot.Bot.Username, e.Bot.Bot.DisplayName)
 		}
 	}
+	if e.Theme != nil {
+		hay = append(hay, e.Theme.Name)
+		if e.Theme.Author != nil {
+			hay = append(hay, e.Theme.Author.Username, e.Theme.Author.DisplayName)
+		}
+	}
 	for _, h := range hay {
 		if strings.Contains(strings.ToLower(h), q) {
 			return true
@@ -357,9 +366,12 @@ func (e *Entry) matches(q string) bool {
 }
 
 func (s *Service) approved(ctx context.Context, kind string) ([]Entry, error) {
-	if kind == KindSpace {
-		if cached, ok := s.cacheGet(ctx, kind); ok {
-			return cached, nil
+	// Spaces (a member count each) and themes (a theme row and an author each) are cached;
+	// bots are cheap and must vanish at once when they stop being public.
+	cached := kind == KindSpace || kind == KindTheme
+	if cached {
+		if hit, ok := s.cacheGet(ctx, kind); ok {
+			return hit, nil
 		}
 	}
 	list, err := s.repo.List(ctx, kind)
@@ -385,7 +397,7 @@ func (s *Service) approved(ctx context.Context, kind string) ([]Entry, error) {
 	if len(out) > MaxListings {
 		out = out[:MaxListings]
 	}
-	if kind == KindSpace {
+	if cached {
 		s.cacheSet(ctx, kind, out)
 	}
 	return out, nil
@@ -397,6 +409,9 @@ func (e *Entry) name() string {
 	}
 	if e.Bot != nil {
 		return e.Bot.Name
+	}
+	if e.Theme != nil {
+		return e.Theme.Name
 	}
 	return ""
 }
@@ -441,6 +456,13 @@ func (s *Service) entry(ctx context.Context, l *Listing, admin bool) (Entry, boo
 			card.Bot = userRef(bot)
 		}
 		e.Bot = card
+	case KindTheme:
+		// The review queue shows the CSS: it is what an administrator is approving.
+		te, ok := s.themeEntry(ctx, l, admin)
+		if !ok {
+			return e, false
+		}
+		e.Theme = te.Theme
 	default:
 		return e, false
 	}
@@ -514,5 +536,5 @@ func (s *Service) invalidate(ctx context.Context) {
 	if s.redis == nil {
 		return
 	}
-	_ = s.redis.Del(ctx, s.cacheKey(KindSpace)).Err()
+	_ = s.redis.Del(ctx, s.cacheKey(KindSpace), s.cacheKey(KindTheme)).Err()
 }

@@ -46,6 +46,13 @@ func SetupDiscoverRoutes(d Deps) {
 	g.Get("/spaces", perUserLimiter(60, time.Minute), h.Spaces)
 	g.Get("/bots", perUserLimiter(60, time.Minute), h.Bots)
 	g.Post("/spaces/:id/join", perUserLimiter(20, time.Minute), h.JoinSpace)
+	// Themes: "mine" before ":id". Submitting and editing are rarer than browsing.
+	g.Get("/themes", perUserLimiter(60, time.Minute), h.Themes)
+	g.Get("/themes/mine", perUserLimiter(30, time.Minute), h.MyThemes)
+	g.Get("/themes/:id", perUserLimiter(60, time.Minute), h.Theme)
+	g.Post("/themes", perUserLimiter(10, time.Minute), h.SubmitTheme)
+	g.Put("/themes/:id", perUserLimiter(20, time.Minute), h.UpdateTheme)
+	g.Delete("/themes/:id", perUserLimiter(20, time.Minute), h.DeleteTheme)
 
 	d.App.Get("/spaces/:id/discover", requireAuth, h.SpaceStatus)
 	d.App.Put("/spaces/:id/discover", requireAuth, h.SpaceApply)
