@@ -10,6 +10,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/StrafeChat/equinox/internal/config"
+	"github.com/StrafeChat/equinox/internal/discordtemplate"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
@@ -32,6 +33,26 @@ func spaceError(c fiber.Ctx, err error, logFields map[string]any) error {
 	}
 	if errors.Is(err, ErrAnnouncementEncrypted) {
 		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error(), "code": "announcement_encrypted"})
+	}
+	// Template import: a code that is not one, one Discord does not know, Discord not
+	// answering, or the operator having turned the feature off.
+	for _, e := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{discordtemplate.ErrInvalidCode, http.StatusBadRequest, "template_invalid"},
+		{discordtemplate.ErrNotFound, http.StatusNotFound, "template_not_found"},
+		{discordtemplate.ErrUnavailable, http.StatusBadGateway, "template_unavailable"},
+		{ErrTemplatesOff, http.StatusForbidden, "templates_off"},
+	} {
+		if errors.Is(err, e.err) {
+			if e.code == "template_unavailable" {
+				logger.Warn("spaces", "discord template fetch failed: %v", err)
+				return c.Status(e.status).JSON(fiber.Map{"error": e.err.Error(), "code": e.code})
+			}
+			return c.Status(e.status).JSON(fiber.Map{"error": err.Error(), "code": e.code})
+		}
 	}
 	for _, e := range []struct {
 		err  error
@@ -142,6 +163,24 @@ func (h *Handler) Create(c fiber.Ctx) error {
 		return spaceError(c, err, map[string]any{"user_id": user.ID})
 	}
 	return c.Status(http.StatusCreated).JSON(h.spaceWithRoles(c, space))
+}
+
+// PreviewDiscordTemplate shows what a space made from a Discord template would hold.
+// GET /spaces/templates/discord/:code (the code, or a whole link, URL-encoded).
+func (h *Handler) PreviewDiscordTemplate(c fiber.Ctx) error {
+	user := auth.GetUser(c)
+	if user == nil {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+	}
+	code, err := url.PathUnescape(c.Params("code"))
+	if err != nil {
+		code = c.Params("code")
+	}
+	out, err := h.svc.PreviewTemplate(c.Context(), &TemplateInput{Source: "discord", Code: code})
+	if err != nil {
+		return spaceError(c, err, map[string]any{"user_id": user.ID})
+	}
+	return c.JSON(out)
 }
 
 // List returns spaces the current user is a member of. GET /spaces.

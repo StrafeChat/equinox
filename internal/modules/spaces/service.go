@@ -195,7 +195,20 @@ func nameAcronym(name string) string {
 
 // CreateSpace creates a new space owned by actorID and publishes SPACE_CREATE to the owner.
 func (s *Service) CreateSpace(ctx context.Context, actorID int64, in *CreateSpaceInput) (*Space, error) {
+	// A template is fetched and checked before anything is written, so a bad code leaves no
+	// half-made space behind.
+	var plan *templatePlan
+	if in.Template != nil {
+		p, err := s.fetchTemplate(ctx, in.Template)
+		if err != nil {
+			return nil, err
+		}
+		plan = p
+	}
 	name := strings.TrimSpace(in.Name)
+	if name == "" && plan != nil {
+		name = plan.name
+	}
 	if name == "" {
 		name = "Unnamed Space"
 	}
@@ -203,6 +216,9 @@ func (s *Service) CreateSpace(ctx context.Context, actorID int64, in *CreateSpac
 		return nil, ErrInvalidSpaceName
 	}
 	description := strings.TrimSpace(in.Description)
+	if description == "" && plan != nil {
+		description = plan.description
+	}
 	if utf8.RuneCountInString(description) > MaxSpaceDescriptionRunes {
 		return nil, ErrInvalidDescription
 	}
@@ -226,6 +242,14 @@ func (s *Service) CreateSpace(ctx context.Context, actorID int64, in *CreateSpac
 		CreatedAt:             now,
 		UpdatedAt:             now,
 	}
+	everyonePerms := permissions.DefaultEveryone
+	if plan != nil {
+		space.VerificationLevel = plan.verificationLevel
+		space.DefaultMessageNotif = plan.defaultNotif
+		space.AFKTimeout = plan.afkTimeout
+		space.SystemRoomFlags = plan.systemFlags
+		everyonePerms = plan.everyonePerms
+	}
 	if err := s.repo.Create(ctx, space); err != nil {
 		return nil, err
 	}
@@ -235,7 +259,7 @@ func (s *Service) CreateSpace(ctx context.Context, actorID int64, in *CreateSpac
 		SpaceID:     spaceID,
 		ID:          everyoneRID,
 		Name:        EveryoneRoleName,
-		Permissions: permissions.DefaultEveryone,
+		Permissions: everyonePerms,
 		Position:    0,
 		CreatedAt:   roleNow,
 		UpdatedAt:   roleNow,
@@ -252,10 +276,14 @@ func (s *Service) CreateSpace(ctx context.Context, actorID int64, in *CreateSpac
 	if err := s.repo.AddSpaceToUserSet(ctx, actorID, spaceID); err != nil {
 		return nil, err
 	}
-	if err := s.createDefaultSpaceRooms(ctx, spaceID); err != nil {
+	space.EveryoneRoleID = everyoneRID
+	if plan != nil {
+		if err := s.applyTemplate(ctx, space, plan); err != nil {
+			return nil, err
+		}
+	} else if err := s.createDefaultSpaceRooms(ctx, spaceID); err != nil {
 		return nil, err
 	}
-	space.EveryoneRoleID = everyoneRID
 	// With its roles and rooms, like a join's: the owner's other sessions get the whole space,
 	// subscribed as it arrives.
 	s.publishSpaceCreate(ctx, space, actorID)

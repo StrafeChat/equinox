@@ -62,6 +62,9 @@ type Features struct {
 	// SSO is sign-in through the operator's own identity provider: mode off, optional (a
 	// button beside the password form) or required (the only way in).
 	SSO SSOFeature `json:"sso"`
+	// DiscordTemplates: a space can be created from a Discord server template, which this
+	// instance fetches from discord.com (DISCORD_TEMPLATES).
+	DiscordTemplates Feature `json:"discord_templates"`
 }
 
 // SSOFeature is what a sign-in page needs to show single sign-on. Nothing about the provider
@@ -197,13 +200,14 @@ func (h *Handler) Index(c fiber.Ctx) error {
 			Version: h.cfg.App.Version,
 		},
 		Features: Features{
-			Captcha:    captchaFeature(h.cfg),
-			Email:      emailFeature(h.cfg),
-			InviteOnly: Feature{Enabled: h.cfg.Flags.InviteOnly},
-			Voice:      Feature{Enabled: h.cfg.Voice.Enabled},
-			Gifs:       gifsFeature(h.cfg),
-			Activities: activitiesFeature(),
-			SSO:        ssoFeature(h.cfg),
+			Captcha:          captchaFeature(h.cfg),
+			Email:            emailFeature(h.cfg),
+			InviteOnly:       Feature{Enabled: h.cfg.Flags.InviteOnly},
+			Voice:            Feature{Enabled: h.cfg.Voice.Enabled},
+			Gifs:             gifsFeature(h.cfg),
+			Activities:       activitiesFeature(),
+			SSO:              ssoFeature(h.cfg),
+			DiscordTemplates: Feature{Enabled: h.cfg.Flags.DiscordTemplates},
 		},
 		Services: services(h.cfg),
 		Federation: Federation{

@@ -417,6 +417,10 @@ type FeatureFlags struct {
 	// A space's managers decide per listing (discover.Listing.FederateOptOut); this is the
 	// operator's switch over the whole feature.
 	DiscoverFederation bool
+	// DiscordTemplates lets people create a space from a Discord server template: the API
+	// fetches the template from discord.com (DISCORD_TEMPLATES, on by default). Off, the
+	// instance never contacts Discord for it.
+	DiscordTemplates bool
 }
 
 // CaptchaConfig configures the registration challenge. It only matters when
@@ -630,6 +634,7 @@ func Load() (*Config, error) {
 			PMPolicy:       strings.ToLower(strings.TrimSpace(getEnvString("PM_POLICY", "shared"))),
 
 			DiscoverFederation:   getEnvBool("DISCOVER_FEDERATION", true),
+			DiscordTemplates:     getEnvBool("DISCORD_TEMPLATES", true),
 			BlockDisposableEmail: getEnvBool("EMAIL_BLOCK_DISPOSABLE", true),
 			BlockedEmailDomains:  cleanDomains(getEnvArray("EMAIL_BLOCKED_DOMAINS", nil)),
 		},

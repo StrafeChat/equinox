@@ -244,6 +244,10 @@ type CreateSpaceInput struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Icon        string `json:"icon,omitempty"`
+	// Template, when set, builds the space's sections, rooms and roles from a Discord server
+	// template instead of the default two rooms (template.go). Name and description default
+	// to the template's.
+	Template *TemplateInput `json:"template,omitempty"`
 }
 
 // PatchSpaceInput patches space settings. Omitted fields are unchanged. Room ids are

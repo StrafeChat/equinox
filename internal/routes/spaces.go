@@ -79,6 +79,9 @@ func SetupSpacesRoutes(d Deps) {
 	d.App.Get("/spaces/:id/widget.json", spaceHandler.Widget)
 
 	r := d.App.Group("/spaces", requireAuth)
+	// Previewing a Discord template makes the instance ask discord.com for it. Registered
+	// first, ahead of the /:id routes.
+	r.Get("/templates/discord/:code", perUserLimiter(10, time.Minute), spaceHandler.PreviewDiscordTemplate)
 	r.Get("", spaceHandler.List)
 	r.Get("/:id/invites", spaceHandler.ListInvites)
 	r.Delete("/:id/invites/:code", spaceHandler.DeleteInvite)
