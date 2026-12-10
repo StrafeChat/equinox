@@ -22,7 +22,7 @@ func SetupFederationRoutes(d Deps) {
 	keyUsers := auth.NewCachedUserRepository(auth.NewUserRepository(d.Scylla), d.Redis, d.Config)
 	keyRooms := rooms.NewRepository(d.Scylla)
 	keySpaces := spaces.NewService(spaces.NewRepository(d.Scylla), keyRooms, keyUsers, d.Redis, d.Config)
-	keyGate := &relationshipChecker{rooms: keyRooms, spaces: keySpaces, users: keyUsers}
+	keyGate := newRelationshipChecker(d, keyRooms, keySpaces, keyUsers)
 	h := federation.NewHandler(d.Federation).WithKeyGate(keyGate)
 	d.Federation.SetDeviceReachability(keyGate)
 

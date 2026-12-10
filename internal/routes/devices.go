@@ -11,14 +11,48 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/devices"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
+	"github.com/StrafeChat/equinox/internal/modules/voice"
 )
 
 // relationshipChecker implements devices.RelationshipChecker by combining the rooms and
 // spaces repos: two users can exchange keys if they already share a PM/group PM, or a space.
+//
+// A bot is the exception. Its device exists for one thing, the media keys of an encrypted
+// call it is in, so it is reachable only by someone in the same voice room at that moment.
+// Sharing a space is not enough: every member's client would otherwise query the bot's
+// device and share text-room keys with it, and a bot never reads an encrypted room.
 type relationshipChecker struct {
 	rooms  rooms.Repository
 	spaces *spaces.Service
 	users  auth.UserRepository
+	// voiceRoom is the voice room a user is connected to (ok false when none). Nil when
+	// voice is off, which leaves bots with no one to exchange keys with.
+	voiceRoom func(ctx context.Context, userID int64) (int64, bool, error)
+}
+
+// newRelationshipChecker is the key-exchange gate the device and federation routes share.
+func newRelationshipChecker(d Deps, roomRepo rooms.Repository, spaceSvc *spaces.Service, userRepo auth.UserRepository) *relationshipChecker {
+	c := &relationshipChecker{rooms: roomRepo, spaces: spaceSvc, users: userRepo}
+	if d.Config.Voice.Enabled && d.Redis != nil {
+		c.voiceRoom = voice.NewStore(d.Redis, d.Config.Database.Redis.CachePrefix).UserRoom
+	}
+	return c
+}
+
+// sameVoiceRoom reports whether both users are connected to the same voice room now.
+func (c *relationshipChecker) sameVoiceRoom(ctx context.Context, userA, userB int64) (bool, error) {
+	if c.voiceRoom == nil {
+		return false, nil
+	}
+	ra, okA, err := c.voiceRoom(ctx, userA)
+	if err != nil || !okA {
+		return false, err
+	}
+	rb, okB, err := c.voiceRoom(ctx, userB)
+	if err != nil || !okB {
+		return false, err
+	}
+	return ra == rb, nil
 }
 
 func (c *relationshipChecker) CanExchangeKeys(ctx context.Context, userA, userB int64) (bool, error) {
@@ -43,6 +77,9 @@ func (c *relationshipChecker) CanExchangeKeys(ctx context.Context, userA, userB 
 				if v == userA {
 					return false, nil
 				}
+			}
+			if ua.Bot || ub.Bot {
+				return c.sameVoiceRoom(ctx, userA, userB)
 			}
 		}
 	}
@@ -85,7 +122,7 @@ func SetupDevicesRoutes(d Deps) {
 	roomRepo := rooms.NewRepository(d.Scylla)
 	spaceRepo := spaces.NewRepository(d.Scylla)
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, d.Redis, d.Config)
-	rel := &relationshipChecker{rooms: roomRepo, spaces: spaceSvc, users: userRepo}
+	rel := newRelationshipChecker(d, roomRepo, spaceSvc, userRepo)
 	devSvc.SetRelationshipChecker(rel)
 
 	devHandler := devices.NewHandler(devSvc, rel)

@@ -23,6 +23,8 @@ type UserSummary struct {
 	Username    string `json:"username"`
 	DisplayName string `json:"display_name"`
 	Avatar      string `json:"avatar,omitempty"`
+	// Bot marks an application's bot account, so clients tag it in the call.
+	Bot bool `json:"bot,omitempty"`
 	// Set for a user on another instance, so a client can map the participant's
 	// federated LiveKit identity back to this row.
 	HomeDomain string `json:"home_domain,omitempty"`
@@ -38,6 +40,7 @@ func summaryOf(u *auth.User) *UserSummary {
 		Username:    u.Username,
 		DisplayName: u.DisplayName,
 		Avatar:      u.Avatar,
+		Bot:         u.Bot,
 	}
 	if u.IsRemote() {
 		out.HomeDomain = u.HomeDomain

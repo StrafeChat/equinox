@@ -39,6 +39,10 @@ var (
 	ErrOfficialNoCalls     = errors.New("this is an official conversation and cannot hold a call")
 	// ErrRecipientDeleted refuses a call in a PM whose other account no longer exists.
 	ErrRecipientDeleted = errors.New("this account no longer exists")
+	// ErrBotRoom refuses a bot outside a space voice room hosted here. A bot's media keys
+	// go only to people in the same voice room of this instance's own state (see the key
+	// gate in routes/devices.go), and a PM call has no place for one.
+	ErrBotRoom = errors.New("bots can join space voice rooms hosted on their own instance only")
 )
 
 // Gateway event names.
@@ -164,6 +168,9 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 	}
 	if !room.IsVoice() {
 		return nil, ErrNotVoiceRoom
+	}
+	if user.Bot && (room.Type != rooms.TypeSpaceVoice || s.remoteOrigin(room) != "") {
+		return nil, ErrBotRoom
 	}
 	if s.isOfficialPM(ctx, room, user.ID) {
 		return nil, ErrOfficialNoCalls

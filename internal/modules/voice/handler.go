@@ -52,6 +52,8 @@ func voiceError(c fiber.Ctx, err error, fields map[string]any) error {
 		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error(), "code": "room_full"})
 	case errors.Is(err, ErrRecipientDeleted):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "recipient_deleted"})
+	case errors.Is(err, ErrBotRoom):
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "bot_voice_room"})
 	case errors.Is(err, ErrOfficialNoCalls):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "official_no_calls"})
 	}
