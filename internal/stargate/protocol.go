@@ -83,10 +83,10 @@ type ReadyData struct {
 	Bridges       interface{}
 	// ChannelIDs is every "space" channel id the user may subscribe to - each space's own
 	// id plus every room id (space rooms and PMs). Not sent; the server uses it to
-	// auto-subscribe bot connections.
+	// auto-subscribe connections on READY.
 	ChannelIDs []string
 	// ChannelScopes says what each of ChannelIDs is (its space, and its room unless it is a
-	// space's own channel), recorded with a bot's auto-subscriptions so its op 2 sends carry
+	// space's own channel), recorded with auto-subscriptions so op 2 sends carry
 	// the right ids. Not sent; an id missing here relays unscoped.
 	ChannelScopes map[string]Scope
 }

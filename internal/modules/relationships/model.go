@@ -13,14 +13,14 @@ const (
 )
 
 type Relationship struct {
-	ID             string                 `json:"id"`
-	Type           int                    `json:"type"`
-	User           map[string]interface{} `json:"user"`
-	Nickname       *string                `json:"nickname"`
-	IsSpamRequest  bool                   `json:"is_spam_request,omitempty"`
-	StrangerRequest bool                  `json:"stranger_request,omitempty"`
-	UserIgnored    bool                   `json:"user_ignored"`
-	Since          *string                `json:"since,omitempty"`
+	ID              string                 `json:"id"`
+	Type            int                    `json:"type"`
+	User            map[string]interface{} `json:"user"`
+	Nickname        *string                `json:"nickname"`
+	IsSpamRequest   bool                   `json:"is_spam_request,omitempty"`
+	StrangerRequest bool                   `json:"stranger_request,omitempty"`
+	UserIgnored     bool                   `json:"user_ignored"`
+	Since           *string                `json:"since,omitempty"`
 }
 
 // Request is a pending friend request.

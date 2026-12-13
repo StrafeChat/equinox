@@ -164,7 +164,7 @@ func (s *Service) originFailed(ctx context.Context, origin string, pending []*ro
 	}
 }
 
-// clearMirror drops every state in a mirrored room and tells this instance's clients.
+// clearMirror drops every state (and any ringing call) in a mirrored room and tells this instance's clients.
 func (s *Service) clearMirror(ctx context.Context, room *rooms.RoomWithParticipants) {
 	states, err := s.store.ClearRoom(ctx, room.ID)
 	if err != nil {
@@ -173,6 +173,9 @@ func (s *Service) clearMirror(ctx context.Context, room *rooms.RoomWithParticipa
 	}
 	for i := range states {
 		s.publishState(ctx, room, &states[i], true)
+	}
+	if had, err := s.store.GetCall(ctx, room.ID); err == nil && had != nil {
+		s.endMirrorCall(ctx, room, had)
 	}
 }
 

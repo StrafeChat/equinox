@@ -10,6 +10,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
+	"github.com/StrafeChat/equinox/internal/stargate"
 )
 
 var (
@@ -882,7 +883,7 @@ func (s *Service) PutRoomRoleOverride(ctx context.Context, actorID, spaceID, roo
 		return err
 	}
 	s.invalidateSnapshot(ctx, spaceID)
-	s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_OVERRIDE_UPDATE", roomOverrideEventData(o))
+	s.publishRoomEvent(ctx, spaceID, roomID, "SPACE_ROOM_OVERRIDE_UPDATE", roomOverrideEventData(o))
 	s.republishRoomVisibility(ctx, spaceID, s.visibilityAffectedRooms(ctx, spaceID, roomID))
 	s.fedRoomChanged(ctx, spaceID, roomID, false)
 	s.audit(ctx, spaceID, actorID, AuditOverrideUpdate, id.Format(roomID)+":role:"+id.Format(roleID), map[string]change{
@@ -943,7 +944,7 @@ func (s *Service) PutRoomUserOverride(ctx context.Context, actorID, spaceID, roo
 		return err
 	}
 	s.invalidateSnapshot(ctx, spaceID)
-	s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_USER_OVERRIDE_UPDATE", roomUserOverrideEventData(o))
+	s.publishRoomEvent(ctx, spaceID, roomID, "SPACE_ROOM_USER_OVERRIDE_UPDATE", roomUserOverrideEventData(o))
 	s.republishRoomVisibility(ctx, spaceID, s.visibilityAffectedRooms(ctx, spaceID, roomID))
 	s.fedRoomChanged(ctx, spaceID, roomID, false)
 	s.audit(ctx, spaceID, actorID, AuditOverrideUpdate, id.Format(roomID)+":user:"+id.Format(targetUserID), map[string]change{
@@ -989,7 +990,7 @@ func (s *Service) DeleteRoomRoleOverride(ctx context.Context, actorID, spaceID, 
 		return err
 	}
 	s.invalidateSnapshot(ctx, spaceID)
-	s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_OVERRIDE_DELETE", map[string]interface{}{
+	s.publishRoomEvent(ctx, spaceID, roomID, "SPACE_ROOM_OVERRIDE_DELETE", map[string]interface{}{
 		"room_id": id.Format(roomID),
 		"role_id": id.Format(roleID),
 	})
@@ -1037,7 +1038,7 @@ func (s *Service) DeleteRoomUserOverride(ctx context.Context, actorID, spaceID, 
 		return err
 	}
 	s.invalidateSnapshot(ctx, spaceID)
-	s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_USER_OVERRIDE_DELETE", map[string]interface{}{
+	s.publishRoomEvent(ctx, spaceID, roomID, "SPACE_ROOM_USER_OVERRIDE_DELETE", map[string]interface{}{
 		"room_id": id.Format(roomID),
 		"user_id": id.Format(targetUserID),
 	})
@@ -1277,7 +1278,7 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		// could therefore still be shared with people who have since left. Tell every
 		// client to drop any cached outbound session so the first message under the new
 		// setting is encrypted under a fresh key shared with the *current* member set.
-		s.publishSpaceEvent(ctx, spaceID, "SESSION_ROTATE", map[string]interface{}{
+		s.publishRoomEvent(ctx, spaceID, roomID, "SESSION_ROTATE", map[string]interface{}{
 			"room_id": id.Format(roomID),
 		})
 	}
@@ -1365,8 +1366,10 @@ func (s *Service) DeleteRoom(ctx context.Context, actorID, spaceID, roomID int64
 			s.fedRoomChanged(ctx, spaceID, child.ID, false)
 		}
 	}
-	// A channel's threads go with it: they live inside it and nothing else can hold them.
-	if target, _ := s.roomRepo.GetByID(ctx, roomID); target != nil && target.Type == rooms.TypeSpaceText {
+	// Capture viewers before deleting the room/threads so private room deletes only reach viewers.
+	roomViewers, roomEveryone := s.ViewersOf(ctx, spaceID, roomID)
+	// A text or forum room's threads/posts go with it: they live inside it and nothing else can hold them.
+	if target, _ := s.roomRepo.GetByID(ctx, roomID); target != nil && (target.Type == rooms.TypeSpaceText || target.Type == rooms.TypeForum) {
 		all, err := s.listRooms(ctx, spaceID)
 		if err != nil {
 			return err
@@ -1375,12 +1378,19 @@ func (s *Service) DeleteRoom(ctx context.Context, actorID, spaceID, roomID int64
 			if child.Type != rooms.TypeThread || child.ParentID == nil || *child.ParentID != roomID {
 				continue
 			}
+			childViewers, childEveryone := s.ViewersOf(ctx, spaceID, child.ID)
 			if err := s.roomRepo.DeleteThread(ctx, spaceID, child.ID); err != nil {
 				return err
 			}
-			s.publishSpaceEvent(ctx, spaceID, "THREAD_DELETE", map[string]interface{}{
-				"room_id": id.Format(child.ID), "parent_id": id.Format(roomID),
-			})
+			payload := map[string]interface{}{
+				"room_id": id.Format(child.ID), "parent_id": id.Format(roomID), "space_id": id.Format(spaceID),
+			}
+			sc := stargate.InSpace(spaceID).About(child.ID)
+			if childEveryone {
+				s.publishToSpaceChannel(ctx, sc, "THREAD_DELETE", payload)
+			} else if len(childViewers) > 0 && s.redis != nil {
+				stargate.PublishToUsersIn(ctx, s.redis, childViewers, sc, "THREAD_DELETE", payload, s.stargateRegion())
+			}
 			s.fedRoomChanged(ctx, spaceID, child.ID, true)
 		}
 	}
@@ -1389,9 +1399,16 @@ func (s *Service) DeleteRoom(ctx context.Context, actorID, spaceID, roomID int64
 		return err
 	}
 	s.invalidateSnapshot(ctx, spaceID)
-	s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_DELETE", map[string]interface{}{
-		"room_id": id.Format(roomID),
-	})
+	delPayload := map[string]interface{}{
+		"room_id":  id.Format(roomID),
+		"space_id": id.Format(spaceID),
+	}
+	delScope := stargate.InSpace(spaceID).About(roomID)
+	if roomEveryone {
+		s.publishToSpaceChannel(ctx, delScope, "SPACE_ROOM_DELETE", delPayload)
+	} else if len(roomViewers) > 0 && s.redis != nil {
+		stargate.PublishToUsersIn(ctx, s.redis, roomViewers, delScope, "SPACE_ROOM_DELETE", delPayload, s.stargateRegion())
+	}
 	s.fedRoomChanged(ctx, spaceID, roomID, true)
 	s.audit(ctx, spaceID, actorID, AuditRoomDelete, id.Format(roomID), nil, "")
 	return nil

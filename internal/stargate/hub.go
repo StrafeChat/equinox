@@ -270,8 +270,9 @@ func (h *Hub) handleRedisMessage(msg *redis.Message) {
 	// space or room, so losing it must end the subscription too, or a kicked or banned
 	// member keeps streaming the room. The API tells the user themselves about every such
 	// loss on their own channel: SPACE_LEAVE (kick, ban, leave), ROOM_LEAVE (removed from a
-	// group PM) and SPACE_ROOM_DELETE (an override or sync change took their View away).
-	if env.UserID != "" && (env.Type == "SPACE_LEAVE" || env.Type == "ROOM_LEAVE" || env.Type == "SPACE_ROOM_DELETE") {
+	// group PM), SPACE_ROOM_DELETE (an override or sync change took their View away), and
+	// THREAD_MEMBER_UPDATE / THREAD_DELETE (removed from or lost access to a private thread).
+	if env.UserID != "" && (env.Type == "SPACE_LEAVE" || env.Type == "ROOM_LEAVE" || env.Type == "SPACE_ROOM_DELETE" || env.Type == "THREAD_MEMBER_UPDATE" || env.Type == "THREAD_DELETE") {
 		if uid, err := strconv.ParseInt(env.UserID, 10, 64); err == nil {
 			h.queueReauthorize(uid)
 		}
@@ -480,7 +481,8 @@ func (h *Hub) register(c *Client) {
 	// user is already online) and not for a reconnect within the grace window (they never
 	// actually went offline, so no PRESENCE_UPDATE is needed).
 	if h.presenceNotify != nil && !had && !wasPending {
-		go h.presenceNotify.OnConnect(context.Background(), c.userID)
+		uid := c.userID
+		safego.Go("stargate", func() { h.presenceNotify.OnConnect(context.Background(), uid) })
 	}
 }
 

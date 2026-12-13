@@ -33,8 +33,8 @@ func PublishToSpace(ctx context.Context, redis *redis.Client, roomID int64, even
 		Type:    eventType,
 		SpaceID: strconv.FormatInt(roomID, 10),
 		From:    0,
-		Data:   data,
-		Region: region,
+		Data:    data,
+		Region:  region,
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {

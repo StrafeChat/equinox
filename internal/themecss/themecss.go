@@ -128,9 +128,12 @@ func stripComments(s string) string {
 
 // Normalize is the text the rules are checked against.
 func Normalize(css string) string {
+	// Per CSS Syntax Level 3 §3.3 preprocessing, browsers normalize \r\n, \r and \f to \n
+	// before tokenizing (so hex-escape terminators and line continuations consume them too).
+	s := strings.NewReplacer("\r\n", "\n", "\r", "\n", "\f", "\n").Replace(css)
 	// Comments first (an escape cannot start one), then escapes, then comments again in
 	// case escapes spelled a "/*".
-	s := stripComments(css)
+	s = stripComments(s)
 	s = decode(s)
 	s = stripComments(s)
 	return strings.ToLower(s)

@@ -195,7 +195,13 @@ func (h *Handler) UserUpdated(c fiber.Ctx) error {
 			"username":     u.Username,
 			"bio":          u.Bio,
 			"about_me":     u.AboutMe,
+			"accent_color": u.AccentColor,
 			"pronouns":     u.Pronouns,
+			"public_flags": auth.PublicFlags(u),
+			"bot":          u.Bot,
+		}
+		if len(u.Relationships) > 0 {
+			stargate.PublishToUsers(c.Context(), h.svc.redis, u.Relationships, "USER_UPDATE", payload, h.svc.cfg.Stargate.Region)
 		}
 		rows, _ := h.svc.roomRepo.ListByUser(c.Context(), u.ID)
 		// Each room's copy names its space: the rooms are read in one go, and one the read

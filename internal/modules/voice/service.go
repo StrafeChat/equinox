@@ -633,6 +633,14 @@ func (s *Service) Moderate(ctx context.Context, actor *auth.User, spaceID, targe
 		if err != nil || dest.Type != rooms.TypeSpaceVoice || dest.SpaceID == nil || *dest.SpaceID != spaceID {
 			return ErrInvalidTarget
 		}
+		destMask, err := s.spaces.EffectiveChannelPermissions(ctx, actor.ID, spaceID, dest.ID)
+		if err != nil || !permissions.Has(destMask, permissions.PermViewRoom) {
+			// Return ErrInvalidTarget (not ErrMissingPerm) so private voice room IDs cannot be probed.
+			return ErrInvalidTarget
+		}
+		if !permissions.Has(destMask, permissions.PermMoveMembers) {
+			return ErrMissingPerm
+		}
 		if err := s.move(ctx, st, room, dest); err != nil {
 			return err
 		}
@@ -1208,6 +1216,9 @@ func (s *Service) sweepRoom(ctx context.Context, roomID int64, room *rooms.RoomW
 		}
 	}
 	if len(states) == 0 {
+		if room, err := s.rooms.LoadRoom(ctx, roomID); err == nil && room != nil {
+			s.maybeEndCall(ctx, room)
+		}
 		_ = s.store.UntrackRoom(ctx, roomID)
 		return
 	}

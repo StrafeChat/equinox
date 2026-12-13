@@ -33,6 +33,10 @@ var (
 const (
 	maxDeviceKeysBytes     = 16 * 1024
 	maxOneTimeKeysPerCall  = 500
+	// maxStoredOneTimeKeys caps a device's pool, newest kept. Clients top it up to 50; the
+	// engine forgets its oldest one-time keys past 5000, and clients that could not learn the
+	// count used to add 50 on every page load until the server held keys the device had lost.
+	maxStoredOneTimeKeys = 500
 	maxOneTimeKeyBytes     = 4 * 1024
 	maxKeyIDLen            = 128
 	maxToDeviceRecipients  = 2000
@@ -69,6 +73,9 @@ func (s *Service) validateDeviceKeysClaim(userID, deviceID int64, raw json.RawMe
 func validateOneTimeKeys(keys map[string]json.RawMessage) error {
 	for keyID, raw := range keys {
 		if len(keyID) == 0 || len(keyID) > maxKeyIDLen || len(raw) == 0 || len(raw) > maxOneTimeKeyBytes {
+			return ErrInvalidInput
+		}
+		if !json.Valid(raw) {
 			return ErrInvalidInput
 		}
 	}
@@ -207,7 +214,14 @@ func (s *Service) UploadKeys(ctx context.Context, userID, deviceID int64, in *Up
 		}
 	}
 
-	regular, hasFallback, err := s.repo.CountOneTimeKeys(ctx, userID, deviceID)
+	// A new fallback key replaces the old ones (as on a Matrix server): the engine keeps only
+	// its current fallback key and the one before, and claims used to hand out whichever old
+	// row sorted first. The pool of one-time keys is capped for the same reason.
+	keepFallback := make([]string, 0, len(in.FallbackKeys))
+	for keyID := range in.FallbackKeys {
+		keepFallback = append(keepFallback, keyID)
+	}
+	regular, hasFallback, err := s.repo.TidyOneTimeKeys(ctx, userID, deviceID, keepFallback, maxStoredOneTimeKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -257,12 +271,20 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 	}
 	answers := make(chan peerAnswer, len(remote))
 	for domain, sub := range remote {
+		domain, sub := domain, sub
 		safego.Go("devices", func() {
+			sent := false
+			defer func() {
+				if !sent {
+					answers <- peerAnswer{domain: domain, err: errors.New("remote key query failed")}
+				}
+			}()
 			var a peerAnswer
 			timing.Time(ctx, "keys_remote", func() {
 				res, err := s.router.QueryRemote(ctx, domain, requesterID, sub)
 				a = peerAnswer{domain, res, err}
 			})
+			sent = true
 			answers <- a
 		})
 	}
@@ -319,7 +341,12 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 	}
 
 	for range remote {
-		a := <-answers
+		var a peerAnswer
+		select {
+		case a = <-answers:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		if a.err != nil || a.res == nil {
 			// A peer being down must not break key discovery for everyone else in the room.
 			// It is named in failures (Matrix's convention), which tells the client's engine
@@ -378,7 +405,14 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 			if key == nil {
 				continue
 			}
-			claimed[deviceIDStr] = json.RawMessage(`{"` + key.KeyID + `":` + key.KeyJSON + `}`)
+			encoded, err := json.Marshal(map[string]json.RawMessage{
+				key.KeyID: json.RawMessage(key.KeyJSON),
+			})
+			if err != nil {
+				logger.Err("devices", err, map[string]any{"user_id": userID, "device_id": deviceID, "step": "marshal_claimed_key"})
+				continue
+			}
+			claimed[deviceIDStr] = encoded
 		}
 		if len(claimed) > 0 {
 			out.OneTimeKeys[userIDStr] = claimed
@@ -533,11 +567,12 @@ func (s *Service) deliverLocal(ctx context.Context, senderUserID, senderDeviceID
 		region := s.stargateRegion()
 		for _, p := range toPush {
 			payload := map[string]interface{}{
-				"id":               id.Format(p.msg.MessageID),
-				"type":             p.msg.EventType,
-				"sender_user_id":   id.Format(p.msg.SenderUserID),
-				"sender_device_id": id.Format(p.msg.SenderDeviceID),
-				"content":          p.msg.Content(),
+				"id":                  id.Format(p.msg.MessageID),
+				"type":                p.msg.EventType,
+				"sender_user_id":      id.Format(p.msg.SenderUserID),
+				"sender_device_id":    id.Format(p.msg.SenderDeviceID),
+				"recipient_device_id": id.Format(p.deviceID),
+				"content":             p.msg.Content(),
 			}
 			if p.msg.SenderFID != "" {
 				payload["sender_fid"] = p.msg.SenderFID

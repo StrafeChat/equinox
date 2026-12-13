@@ -81,10 +81,14 @@ func (l *Logger) log(min Level, module, format string, args ...any) {
 	log.Output(2, tag+" "+msg)
 }
 
-func (l *Logger) Debug(module, format string, args ...any) { l.log(LevelDebug, module, format, args...) }
-func (l *Logger) Info(module, format string, args ...any)    { l.log(LevelInfo, module, format, args...) }
-func (l *Logger) Warn(module, format string, args ...any)   { l.log(LevelWarn, module, format, args...) }
-func (l *Logger) Error(module, format string, args ...any) { l.log(LevelError, module, format, args...) }
+func (l *Logger) Debug(module, format string, args ...any) {
+	l.log(LevelDebug, module, format, args...)
+}
+func (l *Logger) Info(module, format string, args ...any) { l.log(LevelInfo, module, format, args...) }
+func (l *Logger) Warn(module, format string, args ...any) { l.log(LevelWarn, module, format, args...) }
+func (l *Logger) Error(module, format string, args ...any) {
+	l.log(LevelError, module, format, args...)
+}
 
 func (l *Logger) Request(method, path string, status int, latency time.Duration) {
 	if !l.enabled(LevelInfo) {

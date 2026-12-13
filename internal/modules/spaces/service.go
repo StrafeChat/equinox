@@ -276,6 +276,7 @@ func (s *Service) CreateSpace(ctx context.Context, actorID int64, in *CreateSpac
 	if err := s.repo.AddSpaceToUserSet(ctx, actorID, spaceID); err != nil {
 		return nil, err
 	}
+	s.invalidateUserCache(ctx, actorID)
 	space.EveryoneRoleID = everyoneRID
 	if plan != nil {
 		if err := s.applyTemplate(ctx, space, plan); err != nil {
@@ -1160,26 +1161,46 @@ func spaceToEventPayload(s *Space) map[string]interface{} {
 	}
 	if s.AFKRoomID != nil {
 		m["afk_room_id"] = id.Format(*s.AFKRoomID)
+	} else {
+		m["afk_room_id"] = nil
 	}
 	if s.SystemRoomID != nil {
 		m["system_room_id"] = id.Format(*s.SystemRoomID)
+	} else {
+		m["system_room_id"] = nil
 	}
 	if s.BirthdayChannelID != nil {
 		m["birthday_channel_id"] = id.Format(*s.BirthdayChannelID)
+	} else {
+		m["birthday_channel_id"] = nil
 	}
 	if s.RulesRoomID != nil {
 		m["rules_room_id"] = id.Format(*s.RulesRoomID)
+	} else {
+		m["rules_room_id"] = nil
 	}
 	if s.PublicUpdatesRoomID != nil {
 		m["public_updates_room_id"] = id.Format(*s.PublicUpdatesRoomID)
+	} else {
+		m["public_updates_room_id"] = nil
 	}
 	if s.WidgetRoomID != nil {
 		m["widget_room_id"] = id.Format(*s.WidgetRoomID)
+	} else {
+		m["widget_room_id"] = nil
 	}
 	if s.Federation != nil {
 		m["federation"] = s.Federation
 	}
 	return m
+}
+
+// invalidateUserCache drops the cached user row after a direct users.spaces mutation so
+// presence and activity broadcasts immediately see the updated space membership.
+func (s *Service) invalidateUserCache(ctx context.Context, userID int64) {
+	if c, ok := s.userRepo.(interface{ InvalidateUser(context.Context, int64, string) }); ok {
+		c.InvalidateUser(ctx, userID, "")
+	}
 }
 
 // InvalidateSnapshot drops the cached permission snapshot after a change made outside this

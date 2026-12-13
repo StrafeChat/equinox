@@ -27,6 +27,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/modules/webhooks"
+	"github.com/StrafeChat/equinox/internal/safego"
 )
 
 // PublishLimit is how many messages a room may publish per PublishWindow (Discord's 10 an hour).
@@ -148,11 +149,11 @@ func (s *Service) later(fn func(ctx context.Context)) {
 		s.runLater(fn)
 		return
 	}
-	go func() {
+	safego.Go("announcements", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		fn(ctx)
-	}()
+	})
 }
 
 func (s *Service) origin(ctx context.Context, room *rooms.Room) (string, int64, int64) {

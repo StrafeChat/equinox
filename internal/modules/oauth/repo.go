@@ -61,15 +61,26 @@ func (r *repo) SaveCode(ctx context.Context, codeHash string, c codeRow) error {
 
 func (r *repo) TakeCode(ctx context.Context, codeHash string) (*codeRow, error) {
 	var c codeRow
-	err := r.session.Query("SELECT user_id, application_id, scopes, redirect_uri, created_at, code_challenge, code_challenge_method FROM oauth_codes WHERE code_hash = ?", nil).
-		WithContext(ctx).Bind(codeHash).Scan(&c.UserID, &c.ApplicationID, &c.Scopes, &c.RedirectURI, &c.CreatedAt, &c.CodeChallenge, &c.CodeChallengeMethod)
+	q := r.session.Query("SELECT user_id, application_id, scopes, redirect_uri, created_at, code_challenge, code_challenge_method FROM oauth_codes WHERE code_hash = ?", nil).
+		WithContext(ctx).Bind(codeHash)
+	err := q.Scan(&c.UserID, &c.ApplicationID, &c.Scopes, &c.RedirectURI, &c.CreatedAt, &c.CodeChallenge, &c.CodeChallengeMethod)
+	q.Release()
 	if err == gocql.ErrNotFound {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	_ = r.session.Query("DELETE FROM oauth_codes WHERE code_hash = ?", nil).WithContext(ctx).Bind(codeHash).ExecRelease()
+	// Atomic single-use claim via LWT: two concurrent exchanges race here and at most one
+	// sees applied == true. If the delete fails, refuse to mint a token.
+	applied, err := r.session.Session.Query("DELETE FROM oauth_codes WHERE code_hash = ? IF EXISTS", codeHash).
+		WithContext(ctx).ScanCAS()
+	if err != nil {
+		return nil, err
+	}
+	if !applied {
+		return nil, nil
+	}
 	return &c, nil
 }
 
@@ -85,8 +96,10 @@ func (r *repo) SaveToken(ctx context.Context, tokenHash string, t tokenRow) erro
 
 func (r *repo) ResolveToken(ctx context.Context, tokenHash string) (*tokenRow, error) {
 	var t tokenRow
-	err := r.session.Query("SELECT user_id, application_id, scopes, refresh_hash, expires_at, created_at FROM oauth_tokens WHERE token_hash = ?", nil).
-		WithContext(ctx).Bind(tokenHash).Scan(&t.UserID, &t.ApplicationID, &t.Scopes, &t.RefreshHash, &t.ExpiresAt, &t.CreatedAt)
+	q := r.session.Query("SELECT user_id, application_id, scopes, refresh_hash, expires_at, created_at FROM oauth_tokens WHERE token_hash = ?", nil).
+		WithContext(ctx).Bind(tokenHash)
+	defer q.Release()
+	err := q.Scan(&t.UserID, &t.ApplicationID, &t.Scopes, &t.RefreshHash, &t.ExpiresAt, &t.CreatedAt)
 	if err == gocql.ErrNotFound {
 		return nil, nil
 	}
@@ -98,8 +111,10 @@ func (r *repo) ResolveToken(ctx context.Context, tokenHash string) (*tokenRow, e
 
 func (r *repo) FindByRefresh(ctx context.Context, refreshHash string) (string, *tokenRow, error) {
 	var th string
-	err := r.session.Query("SELECT token_hash FROM oauth_tokens_by_refresh WHERE refresh_hash = ?", nil).
-		WithContext(ctx).Bind(refreshHash).Scan(&th)
+	q := r.session.Query("SELECT token_hash FROM oauth_tokens_by_refresh WHERE refresh_hash = ?", nil).
+		WithContext(ctx).Bind(refreshHash)
+	err := q.Scan(&th)
+	q.Release()
 	if err == gocql.ErrNotFound {
 		return "", nil, nil
 	}
@@ -148,8 +163,10 @@ func (r *repo) ListGrants(ctx context.Context, userID int64) ([]Grant, error) {
 
 func (r *repo) GrantTokenHash(ctx context.Context, userID, appID int64) (string, error) {
 	var th string
-	err := r.session.Query("SELECT token_hash FROM oauth_grants_by_user WHERE user_id = ? AND application_id = ?", nil).
-		WithContext(ctx).Bind(userID, appID).Scan(&th)
+	q := r.session.Query("SELECT token_hash FROM oauth_grants_by_user WHERE user_id = ? AND application_id = ?", nil).
+		WithContext(ctx).Bind(userID, appID)
+	defer q.Release()
+	err := q.Scan(&th)
 	if err == gocql.ErrNotFound {
 		return "", nil
 	}

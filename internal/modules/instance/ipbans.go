@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/safego"
 )
 
 // ipBanRefresh is how stale a process's copy of instance_ip_bans may get before a check
@@ -82,7 +83,7 @@ func (s *Service) ensureIPBansFresh(ctx context.Context) {
 	}
 	ipBanCache.loading = true
 	ipBanCache.mu.Unlock()
-	go func() {
+	safego.Go("instance", func() {
 		defer func() {
 			ipBanCache.mu.Lock()
 			ipBanCache.loading = false
@@ -93,7 +94,7 @@ func (s *Service) ensureIPBansFresh(ctx context.Context) {
 		if err := s.loadIPBans(bg); err != nil {
 			logger.Err("instance", err, map[string]any{"stage": "refresh_ip_bans"})
 		}
-	}()
+	})
 }
 
 // IPBanFor is the ban covering ip, or nil. Fails open: an address that does not parse, or

@@ -18,19 +18,28 @@ import (
 
 // Client makes signed requests to peer instances.
 type Client struct {
-	cfg       config.FederationConfig
-	signer    *Signer
-	discovery *Discovery
-	http      *http.Client
+	cfg        config.FederationConfig
+	signer     *Signer
+	discovery  *Discovery
+	http       *http.Client
+	staticHTTP *http.Client
 }
 
 func NewClient(cfg config.FederationConfig, signer *Signer, discovery *Discovery) *Client {
-	return &Client{cfg: cfg, signer: signer, discovery: discovery, http: &http.Client{
-		Timeout: 20 * time.Second,
-		// Signed requests go exactly where the peer's instance document says; a redirect
-		// would carry the signature (and body) to a URL nobody vetted.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	return &Client{
+		cfg:        cfg,
+		signer:     signer,
+		discovery:  discovery,
+		http:       newFederationHTTPClient(20*time.Second, cfg.AllowInsecure),
+		staticHTTP: newFederationHTTPClient(20*time.Second, true),
+	}
+}
+
+func (c *Client) httpClientFor(domain string) *http.Client {
+	if _, ok := c.cfg.StaticPeers[domain]; ok {
+		return c.staticHTTP
+	}
+	return c.http
 }
 
 // StatusError is a non-2xx reply from a peer.
@@ -102,7 +111,7 @@ func (c *Client) send(ctx context.Context, info *InstanceInfo, method, fedPath s
 	req.Header.Set(HeaderTimestamp, ts)
 	req.Header.Set(HeaderNonce, nonce)
 	req.Header.Set(HeaderSignature, c.signer.KeyID+"="+sig)
-	res, err := c.http.Do(req)
+	res, err := c.httpClientFor(info.Domain).Do(req)
 	if err != nil {
 		return 0, nil, err
 	}

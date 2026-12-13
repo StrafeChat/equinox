@@ -7,12 +7,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/StrafeChat/equinox/internal/config"
+	"github.com/StrafeChat/equinox/internal/safehttp"
 )
 
 // InstanceInfo is what an instance publishes at /.well-known/strafe (and mirrors at
@@ -86,28 +88,53 @@ type cachedInfo struct {
 
 // Discovery resolves a peer domain to its InstanceInfo, with an in-memory cache.
 type Discovery struct {
-	cfg    config.FederationConfig
-	http   *http.Client
-	mu     sync.Mutex
-	c      map[string]cachedInfo
-	failed map[string]time.Time
+	cfg        config.FederationConfig
+	http       *http.Client
+	staticHTTP *http.Client
+	mu         sync.Mutex
+	c          map[string]cachedInfo
+	failed     map[string]time.Time
 	// forced: when each domain was last re-fetched on demand (a signature failure).
 	forced map[string]time.Time
 }
 
+func newFederationHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
+	dialer := safehttp.NewDialer(timeout)
+	if allowPrivate {
+		dialer = &net.Dialer{Timeout: timeout}
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext:           dialer.DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          10,
+			IdleConnTimeout:       30 * time.Second,
+			TLSHandshakeTimeout:   timeout,
+			ExpectContinueTimeout: time.Second,
+		},
+		// Federation requests must not follow redirects: a redirect could steer signed
+		// traffic or discovery fetches to an arbitrary URL.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 func NewDiscovery(cfg config.FederationConfig) *Discovery {
 	return &Discovery{
-		cfg: cfg,
-		http: &http.Client{
-			Timeout: 10 * time.Second,
-			// The document must live at the advertised location; following a redirect
-			// would let a peer bounce us to any URL, including internal ones.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-		c:      map[string]cachedInfo{},
-		failed: map[string]time.Time{},
-		forced: map[string]time.Time{},
+		cfg:        cfg,
+		http:       newFederationHTTPClient(10*time.Second, cfg.AllowInsecure),
+		staticHTTP: newFederationHTTPClient(10*time.Second, true),
+		c:          map[string]cachedInfo{},
+		failed:     map[string]time.Time{},
+		forced:     map[string]time.Time{},
 	}
+}
+
+func (d *Discovery) httpClientFor(domain string) *http.Client {
+	if _, ok := d.cfg.StaticPeers[domain]; ok {
+		return d.staticHTTP
+	}
+	return d.http
 }
 
 // wellKnownURL is where a peer's /.well-known/strafe lives: normally https://<domain>,
@@ -172,7 +199,7 @@ func (d *Discovery) fetch(ctx context.Context, domain string) (*InstanceInfo, er
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	res, err := d.http.Do(req)
+	res, err := d.httpClientFor(domain).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRemoteUnavailable, err)
 	}
@@ -192,8 +219,15 @@ func (d *Discovery) fetch(ctx context.Context, domain string) (*InstanceInfo, er
 	if info.FederationURL == "" || info.PublicKey == "" {
 		return nil, fmt.Errorf("federation: %s publishes an incomplete instance document", domain)
 	}
-	if !d.cfg.AllowInsecure && !strings.HasPrefix(info.FederationURL, "https://") {
-		return nil, fmt.Errorf("federation: %s advertises an insecure federation URL", domain)
+	parsedFedURL, err := neturl.Parse(info.FederationURL)
+	if err != nil || parsedFedURL.Host == "" {
+		return nil, fmt.Errorf("federation: %s advertises an invalid federation URL", domain)
+	}
+	_, isStatic := d.cfg.StaticPeers[domain]
+	if !d.cfg.AllowInsecure && !isStatic {
+		if parsedFedURL.Scheme != "https" || !ValidPeerDomain(d.cfg, strings.ToLower(parsedFedURL.Host)) {
+			return nil, fmt.Errorf("federation: %s advertises an disallowed federation URL", domain)
+		}
 	}
 	return &info, nil
 }

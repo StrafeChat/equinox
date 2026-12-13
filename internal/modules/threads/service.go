@@ -485,6 +485,7 @@ func (s *Service) Update(ctx context.Context, actorID, threadID int64, in Update
 	if patch.Archived != nil && !*patch.Archived || patch.AutoArchiveMinutes != nil {
 		patch.LastActiveAt = &now
 	}
+	wasArchived := room.ThreadIsArchived()
 	if err := s.rooms.UpdateThread(ctx, threadID, patch); err != nil {
 		return nil, err
 	}
@@ -502,7 +503,11 @@ func (s *Service) Update(ctx context.Context, actorID, threadID int64, in Update
 	if err != nil {
 		return nil, err
 	}
-	s.publish(ctx, updated, "THREAD_UPDATE", s.threadJSON(thread))
+	if wasArchived && !updated.ThreadIsArchived() {
+		s.publishOpening(ctx, updated, "THREAD_UPDATE", s.threadJSON(thread))
+	} else {
+		s.publish(ctx, updated, "THREAD_UPDATE", s.threadJSON(thread))
+	}
 	s.spaces.FedRoomChanged(ctx, *updated.SpaceID, threadID, false)
 	return thread, nil
 }
@@ -871,7 +876,7 @@ func (s *Service) OnThreadMessage(ctx context.Context, room *rooms.Room, senderI
 	if unarchived {
 		if updated, err := s.loadThread(ctx, room.ID); err == nil {
 			if th, err := s.thread(ctx, senderID, updated); err == nil {
-				s.publish(ctx, updated, "THREAD_UPDATE", s.threadJSON(th))
+				s.publishOpening(ctx, updated, "THREAD_UPDATE", s.threadJSON(th))
 			}
 		}
 		s.spaces.FedRoomChanged(ctx, *room.SpaceID, room.ID, false)
@@ -900,12 +905,13 @@ func (s *Service) threadJSON(t *Thread) map[string]interface{} {
 // ThreadJSON is threadJSON for handlers.
 func (s *Service) ThreadJSON(t *Thread) map[string]interface{} { return s.threadJSON(t) }
 
-// recipients is who learns about a thread: its members for a private thread, everyone who
-// can view the parent channel otherwise (nil, true = the whole space).
+// recipients is who learns about a thread: ViewersOf on the thread itself for a private
+// thread (members plus owners, admins, and PermManageThreads holders who can view the
+// parent), or everyone who can view the parent channel otherwise (nil, true = whole space).
 func (s *Service) recipients(ctx context.Context, room *rooms.Room) recipientSet {
 	if room.ThreadIsPrivate() {
-		ids, _ := s.rooms.ListThreadMemberIDs(ctx, room.ID)
-		return recipientSet{users: ids}
+		viewers, everyone := s.spaces.ViewersOf(ctx, *room.SpaceID, room.ID)
+		return recipientSet{users: viewers, everyone: everyone}
 	}
 	parentID := room.ID
 	if room.ParentID != nil {
@@ -924,7 +930,18 @@ func (s *Service) publish(ctx context.Context, room *rooms.Room, eventType strin
 	s.publishTo(ctx, room, s.recipients(ctx, room), eventType, payload)
 }
 
+// publishOpening is publish that also subscribes recipients to the thread's channel (used
+// when an archived thread becomes active again, so clients that omitted it on READY receive
+// its messages live).
+func (s *Service) publishOpening(ctx context.Context, room *rooms.Room, eventType string, payload map[string]interface{}) {
+	s.publishToWithScope(ctx, room, s.recipients(ctx, room), eventType, payload, threadScope(room, eventType, payload).Subscribing(room.ID))
+}
+
 func (s *Service) publishTo(ctx context.Context, room *rooms.Room, to recipientSet, eventType string, payload map[string]interface{}) {
+	s.publishToWithScope(ctx, room, to, eventType, payload, threadScope(room, eventType, payload))
+}
+
+func (s *Service) publishToWithScope(ctx context.Context, room *rooms.Room, to recipientSet, eventType string, payload map[string]interface{}, sc stargate.Scope) {
 	if s.redis == nil || room.SpaceID == nil {
 		return
 	}
@@ -935,7 +952,6 @@ func (s *Service) publishTo(ctx context.Context, room *rooms.Room, to recipientS
 	if room.ParentID != nil {
 		payload["parent_id"] = id.Format(*room.ParentID)
 	}
-	sc := threadScope(room, eventType, payload)
 	if to.everyone {
 		stargate.PublishToSpaceChannel(ctx, s.redis, sc, eventType, payload, s.spaces.Region())
 		return

@@ -10,6 +10,7 @@ import (
 
 	"github.com/scylladb/gocqlx/v3/table"
 
+	"github.com/StrafeChat/equinox/internal/db"
 	"github.com/StrafeChat/equinox/internal/id"
 )
 
@@ -150,24 +151,29 @@ func (r *repo) ListReactions(ctx context.Context, roomID, messageID int64) ([]Re
 	return out, nil
 }
 
-// ListReactionsForMessages batches the reads for a whole page of history into one query
-// instead of one partition read per message.
+// ListReactionsForMessages batches the reads for a whole page of history into chunked
+// queries (ScyllaDB caps IN lists at db.MaxINValues = 100; around-queries can return 101).
 func (r *repo) ListReactionsForMessages(ctx context.Context, roomID int64, messageIDs []int64) (map[int64][]Reaction, error) {
 	if len(messageIDs) == 0 {
 		return nil, nil
 	}
 	cols := strings.Join(reactionsTable.Metadata().Columns, ", ")
 	stmt := "SELECT " + cols + " FROM message_reactions WHERE room_id = ? AND message_id IN ?"
-	q := r.session.Query(stmt, nil).WithContext(ctx).Bind(roomID, messageIDs)
-	defer q.Release()
-	iter := q.Iter()
-	defer iter.Close()
 	out := make(map[int64][]Reaction)
-	var row Reaction
-	for iter.StructScan(&row) {
-		out[row.MessageID] = append(out[row.MessageID], row)
+	for _, chunk := range db.Chunks(messageIDs) {
+		q := r.session.Query(stmt, nil).WithContext(ctx).Bind(roomID, chunk)
+		iter := q.Iter()
+		var row Reaction
+		for iter.StructScan(&row) {
+			out[row.MessageID] = append(out[row.MessageID], row)
+		}
+		err := iter.Close()
+		q.Release()
+		if err != nil {
+			return out, err
+		}
 	}
-	return out, iter.Close()
+	return out, nil
 }
 
 // SummarizeReactions is summarize for other modules (a forum post's preview).

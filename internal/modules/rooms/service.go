@@ -499,6 +499,10 @@ func (s *Service) ApplyRoomPatch(ctx context.Context, roomID int64, name *string
 		return nil, err
 	}
 	s.PublishRoomEvent(ctx, rwp, "ROOM_UPDATE", rwp.ParticipantIDs)
+	if e2ee != nil && *e2ee && s.redis != nil && s.cfg != nil {
+		rotate := map[string]interface{}{"room_id": id.Format(roomID)}
+		stargate.PublishToUsersIn(ctx, s.redis, rwp.ParticipantIDs, stargate.InRoom(rwp.SpaceID, roomID), "SESSION_ROTATE", rotate, s.stargateRegion())
+	}
 	return rwp, nil
 }
 
@@ -591,26 +595,13 @@ func (s *Service) CreatePM(ctx context.Context, actorID, targetID int64) (*RoomW
 		ParticipantIDs: participantIDs,
 	}
 	s.enrich(ctx, rwp)
-	// Real-time: the new PM with the full room goes to both participants - the creator's
-	// other sessions learn of it too, as Discord sends CHANNEL_CREATE to the creator - or to
-	// the creator alone for their notes room.
-	if s.redis != nil && s.cfg != nil {
-		recipients := make([]string, len(participantIDs))
-		for i, pid := range participantIDs {
-			recipients[i] = id.Format(pid)
-		}
-		payload := map[string]interface{}{
-			"id":           id.Format(room.ID),
-			"type":         TypePM,
-			"recipients":   recipients,
-			"created_at":   room.CreatedAt,
-			"participants": rwp.Participants,
-		}
-		stargate.PublishToUsersIn(ctx, s.redis, participantIDs, roomCreateScope(nil, room.ID), "ROOM_CREATE", payload, s.stargateRegion())
-	}
 	if actorID != targetID {
 		s.fedRoomCreated(ctx, rwp)
 	}
+	// Real-time: the new PM with the full room goes to both participants - the creator's
+	// other sessions learn of it too, as Discord sends CHANNEL_CREATE to the creator - or to
+	// the creator alone for their notes room.
+	s.PublishRoomEvent(ctx, rwp, "ROOM_CREATE", participantIDs)
 	return rwp, true, nil
 }
 
@@ -699,22 +690,8 @@ func (s *Service) CreateGroupPM(ctx context.Context, actorID int64, name string,
 	}
 	rwp := &RoomWithParticipants{Room: *room, ParticipantIDs: allIDs}
 	s.enrich(ctx, rwp)
-	if s.redis != nil && s.cfg != nil {
-		recipients := make([]string, len(allIDs))
-		for i, pid := range allIDs {
-			recipients[i] = id.Format(pid)
-		}
-		payload := map[string]interface{}{
-			"id":           id.Format(room.ID),
-			"type":         TypeGroupPM,
-			"recipients":   recipients,
-			"name":         room.Name,
-			"created_at":   room.CreatedAt,
-			"participants": rwp.Participants,
-		}
-		stargate.PublishToUsersIn(ctx, s.redis, allIDs, roomCreateScope(nil, room.ID), "ROOM_CREATE", payload, s.stargateRegion())
-	}
 	s.fedRoomCreated(ctx, rwp)
+	s.PublishRoomEvent(ctx, rwp, "ROOM_CREATE", allIDs)
 	return rwp, nil
 }
 
@@ -764,18 +741,7 @@ func (s *Service) AddParticipant(ctx context.Context, actorID, roomID, targetID 
 	// The room before the notice: ROOM_CREATE subscribes the person added as it reaches them,
 	// so "X added Y" below arrives live on every socket they have.
 	if s.redis != nil && s.cfg != nil {
-		recipients := make([]string, len(newIDs))
-		for i, pid := range newIDs {
-			recipients[i] = id.Format(pid)
-		}
-		payload := map[string]interface{}{
-			"id":           id.Format(room.ID),
-			"type":         TypeGroupPM,
-			"recipients":   recipients,
-			"name":         room.Name,
-			"created_at":   room.CreatedAt,
-			"participants": rwp.Participants,
-		}
+		payload := s.RoomEventPayload(rwp)
 		region := s.stargateRegion()
 		stargate.PublishToUserIn(ctx, s.redis, targetID, roomCreateScope(room.SpaceID, room.ID), "ROOM_CREATE", payload, region)
 		stargate.PublishToUsersIn(ctx, s.redis, ids, stargate.InRoom(room.SpaceID, room.ID), "ROOM_UPDATE", payload, region)
@@ -854,18 +820,7 @@ func (s *Service) RemoveParticipant(ctx context.Context, actorID, roomID, target
 	rwp := &RoomWithParticipants{Room: *room, ParticipantIDs: remaining}
 	s.enrich(ctx, rwp)
 	if s.redis != nil && s.cfg != nil {
-		recipients := make([]string, len(remaining))
-		for i, pid := range remaining {
-			recipients[i] = id.Format(pid)
-		}
-		payload := map[string]interface{}{
-			"id":           id.Format(room.ID),
-			"type":         TypeGroupPM,
-			"recipients":   recipients,
-			"name":         room.Name,
-			"created_at":   room.CreatedAt,
-			"participants": rwp.Participants,
-		}
+		payload := s.RoomEventPayload(rwp)
 		region := s.stargateRegion()
 		sc := stargate.InRoom(room.SpaceID, roomID)
 		stargate.PublishToUsersIn(ctx, s.redis, remaining, sc, "ROOM_UPDATE", payload, region)
@@ -933,21 +888,7 @@ func (s *Service) UpdateRoomName(ctx context.Context, actorID, roomID int64, nam
 	}
 	rwp := &RoomWithParticipants{Room: *room, ParticipantIDs: ids}
 	s.enrich(ctx, rwp)
-	if s.redis != nil && s.cfg != nil {
-		recipients := make([]string, len(ids))
-		for i, pid := range ids {
-			recipients[i] = id.Format(pid)
-		}
-		payload := map[string]interface{}{
-			"id":           id.Format(room.ID),
-			"type":         TypeGroupPM,
-			"recipients":   recipients,
-			"name":         room.Name,
-			"created_at":   room.CreatedAt,
-			"participants": rwp.Participants,
-		}
-		stargate.PublishToUsersIn(ctx, s.redis, ids, stargate.InRoom(room.SpaceID, room.ID), "ROOM_UPDATE", payload, s.stargateRegion())
-	}
+	s.PublishRoomEvent(ctx, rwp, "ROOM_UPDATE", ids)
 	s.fedRoomUpdated(ctx, rwp)
 	return nil
 }

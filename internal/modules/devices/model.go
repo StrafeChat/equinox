@@ -2,6 +2,7 @@ package devices
 
 import (
 	"encoding/json"
+	"strconv"
 	"time"
 )
 
@@ -24,6 +25,20 @@ func (d *DeviceKeys) Keys() json.RawMessage {
 		return nil
 	}
 	return json.RawMessage(d.KeysJSON)
+}
+
+// deviceEd25519 is the Ed25519 identity key in a device's stored claim ("" if it has none).
+func deviceEd25519(d DeviceKeys) string {
+	if d.KeysJSON == "" {
+		return ""
+	}
+	var claim struct {
+		Keys map[string]string `json:"keys"`
+	}
+	if err := json.Unmarshal([]byte(d.KeysJSON), &claim); err != nil {
+		return ""
+	}
+	return claim.Keys["ed25519:"+strconv.FormatInt(d.DeviceID, 10)]
 }
 
 // OneTimeKey is a single one-time (or fallback) key, keyed by the Matrix-style

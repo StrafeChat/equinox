@@ -58,6 +58,7 @@ func (s *Service) TransferOwnership(ctx context.Context, actorID, spaceID, newOw
 	if member == nil {
 		return nil, ErrNotMember
 	}
+	before, _ := s.Snapshot(ctx, spaceID)
 	now := time.Now().UTC()
 	if err := s.repo.UpdateSpaceFields(ctx, spaceID, map[string]interface{}{
 		"owner_id":   newOwnerID,
@@ -77,6 +78,7 @@ func (s *Service) TransferOwnership(ctx context.Context, actorID, spaceID, newOw
 	if s.redis != nil {
 		s.publishToSpaceChannel(ctx, stargate.InSpace(spaceID), "SPACE_UPDATE", spaceToEventPayload(updated))
 	}
+	s.republishViewChanges(ctx, spaceID, before)
 	s.fedSpaceUpdated(ctx, updated)
 	return updated, nil
 }

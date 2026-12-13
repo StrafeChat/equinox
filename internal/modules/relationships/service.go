@@ -108,6 +108,7 @@ func (s *Service) SendRequestTo(ctx context.Context, actorID int64, target *auth
 		return err
 	}
 	s.publishRequest(ctx, me, target)
+	s.publishAdd(ctx, me, target, TypeOutgoingRequest)
 	if s.federator != nil && target.IsRemote() {
 		s.federator.AfterRelationshipRequested(ctx, me, target)
 	}
@@ -186,9 +187,10 @@ func (s *Service) RejectRequest(ctx context.Context, actorID, fromUserID int64) 
 	if err := s.repo.DeleteRequest(ctx, fromUserID, actorID); err != nil {
 		return err
 	}
-	// The sender's outgoing request is gone.
+	// The sender's outgoing request is gone, and the actor's other sessions drop the incoming one.
 	from, _ := s.user.GetByID(ctx, fromUserID)
 	s.publishRemoveTo(ctx, fromUserID, from, actorID)
+	s.publishRemoveTo(ctx, actorID, nil, fromUserID)
 	s.relayRemoved(ctx, actorID, from)
 	return nil
 }
@@ -205,9 +207,10 @@ func (s *Service) CancelRequest(ctx context.Context, actorID, targetID int64) er
 	if err := s.repo.DeleteRequest(ctx, actorID, targetID); err != nil {
 		return err
 	}
-	// The recipient's incoming request is gone.
+	// The recipient's incoming request is gone, and the actor's other sessions drop the outgoing one.
 	target, _ := s.user.GetByID(ctx, targetID)
 	s.publishRemoveTo(ctx, targetID, target, actorID)
+	s.publishRemoveTo(ctx, actorID, nil, targetID)
 	s.relayRemoved(ctx, actorID, target)
 	return nil
 }
@@ -413,22 +416,29 @@ func (s *Service) Block(ctx context.Context, actorID, targetID int64) error {
 		return ErrUserNotFound
 	}
 	hadTie := false
+	wasFriend := false
 	if isFriend(actor, targetID) {
 		if err := s.unfriend(ctx, actor, targetID, target); err != nil {
 			return err
 		}
 		hadTie = true
+		wasFriend = true
 	}
+	removedReq := false
 	for _, pair := range [][2]int64{{actorID, targetID}, {targetID, actorID}} {
 		if exists, _ := s.repo.HasRequest(ctx, pair[0], pair[1]); exists {
 			_ = s.repo.DeleteRequest(ctx, pair[0], pair[1])
 			hadTie = true
+			removedReq = true
 		}
 	}
 	if err := s.user.UpdateBlocks(ctx, actorID, []int64{targetID}, nil); err != nil {
 		return err
 	}
 	s.publishAdd(ctx, actor, target, TypeBlocked)
+	if removedReq && !wasFriend {
+		s.publishRemoveTo(ctx, targetID, target, actorID)
+	}
 	if hadTie {
 		s.relayRemoved(ctx, actorID, target)
 	}
@@ -610,9 +620,22 @@ func (s *Service) Patch(ctx context.Context, actorID, targetID int64, nickname *
 		return nil // no change requested
 	}
 	if *nickname == "" {
-		return s.repo.DeleteNickname(ctx, actorID, targetID)
+		if err := s.repo.DeleteNickname(ctx, actorID, targetID); err != nil {
+			return err
+		}
+	} else {
+		if err := s.repo.SetNickname(ctx, actorID, targetID, *nickname); err != nil {
+			return err
+		}
 	}
-	return s.repo.SetNickname(ctx, actorID, targetID, *nickname)
+	if target, err := s.user.GetByID(ctx, targetID); err == nil && target != nil && s.redis != nil && s.cfg != nil {
+		payload := relationshipAddPayload(ctx, target, TypeFriend)
+		if *nickname != "" {
+			payload["nickname"] = *nickname
+		}
+		stargate.PublishToUser(ctx, s.redis, actorID, "RELATIONSHIP_ADD", payload, s.cfg.Stargate.Region)
+	}
+	return nil
 }
 
 // BulkDelete removes multiple relationships.
@@ -630,7 +653,10 @@ func (s *Service) BulkDelete(ctx context.Context, actorID int64, relationshipTyp
 			lastErr = err
 			continue
 		}
-		if from, _ := s.user.GetByID(ctx, req.FromUserID); from != nil && from.IsRemote() {
+		from, _ := s.user.GetByID(ctx, req.FromUserID)
+		s.publishRemoveTo(ctx, req.FromUserID, from, actorID)
+		s.publishRemoveTo(ctx, actorID, nil, req.FromUserID)
+		if from != nil && from.IsRemote() {
 			s.relayRemoved(ctx, actorID, from)
 		}
 	}

@@ -36,11 +36,11 @@ func tooLong(s string, max int) bool {
 // Returns (nil, true) on success, (error message, false) on failure.
 func ParsePatchMeBody(body []byte, out *auth.ProfileUpdate) (string, bool) {
 	type patchInput struct {
-		DisplayName *string `json:"display_name,omitempty"`
-		Bio         *string `json:"bio,omitempty"`
-		AboutMe     *string `json:"about_me,omitempty"`
-		Avatar      *string `json:"avatar,omitempty"`
-		Banner      *string `json:"banner,omitempty"`
+		DisplayName   *string `json:"display_name,omitempty"`
+		Bio           *string `json:"bio,omitempty"`
+		AboutMe       *string `json:"about_me,omitempty"`
+		Avatar        *string `json:"avatar,omitempty"`
+		Banner        *string `json:"banner,omitempty"`
 		AccentColor   *string `json:"accent_color,omitempty"`
 		Pronouns      *string `json:"pronouns,omitempty"`
 		BirthdayOptIn *bool   `json:"birthday_opt_in,omitempty"`

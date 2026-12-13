@@ -234,16 +234,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if user.Bot {
 				readyPayload.Bridges = data.Bridges
 			}
-			// A bot is subscribed to everything it can see from the start, so a bot
-			// program is "connect, read READY, handle events" with no subscribe
-			// bookkeeping. Browser clients keep managing their own subscriptions (they
-			// add and drop spaces live and already do this themselves).
-			if user.Bot {
-				for _, cid := range data.ChannelIDs {
-					if client.join("space", cid) {
-						if sc, ok := data.ChannelScopes[cid]; ok {
-							client.recordScope(cid, sc)
-						}
+			// Auto-subscribe every connection (human and bot alike) to everything READY
+			// already authorized for it. Without this, human clients had to blast op 1
+			// subscribes for every space, room and PM right after READY, hitting the
+			// per-socket subscribe burst limit (subBurst) and permanently dropping live
+			// events for channels beyond the burst. Client op 1 subscribes for channels
+			// already held here are free no-ops (client.go checks hasSub first), and
+			// leaving a space or losing room access revokes them via queueReauthorize/op 5.
+			for _, cid := range data.ChannelIDs {
+				if client.join("space", cid) {
+					if sc, ok := data.ChannelScopes[cid]; ok {
+						client.recordScope(cid, sc)
 					}
 				}
 			}

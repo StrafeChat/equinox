@@ -15,6 +15,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
+	"github.com/StrafeChat/equinox/internal/stargate"
 )
 
 // Spaces across instances.
@@ -823,7 +824,11 @@ func (s *Service) putMirrorMember(ctx context.Context, spaceID int64, m MirrorMe
 	// Shadows get the space in their users.spaces set too: that set is what presence
 	// fan-out (PublishPresenceUpdate) walks, so a remote member's status reaches the
 	// local members of the space.
-	return s.repo.AddSpaceToUserSet(ctx, m.UserID, spaceID)
+	if err := s.repo.AddSpaceToUserSet(ctx, m.UserID, spaceID); err != nil {
+		return err
+	}
+	s.invalidateUserCache(ctx, m.UserID)
+	return nil
 }
 
 // AddMirrorMember records a member the origin reported (or a local user whose join just
@@ -1036,6 +1041,10 @@ func (s *Service) ApplyMirrorSpace(ctx context.Context, sp *Space) error {
 		"birthday_message":              sp.BirthdayMessage,
 		"updated_at":                    sp.UpdatedAt,
 	}
+	var before *Snapshot
+	if sp.OwnerID != existing.OwnerID {
+		before, _ = s.Snapshot(ctx, sp.ID)
+	}
 	if err := s.repo.UpdateSpaceFields(ctx, sp.ID, set); err != nil {
 		return err
 	}
@@ -1047,6 +1056,9 @@ func (s *Service) ApplyMirrorSpace(ctx context.Context, sp *Space) error {
 	}
 	s.attachFederation(ctx, updated)
 	s.publishSpaceEvent(ctx, sp.ID, "SPACE_UPDATE", spaceToEventPayload(updated))
+	if before != nil {
+		s.republishViewChanges(ctx, sp.ID, before)
+	}
 	return nil
 }
 
@@ -1224,9 +1236,11 @@ func (s *Service) putMirrorRoom(ctx context.Context, spaceID int64, mr MirrorRoo
 			patch := rooms.ThreadPatch{}
 			if room.ThreadInvitable != nil && existing.ThreadIsInvitable() != *room.ThreadInvitable {
 				patch.Invitable = room.ThreadInvitable
+				ch.metadata = true
 			}
 			if t := room.ThreadLastActiveAt; t != nil && (existing.ThreadLastActiveAt == nil || !existing.ThreadLastActiveAt.Equal(*t)) {
 				patch.LastActiveAt = t
+				ch.metadata = true
 			}
 			if room.ThreadArchived != nil && existing.ThreadIsArchived() != *room.ThreadArchived {
 				patch.Archived = room.ThreadArchived
@@ -1371,10 +1385,25 @@ func (s *Service) announceMirrorChanges(ctx context.Context, spaceID int64, c *m
 			continue
 		}
 		if ch.metadata {
-			s.publishRoomEvent(ctx, spaceID, updated.ID, "SPACE_ROOM_UPDATE", mirrorRoomUpdatePayload(updated))
+			if updated.Type == rooms.TypeThread {
+				payload := mirrorRoomUpdatePayload(updated)
+				sc := stargate.InSpace(spaceID).About(updated.ID)
+				if !updated.ThreadIsArchived() {
+					sc = sc.Subscribing(updated.ID)
+				}
+				viewers, everyone := s.ViewersOf(ctx, spaceID, updated.ID)
+				if everyone {
+					s.publishToSpaceChannel(ctx, sc, "THREAD_UPDATE", payload)
+				} else if len(viewers) > 0 {
+					payload["space_id"] = id.Format(spaceID)
+					stargate.PublishToUsersIn(ctx, s.redis, viewers, sc, "THREAD_UPDATE", payload, s.stargateRegion())
+				}
+			} else {
+				s.publishRoomEvent(ctx, spaceID, updated.ID, "SPACE_ROOM_UPDATE", mirrorRoomUpdatePayload(updated))
+			}
 		}
 		for _, e := range ch.overrideEvents {
-			s.publishSpaceEvent(ctx, spaceID, e.eventType, e.data)
+			s.publishRoomEvent(ctx, spaceID, updated.ID, e.eventType, e.data)
 		}
 		if ch.visibility {
 			changed = append(changed, updated.ID)
@@ -1382,7 +1411,7 @@ func (s *Service) announceMirrorChanges(ctx context.Context, spaceID int64, c *m
 		if ch.e2eeOn {
 			// See UpdateRoom: a client on a mirror must drop the outbound session it kept from an
 			// earlier E2EE stint just like one on the origin.
-			s.publishSpaceEvent(ctx, spaceID, "SESSION_ROTATE", map[string]interface{}{"room_id": id.Format(updated.ID)})
+			s.publishRoomEvent(ctx, spaceID, updated.ID, "SESSION_ROTATE", map[string]interface{}{"room_id": id.Format(updated.ID)})
 		}
 	}
 	if c.allRooms {
@@ -1396,21 +1425,12 @@ func (s *Service) announceMirrorChanges(ctx context.Context, spaceID int64, c *m
 	s.republishRoomVisibility(ctx, spaceID, slices.Compact(republish))
 }
 
-// mirrorRoomUpdatePayload is a room's SPACE_ROOM_UPDATE on a mirror.
+// mirrorRoomUpdatePayload is a room's SPACE_ROOM_UPDATE / THREAD_UPDATE on a mirror.
 func mirrorRoomUpdatePayload(r *rooms.Room) map[string]interface{} {
-	payload := map[string]interface{}{
-		"room_id":            id.Format(r.ID),
-		"name":               r.Name,
-		"topic":              r.Topic,
-		"slowmode_seconds":   r.SlowmodeSeconds,
-		"e2ee_enabled":       r.E2EEOn(),
-		"user_limit":         r.UserLimit,
-		"bitrate":            r.Bitrate,
-		"position":           r.Position,
-		"permissions_synced": r.PermissionsSynced != nil && *r.PermissionsSynced,
-		"announcement":       r.IsAnnouncement(),
-		"updated_at":         r.UpdatedAt,
-	}
+	payload := RoomMap(r)
+	payload["room_id"] = id.Format(r.ID)
+	payload["permissions_synced"] = r.PermissionsSynced != nil && *r.PermissionsSynced
+	payload["announcement"] = r.IsAnnouncement()
 	if r.ParentID != nil {
 		payload["parent_id"] = id.Format(*r.ParentID)
 	} else {
@@ -1429,6 +1449,8 @@ func (s *Service) ApplyMirrorRoom(ctx context.Context, spaceID int64, mr MirrorR
 		if err != nil {
 			return err
 		}
+		// Capture viewers before deletion so private rooms/threads don't leak to non-viewers.
+		viewers, everyone := s.ViewersOf(ctx, spaceID, mr.Room.ID)
 		if existing != nil && existing.Type == rooms.TypeThread {
 			err = s.roomRepo.DeleteThread(ctx, spaceID, mr.Room.ID)
 		} else {
@@ -1439,7 +1461,20 @@ func (s *Service) ApplyMirrorRoom(ctx context.Context, spaceID int64, mr MirrorR
 			return err
 		}
 		s.invalidateSnapshot(ctx, spaceID)
-		s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_DELETE", map[string]interface{}{"room_id": id.Format(mr.Room.ID)})
+		eventType := "SPACE_ROOM_DELETE"
+		payload := map[string]interface{}{"room_id": id.Format(mr.Room.ID), "space_id": id.Format(spaceID)}
+		if existing != nil && existing.Type == rooms.TypeThread {
+			eventType = "THREAD_DELETE"
+			if existing.ParentID != nil {
+				payload["parent_id"] = id.Format(*existing.ParentID)
+			}
+		}
+		sc := stargate.InSpace(spaceID).About(mr.Room.ID)
+		if everyone {
+			s.publishToSpaceChannel(ctx, sc, eventType, payload)
+		} else if len(viewers) > 0 && s.redis != nil {
+			stargate.PublishToUsersIn(ctx, s.redis, viewers, sc, eventType, payload, s.stargateRegion())
+		}
 		return nil
 	}
 	ch, err := s.putMirrorRoom(ctx, spaceID, mr)

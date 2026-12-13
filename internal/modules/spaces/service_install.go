@@ -253,6 +253,7 @@ func (s *Service) updateBotRole(ctx context.Context, sp *Space, bot *auth.User, 
 	if err != nil || mem == nil {
 		return 0, ErrNotMember
 	}
+	before, _ := s.Snapshot(ctx, sp.ID)
 	// The role lock covers the read and the write: the role's row is written whole.
 	unlock := lockRoles(sp.ID)
 	roles, err := s.repo.ListSpaceRoles(ctx, sp.ID)
@@ -274,6 +275,7 @@ func (s *Service) updateBotRole(ctx context.Context, sp *Space, bot *auth.User, 
 		}
 		s.invalidateSnapshot(ctx, sp.ID)
 		s.publishSpaceEvent(ctx, sp.ID, "SPACE_ROLE_UPDATE", spaceRoleEventData(r))
+		s.republishViewChanges(ctx, sp.ID, before)
 		s.fedRoleChanged(ctx, sp.ID, r, false)
 		return granted, nil
 	}
@@ -295,6 +297,7 @@ func (s *Service) updateBotRole(ctx context.Context, sp *Space, bot *auth.User, 
 		s.publishRoleOrder(ctx, sp, eid, all)
 	}
 	s.publishMemberUpdate(ctx, sp.ID, mem)
+	s.republishViewChanges(ctx, sp.ID, before)
 	s.fedMemberUpdated(ctx, sp.ID, bot.ID)
 	return granted, nil
 }
@@ -423,6 +426,7 @@ func (s *Service) addMember(ctx context.Context, sp *Space, userID int64, roleID
 	if err := s.repo.AddSpaceToUserSet(ctx, userID, sp.ID); err != nil {
 		return err
 	}
+	s.invalidateUserCache(ctx, userID)
 	s.markPreJoinHistoryRead(ctx, sp.ID, userID)
 	// SPACE_CREATE first, the way Discord sends GUILD_CREATE before the join message: it
 	// subscribes the member's sockets to the space, so their own join notice and member add

@@ -59,6 +59,6 @@ func (w webauthnUser) WebAuthnID() []byte {
 	return sum[:]
 }
 
-func (w webauthnUser) WebAuthnName() string        { return w.user.Username }
-func (w webauthnUser) WebAuthnDisplayName() string { return w.user.DisplayName }
+func (w webauthnUser) WebAuthnName() string                       { return w.user.Username }
+func (w webauthnUser) WebAuthnDisplayName() string                { return w.user.DisplayName }
 func (w webauthnUser) WebAuthnCredentials() []webauthn.Credential { return w.credentials }

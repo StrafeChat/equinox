@@ -356,6 +356,14 @@ func (s *Service) Introspect(ctx context.Context, rawToken string) (*TokenInfo, 
 // ResolveToken is the auth middleware's OAuthResolver: it returns the account and granted
 // scopes for a valid, unexpired access token.
 func (s *Service) ResolveToken(ctx context.Context, rawToken string) (*auth.User, []string, error) {
+	u, row, err := s.resolveTokenRow(ctx, rawToken)
+	if err != nil || u == nil || row == nil {
+		return nil, nil, err
+	}
+	return u, row.Scopes, nil
+}
+
+func (s *Service) resolveTokenRow(ctx context.Context, rawToken string) (*auth.User, *tokenRow, error) {
 	h := hashToken(rawToken)
 	if h == "" {
 		return nil, nil, nil
@@ -386,7 +394,7 @@ func (s *Service) ResolveToken(ctx context.Context, rawToken string) (*auth.User
 		_ = s.repo.DeleteToken(ctx, h)
 		return nil, nil, nil
 	}
-	return u, row.Scopes, nil
+	return u, row, nil
 }
 
 // PurgeUser revokes every grant a deleted account gave (each grant's live access token and
@@ -451,11 +459,13 @@ func (s *Service) AddSpaceMember(ctx context.Context, actorID, spaceID, userID i
 	if s.installer == nil {
 		return false, ErrInvalidScope
 	}
-	u, scopes, err := s.ResolveToken(ctx, rawAccessToken)
+	u, row, err := s.resolveTokenRow(ctx, rawAccessToken)
 	if err != nil {
 		return false, err
 	}
-	if u == nil || u.ID != userID || !HasScope(scopes, ScopeSpacesJoin) {
+	// The access token must have been issued to the calling bot's application (a bot's user
+	// id equals its application id), so another app cannot reuse a stolen spaces.join token.
+	if u == nil || row == nil || u.ID != userID || row.ApplicationID != actorID || !HasScope(row.Scopes, ScopeSpacesJoin) {
 		return false, ErrInvalidGrant
 	}
 	return s.installer.AddMemberViaOAuth(ctx, actorID, spaceID, userID)

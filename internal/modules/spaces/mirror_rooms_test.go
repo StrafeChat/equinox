@@ -452,8 +452,8 @@ func TestApplyMirrorRoomVisibilityChange(t *testing.T) {
 		if e := w.log.of("SPACE_ROOM_CREATE")[0]; e.Data["federation"] == nil {
 			t.Error("republish lost the room's global identity")
 		}
-		if _, spaceWide := w.sentTo("SPACE_ROOM_OVERRIDE_UPDATE", roomPublic); !spaceWide {
-			t.Error("override events stay on the space channel, as on the origin")
+		if got, spaceWide := w.sentTo("SPACE_ROOM_OVERRIDE_UPDATE", roomPublic); spaceWide || !reflect.DeepEqual(slices.Compact(got), privateViewers) {
+			t.Errorf("override events for a private room must only reach viewers: got %v, spaceWide %v, want %v", got, spaceWide, privateViewers)
 		}
 		if n := len(w.log.of("SPACE_ROOM_UPDATE")); n != 0 {
 			t.Errorf("%d updates for a change of overrides alone", n)

@@ -166,7 +166,7 @@ func (s *Service) dropAccountOverrides(ctx context.Context, spaceID, userID int6
 			}
 			changed = true
 			s.invalidateSnapshot(ctx, spaceID)
-			s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_USER_OVERRIDE_DELETE", map[string]interface{}{
+			s.publishRoomEvent(ctx, spaceID, r.RoomID, "SPACE_ROOM_USER_OVERRIDE_DELETE", map[string]interface{}{
 				"room_id": id.Format(r.RoomID),
 				"user_id": id.Format(userID),
 			})

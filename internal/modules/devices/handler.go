@@ -116,12 +116,26 @@ func (h *Handler) ListDevices(c fiber.Ctx) error {
 	}
 	out := make([]fiber.Map, 0, len(devices))
 	for _, d := range devices {
-		out = append(out, fiber.Map{
+		entry := fiber.Map{
 			"device_id":  id.Format(d.DeviceID),
 			"has_keys":   d.KeysJSON != "",
 			"created_at": d.CreatedAt,
 			"updated_at": d.UpdatedAt,
-		})
+		}
+		// The identity key the server hands peers for this device, so the device can check it
+		// is its own: a store recreated under a kept device id publishes a second identity
+		// that peers who knew the first refuse, and nothing else would notice.
+		if ed := deviceEd25519(d); ed != "" {
+			entry["ed25519"] = ed
+		}
+		// How many one-time keys peers can still claim: the device learns this nowhere else
+		// (there is no sync stream), and without it the engine assumed none after every load.
+		if d.KeysJSON != "" {
+			if n, _, err := h.svc.repo.CountOneTimeKeys(c.Context(), user.ID, d.DeviceID); err == nil {
+				entry["one_time_key_count"] = n
+			}
+		}
+		out = append(out, entry)
 	}
 	return c.JSON(out)
 }

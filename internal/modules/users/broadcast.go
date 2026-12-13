@@ -32,20 +32,26 @@ func (h *Handler) broadcastUserProfile(ctx context.Context, u *auth.User) {
 		"bio":          u.Bio,
 		"about_me":     u.AboutMe,
 		"accent_color": u.AccentColor,
+		"public_flags": auth.PublicFlags(u),
 		"bot":          u.Bot,
+		"birthday":     "",
+		"is_birthday":  false,
 	}
 	auth.MergeProfilePublicExtras(payload, u)
 	publishToProfileAudience(ctx, h.redis, h.roomsRepo, region, u, payload, true)
 }
 
-// publishToProfileAudience sends a USER_UPDATE about u to its friends and to every room it
-// is in (and to u itself when self is set).
+// publishToProfileAudience sends a USER_UPDATE about u to its friends, every space it
+// belongs to, and every room it is in (and to u itself when self is set).
 func publishToProfileAudience(ctx context.Context, rdb *redis.Client, roomsRepo rooms.Repository, region string, u *auth.User, payload map[string]interface{}, self bool) {
 	if self {
 		stargate.PublishToUser(ctx, rdb, u.ID, "USER_UPDATE", payload, region)
 	}
 	if len(u.Relationships) > 0 {
 		stargate.PublishToUsers(ctx, rdb, u.Relationships, "USER_UPDATE", payload, region)
+	}
+	for _, spaceID := range u.Spaces {
+		stargate.PublishToSpaceChannel(ctx, rdb, stargate.InSpace(spaceID), "USER_UPDATE", payload, region)
 	}
 	if roomsRepo == nil {
 		return

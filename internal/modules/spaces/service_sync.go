@@ -23,7 +23,7 @@ func (s *Service) clearOwnOverrides(ctx context.Context, spaceID, roomID int64) 
 		if err := s.repo.DeleteRoomRoleOverride(ctx, spaceID, roomID, roleOv[i].RoleID); err != nil {
 			return err
 		}
-		s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_OVERRIDE_DELETE", map[string]interface{}{
+		s.publishRoomEvent(ctx, spaceID, roomID, "SPACE_ROOM_OVERRIDE_DELETE", map[string]interface{}{
 			"room_id": id.Format(roomID),
 			"role_id": id.Format(roleOv[i].RoleID),
 		})
@@ -36,7 +36,7 @@ func (s *Service) clearOwnOverrides(ctx context.Context, spaceID, roomID int64) 
 		if err := s.repo.DeleteRoomUserOverride(ctx, spaceID, roomID, userOv[i].UserID); err != nil {
 			return err
 		}
-		s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_USER_OVERRIDE_DELETE", map[string]interface{}{
+		s.publishRoomEvent(ctx, spaceID, roomID, "SPACE_ROOM_USER_OVERRIDE_DELETE", map[string]interface{}{
 			"room_id": id.Format(roomID),
 			"user_id": id.Format(userOv[i].UserID),
 		})
@@ -66,7 +66,7 @@ func (s *Service) copyOverridesFromParent(ctx context.Context, spaceID, roomID, 
 		if err := s.repo.UpsertRoomRoleOverride(ctx, o); err != nil {
 			return err
 		}
-		s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_OVERRIDE_UPDATE", roomOverrideEventData(o))
+		s.publishRoomEvent(ctx, spaceID, roomID, "SPACE_ROOM_OVERRIDE_UPDATE", roomOverrideEventData(o))
 	}
 	userOv, err := s.repo.ListRoomUserOverrides(ctx, spaceID, parentID)
 	if err != nil {
@@ -85,7 +85,7 @@ func (s *Service) copyOverridesFromParent(ctx context.Context, spaceID, roomID, 
 		if err := s.repo.UpsertRoomUserOverride(ctx, o); err != nil {
 			return err
 		}
-		s.publishSpaceEvent(ctx, spaceID, "SPACE_ROOM_USER_OVERRIDE_UPDATE", roomUserOverrideEventData(o))
+		s.publishRoomEvent(ctx, spaceID, roomID, "SPACE_ROOM_USER_OVERRIDE_UPDATE", roomUserOverrideEventData(o))
 	}
 	return nil
 }
@@ -221,6 +221,9 @@ func (s *Service) republishRoomVisibility(ctx context.Context, spaceID int64, ro
 // could see, and each one has the gateway re-check every subscription they hold. With no
 // before, it falls back to doing exactly that.
 func (s *Service) republishViewChanges(ctx context.Context, spaceID int64, before *Snapshot) {
+	if s.redis == nil && s.accessLost == nil && s.webhooks == nil {
+		return
+	}
 	if before == nil {
 		s.republishAllRooms(ctx, spaceID)
 		return

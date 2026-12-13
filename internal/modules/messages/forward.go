@@ -170,6 +170,10 @@ var (
 // the source's space (0 for a PM, whose text has no role or room mentions to name). The result
 // is held to the plaintext limit.
 func (s *Service) FlattenMentions(ctx context.Context, spaceID int64, text string) string {
+	return s.flattenMentionsFor(ctx, spaceID, 0, text)
+}
+
+func (s *Service) flattenMentionsFor(ctx context.Context, spaceID, viewerID int64, text string) string {
 	if !strings.Contains(text, "<@") && !strings.Contains(text, "<#") {
 		return text
 	}
@@ -202,10 +206,25 @@ func (s *Service) FlattenMentions(ctx context.Context, spaceID int64, text strin
 		roleNames = s.roleNamer.RoleNames(ctx, spaceID, ids)
 	}
 	roomNames := map[int64]string{}
+	type openChecker interface {
+		OpenToEveryone(ctx context.Context, spaceID, roomID int64) bool
+	}
 	for _, rid := range collect(channelMentionRe) {
-		if r, err := s.rooms.GetByID(ctx, rid); err == nil && r != nil && r.SpaceID != nil && *r.SpaceID == spaceID {
-			roomNames[rid] = r.Name
+		r, err := s.rooms.GetByID(ctx, rid)
+		if err != nil || r == nil || r.SpaceID == nil || *r.SpaceID != spaceID {
+			continue
 		}
+		if s.spaceAuth != nil {
+			if viewerID != 0 {
+				perms, err := s.spaceAuth.EffectiveChannelPermissions(ctx, viewerID, spaceID, rid)
+				if err != nil || !permissions.Has(perms, permissions.PermViewRoom) {
+					continue
+				}
+			} else if oc, ok := s.spaceAuth.(openChecker); ok && !oc.OpenToEveryone(ctx, spaceID, rid) {
+				continue
+			}
+		}
+		roomNames[rid] = r.Name
 	}
 	replace := func(re *regexp.Regexp, prefix string, names map[int64]string, unknown string) {
 		text = re.ReplaceAllStringFunc(text, func(m string) string {
@@ -261,12 +280,13 @@ func (s *Service) buildForward(ctx context.Context, userID int64, ref *Reference
 	if src == nil {
 		return nil, nil, ErrMessageNotFound
 	}
-	if !roomE2EEOff(src) {
-		return nil, nil, ErrForwardFromEncrypted
-	}
+	// Check read permission before disclosing whether the room is encrypted (no oracle).
 	m, err := s.readableMessage(ctx, userID, src, srcMsgID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !roomE2EEOff(src) {
+		return nil, nil, ErrForwardFromEncrypted
 	}
 	if m.SystemType != "" || m.Ciphertext != "" {
 		return nil, nil, ErrForwardSource
@@ -284,7 +304,7 @@ func (s *Service) buildForward(ctx context.Context, userID int64, ref *Reference
 		spaceID = *src.SpaceID
 	}
 	snap := &Snapshot{
-		Content:     s.FlattenMentions(ctx, spaceID, m.Plaintext),
+		Content:     s.flattenMentionsFor(ctx, spaceID, userID, m.Plaintext),
 		Attachments: m.Attachments(),
 		Embeds:      m.Embeds(),
 		CreatedAt:   m.CreatedAt,

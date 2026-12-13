@@ -614,6 +614,7 @@ func (s *Service) removeMemberRow(ctx context.Context, spaceID, userID int64, m 
 	if err := s.repo.RemoveMember(ctx, spaceID, userID); err != nil {
 		return err
 	}
+	s.invalidateUserCache(ctx, userID)
 	if m != nil {
 		s.releaseMemberBlobs(ctx, spaceID, userID, m.Profile(), MemberProfile{})
 	}

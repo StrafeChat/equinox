@@ -263,15 +263,15 @@ func (s *Service) SearchSpaceMessages(ctx context.Context, userID, spaceID int64
 		if room == nil || (room.Type != rooms.TypeSpaceText && room.Type != rooms.TypeThread) {
 			continue
 		}
-		if !roomE2EEOff(room) {
-			encrypted++
-			continue
-		}
 		perms, err := s.spaceAuth.EffectiveChannelPermissions(ctx, userID, spaceID, room.ID)
 		if err != nil {
 			continue
 		}
 		if !permissions.Has(perms, permissions.PermViewRoom) || !permissions.Has(perms, permissions.PermReadMessageHistory) {
+			continue
+		}
+		if !roomE2EEOff(room) {
+			encrypted++
 			continue
 		}
 		targets = append(targets, room.ID)

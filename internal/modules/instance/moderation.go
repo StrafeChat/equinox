@@ -18,6 +18,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/messages"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
+	"github.com/StrafeChat/equinox/internal/safego"
 	"github.com/StrafeChat/equinox/internal/stargate"
 )
 
@@ -182,7 +183,42 @@ func (s *Service) SetUserBadges(ctx context.Context, actorID, userID int64, flag
 	}
 	s.audit(ctx, actorID, AuditUserBadges, TargetUser, userID, badgeAuditReason(flags))
 	if updated != nil {
-		return auth.PublicFlags(updated), nil
+		pubFlags := auth.PublicFlags(updated)
+		if s.mod.Redis != nil {
+			payload := map[string]interface{}{
+				"user_id":      id.Format(updated.ID),
+				"public_flags": pubFlags,
+			}
+			stargate.PublishToUser(ctx, s.mod.Redis, updated.ID, "USER_UPDATE", payload, s.mod.Region)
+			if len(updated.Relationships) > 0 {
+				stargate.PublishToUsers(ctx, s.mod.Redis, updated.Relationships, "USER_UPDATE", payload, s.mod.Region)
+			}
+			for _, spaceID := range updated.Spaces {
+				stargate.PublishToSpaceChannel(ctx, s.mod.Redis, stargate.InSpace(spaceID), "USER_UPDATE", payload, s.mod.Region)
+			}
+			if s.mod.Rooms != nil {
+				if rows, err := s.mod.Rooms.ListByUser(ctx, updated.ID); err == nil && len(rows) > 0 {
+					roomIDs := make([]int64, 0, len(rows))
+					for _, row := range rows {
+						if row.RoomID != 0 {
+							roomIDs = append(roomIDs, row.RoomID)
+						}
+					}
+					spaceOf := make(map[int64]*int64, len(roomIDs))
+					if list, err := s.mod.Rooms.GetByIDs(ctx, roomIDs); err == nil {
+						for _, r := range list {
+							if r != nil {
+								spaceOf[r.ID] = r.SpaceID
+							}
+						}
+					}
+					for _, rid := range roomIDs {
+						stargate.PublishToRoom(ctx, s.mod.Redis, stargate.InRoom(spaceOf[rid], rid), "USER_UPDATE", payload, s.mod.Region)
+					}
+				}
+			}
+		}
+		return pubFlags, nil
 	}
 	return flags, nil
 }
@@ -1012,13 +1048,22 @@ func (s *Service) StartFederationPolicy(ctx context.Context) {
 	if s.mod.Redis == nil {
 		return
 	}
-	go func() {
-		sub := s.mod.Redis.Subscribe(context.Background(), config.FederationPolicyReloadChannel)
+	safego.Go("instance", func() {
+		sub := s.mod.Redis.Subscribe(ctx, config.FederationPolicyReloadChannel)
 		defer sub.Close()
-		for range sub.Channel() {
-			if err := s.LoadFederationPolicy(context.Background()); err != nil {
-				logger.Err("instance", err, map[string]any{"stage": "fed_policy_reload_sub"})
+		ch := sub.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-ch:
+				if !ok {
+					return
+				}
+				if err := s.LoadFederationPolicy(ctx); err != nil {
+					logger.Err("instance", err, map[string]any{"stage": "fed_policy_reload_sub"})
+				}
 			}
 		}
-	}()
+	})
 }

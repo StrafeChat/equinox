@@ -2,12 +2,15 @@ package devices
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"github.com/gocql/gocql"
 	"github.com/scylladb/gocqlx/v3"
 	"github.com/scylladb/gocqlx/v3/qb"
 	"github.com/scylladb/gocqlx/v3/table"
+
+	"github.com/StrafeChat/equinox/internal/db"
 )
 
 var deviceKeysTable = table.New(table.Metadata{
@@ -66,9 +69,9 @@ var insertBackupSessionStmt, _ = qb.Insert("key_backup_sessions").
 	ToCql()
 
 type DeviceKeyBackup struct {
-	UserID          int64     `db:"user_id"`
-	EncryptedBackup string    `db:"encrypted_backup"`
-	Salt            string    `db:"salt"`
+	UserID          int64  `db:"user_id"`
+	EncryptedBackup string `db:"encrypted_backup"`
+	Salt            string `db:"salt"`
 	// RoomKeys is the device's Megolm session export, encrypted under the store passphrase.
 	// Empty for backups made before recovery carried key material.
 	RoomKeys  string    `db:"room_keys"`
@@ -87,6 +90,10 @@ type Repository interface {
 	// to (a copy of) the fallback key without deleting it. Returns nil if neither exists.
 	TakeOneTimeKey(ctx context.Context, userID, deviceID int64) (*OneTimeKey, error)
 	CountOneTimeKeys(ctx context.Context, userID, deviceID int64) (regular int, hasFallback bool, err error)
+	// TidyOneTimeKeys deletes every fallback key not named in keepFallback (all of them are
+	// kept when keepFallback is empty) and the oldest one-time keys beyond maxRegular, then
+	// reports what is left.
+	TidyOneTimeKeys(ctx context.Context, userID, deviceID int64, keepFallback []string, maxRegular int) (regular int, hasFallback bool, err error)
 
 	AddToDeviceMessages(ctx context.Context, msgs []ToDeviceMessage) error
 	ListToDeviceMessages(ctx context.Context, userID, deviceID int64, limit int) ([]ToDeviceMessage, error)
@@ -304,6 +311,60 @@ func (r *repo) CountOneTimeKeys(ctx context.Context, userID, deviceID int64) (in
 	return regular, hasFallback, iter.Close()
 }
 
+// TidyOneTimeKeys keeps a device's pool to keys its engine still holds. The engine keeps one
+// fallback key (plus the one before it) and its newest few thousand one-time keys; a row the
+// server hands out past either of those becomes an Olm session the device cannot open, and
+// the room key inside it is lost for that device.
+func (r *repo) TidyOneTimeKeys(ctx context.Context, userID, deviceID int64, keepFallback []string, maxRegular int) (int, bool, error) {
+	stmt, names := oneTimeKeysTable.Select()
+	q := r.session.Query(stmt, names).WithContext(ctx)
+	defer q.Release()
+	iter := q.Bind(userID, deviceID).Iter()
+	var regular []OneTimeKey
+	var drop []string
+	hasFallback := false
+	keep := make(map[string]bool, len(keepFallback))
+	for _, k := range keepFallback {
+		keep[k] = true
+	}
+	var row OneTimeKey
+	for iter.StructScan(&row) {
+		if row.IsFallback {
+			if len(keep) > 0 && !keep[row.KeyID] {
+				drop = append(drop, row.KeyID)
+			} else {
+				hasFallback = true
+			}
+			continue
+		}
+		regular = append(regular, row)
+	}
+	if err := iter.Close(); err != nil {
+		return 0, false, err
+	}
+	if maxRegular > 0 && len(regular) > maxRegular {
+		// Newest first; keys from one upload share a timestamp, and which of those goes first
+		// does not matter.
+		sort.SliceStable(regular, func(i, j int) bool { return regular[i].CreatedAt.After(regular[j].CreatedAt) })
+		for _, k := range regular[maxRegular:] {
+			drop = append(drop, k.KeyID)
+		}
+		regular = regular[:maxRegular]
+	}
+	const chunkSize = 50
+	for i := 0; i < len(drop); i += chunkSize {
+		end := min(i+chunkSize, len(drop))
+		b := r.session.Batch(gocql.UnloggedBatch).WithContext(ctx)
+		for _, keyID := range drop[i:end] {
+			b.Query("DELETE FROM device_one_time_keys WHERE user_id = ? AND device_id = ? AND key_id = ?", userID, deviceID, keyID)
+		}
+		if err := r.session.ExecuteBatch(b); err != nil {
+			return 0, false, err
+		}
+	}
+	return len(regular), hasFallback, nil
+}
+
 func (r *repo) AddToDeviceMessages(ctx context.Context, msgs []ToDeviceMessage) error {
 	if len(msgs) == 0 {
 		return nil
@@ -456,18 +517,25 @@ func (r *repo) GetBackupSessions(ctx context.Context, userID, version int64, roo
 		return out, nil
 	}
 	// SelectBuilder already constrains the partition key (user_id, version); room_id and
-	// session_id are clustering columns, so they have to be added here.
+	// session_id are clustering columns, so they have to be added here. Chunked because
+	// ScyllaDB refuses IN lists past db.MaxINValues (100), while PutBackupKeys accepts up to 1000.
 	stmt, names := keyBackupSessionsTable.SelectBuilder().
 		Where(qb.Eq("room_id"), qb.In("session_id")).
 		ToCql()
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	defer q.Release()
-	iter := q.Bind(userID, version, roomID, sessionIDs).Iter()
-	var row KeyBackupSession
-	for iter.StructScan(&row) {
-		out[row.SessionID] = row
+	for _, chunk := range db.Chunks(sessionIDs) {
+		q := r.session.Query(stmt, names).WithContext(ctx)
+		iter := q.Bind(userID, version, roomID, chunk).Iter()
+		var row KeyBackupSession
+		for iter.StructScan(&row) {
+			out[row.SessionID] = row
+		}
+		err := iter.Close()
+		q.Release()
+		if err != nil {
+			return nil, err
+		}
 	}
-	return out, iter.Close()
+	return out, nil
 }
 
 func (r *repo) PutBackupSessions(ctx context.Context, sessions []KeyBackupSession) error {
