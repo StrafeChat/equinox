@@ -15,6 +15,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/oauth"
 	"github.com/StrafeChat/equinox/internal/modules/relationships"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
+	"github.com/StrafeChat/equinox/internal/modules/spacelayout"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/modules/users"
 	"github.com/gofiber/fiber/v3"
@@ -102,6 +103,12 @@ func SetupUsersRoutes(d Deps) {
 	me.Patch("", usersHandler.PatchMe)
 	me.Post("/avatar", perUserLimiter(10, time.Minute), usersHandler.PostAvatar)
 	me.Post("/banner", perUserLimiter(10, time.Minute), usersHandler.PostBanner)
+
+	// How the person has arranged their spaces list (rail order, folders), shared by all
+	// their clients; a save is pushed to their other sessions (spacelayout.EventUpdate).
+	layoutHandler := spacelayout.NewHandler(d.Scylla, d.Redis, d.Config.Stargate.Region)
+	me.Get("/space-layout", perUserLimiter(120, time.Minute), layoutHandler.Get)
+	me.Put("/space-layout", perUserLimiter(60, time.Minute), layoutHandler.Put)
 
 	// /users/@me/2fa - TOTP, passkeys, recovery codes.
 	//
