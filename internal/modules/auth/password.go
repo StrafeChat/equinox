@@ -2,10 +2,35 @@ package auth
 
 import (
 	"context"
+	"runtime"
 	"strings"
 
 	"golang.org/x/crypto/bcrypt"
 )
+
+// bcryptSem caps concurrent password-hashing operations to GOMAXPROCS so a distributed
+// login/register burst cannot starve every CPU core and stall unrelated API requests.
+var bcryptSem = make(chan struct{}, max(2, runtime.GOMAXPROCS(0)))
+
+func bcryptCompare(ctx context.Context, hashedPassword, password []byte) error {
+	select {
+	case bcryptSem <- struct{}{}:
+		defer func() { <-bcryptSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return bcrypt.CompareHashAndPassword(hashedPassword, password)
+}
+
+func bcryptGenerate(ctx context.Context, password []byte, cost int) ([]byte, error) {
+	select {
+	case bcryptSem <- struct{}{}:
+		defer func() { <-bcryptSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return bcrypt.GenerateFromPassword(password, cost)
+}
 
 // VerifyUserPassword re-checks an account's password for a step-up outside this module -
 // the key-backup version endpoints call it through a hook, since a wrong "new backup" there
@@ -58,7 +83,7 @@ func passwordMatches(ctx context.Context, repo UserRepository, u *User, password
 	if real.PasswordHash == "" {
 		return nil, ErrInvalidCredentials
 	}
-	if bcrypt.CompareHashAndPassword([]byte(real.PasswordHash), []byte(password)) != nil {
+	if bcryptCompare(ctx, []byte(real.PasswordHash), []byte(password)) != nil {
 		return nil, ErrInvalidCredentials
 	}
 	return real, nil

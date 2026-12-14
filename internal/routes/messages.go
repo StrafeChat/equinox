@@ -53,7 +53,7 @@ func SetupMessagesRoutes(d Deps) {
 	r.Get("/:id/messages/search", perUserLimiter(30, time.Minute), msgHandler.Search)
 	r.Get("/:id/messages/:msg_id", msgHandler.Get)
 	r.Patch("/:id/messages/:msg_id", perUserLimiter(30, time.Minute), msgHandler.Edit)
-	r.Delete("/:id/messages/:msg_id", msgHandler.Delete)
+	r.Delete("/:id/messages/:msg_id", perUserLimiter(30, time.Minute), msgHandler.Delete)
 	r.Put("/:id/messages/:msg_id/reactions/:emoji", perUserLimiter(60, time.Minute), msgHandler.AddReaction)
 	r.Delete("/:id/messages/:msg_id/reactions/:emoji", perUserLimiter(60, time.Minute), msgHandler.RemoveReaction)
 	r.Get("/:id/messages/:msg_id/reactions/:emoji", perUserLimiter(60, time.Minute), msgHandler.ListReactors)

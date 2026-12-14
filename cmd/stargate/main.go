@@ -445,19 +445,20 @@ func main() {
 		PresenceNotifier: presenceNotifier,
 		Authorizer:       &roomChannelAuthorizer{roomSvc: roomSvc, spaceSvc: spaceSvc},
 	})
-	ctx := context.Background()
+	hubCtx, hubCancel := context.WithCancel(context.Background())
+	defer hubCancel()
 	// A fresh gateway has no clients, so the online-presence set must start empty; this is
 	// what makes a crash self-heal on a single-instance deployment (stale ids from the old
 	// process are dropped). See stargate.OnlinePresenceKey.
-	if err := redis.Del(ctx, stargate.OnlinePresenceKey).Err(); err != nil {
+	if err := redis.Del(hubCtx, stargate.OnlinePresenceKey).Err(); err != nil {
 		logger.Warn("stargate", "could not reset online-presence set: %v", err)
 	}
 	// The same for the connections' activities: none of those sockets exist any more.
 	// Remote users' activities are the API's and stay.
-	if err := activities.PurgeConnections(ctx); err != nil {
+	if err := activities.PurgeConnections(hubCtx); err != nil {
 		logger.Warn("stargate", "could not reset connection activities: %v", err)
 	}
-	hub.Run(ctx)
+	hub.Run(hubCtx)
 
 	// Bots connect with `Authorization: Bot <token>`; the applications store resolves it.
 	appsRepo := applications.NewRepository(scylla)
@@ -509,6 +510,8 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	hubCancel()
+	hub.Shutdown()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		log.Printf("stargate shutdown: %v", err)
 	}

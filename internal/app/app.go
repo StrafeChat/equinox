@@ -45,7 +45,7 @@ func New(cfg *config.Config) (*App, error) {
 		// covers the whole request including a full-size attachment body on a slow link.
 		ReadTimeout:  2 * time.Minute,
 		WriteTimeout: time.Minute,
-		IdleTimeout:  2 * time.Minute,
+		IdleTimeout:  45 * time.Second,
 		// Room for the longest request line the API is sent: an image proxy address carries
 		// its source URL (up to 2 KB) base64url-encoded, past fasthttp's 4 KB default once a
 		// browser's headers are added.
@@ -186,11 +186,14 @@ func (a *App) gracefulShutdown() error {
 
 	logger.Info("server", "stopping...")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	// Drain in-flight HTTP requests before closing ScyllaDB and Redis so active
+	// handlers don't fail mid-flight during deploys or restarts.
+	err := a.Fiber.ShutdownWithContext(ctx)
 	a.Scylla.Close()
 	_ = a.Redis.Close()
 
-	return a.Fiber.ShutdownWithContext(ctx)
+	return err
 }

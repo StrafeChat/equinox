@@ -17,11 +17,39 @@ func defaultRegion(region string) string {
 	return region
 }
 
-// PublishToUsers publishes the same event to multiple users (e.g. RELATIONSHIP_ADD to both parties).
-func PublishToUsers(ctx context.Context, redis *redis.Client, userIDs []int64, eventType string, data interface{}, region string) {
+const publishPipelineBatch = 200
+
+// PublishToUsers publishes the same event to multiple users (e.g. RELATIONSHIP_ADD to both parties)
+// using chunked Redis pipelines instead of serial round-trips.
+func PublishToUsers(ctx context.Context, rdb *redis.Client, userIDs []int64, eventType string, data interface{}, region string) {
+	if rdb == nil || len(userIDs) == 0 {
+		return
+	}
+	if len(userIDs) == 1 {
+		PublishToUser(ctx, rdb, userIDs[0], eventType, data, region)
+		return
+	}
 	region = defaultRegion(region)
-	for _, uid := range userIDs {
-		PublishToUser(ctx, redis, uid, eventType, data, region)
+	for start := 0; start < len(userIDs); start += publishPipelineBatch {
+		end := min(start+publishPipelineBatch, len(userIDs))
+		pipe := rdb.Pipeline()
+		for _, uid := range userIDs[start:end] {
+			uidStr := strconv.FormatInt(uid, 10)
+			raw, err := json.Marshal(RedisEnvelope{
+				Type:   eventType,
+				UserID: uidStr,
+				From:   0,
+				Data:   data,
+				Region: region,
+			})
+			if err != nil {
+				continue
+			}
+			pipe.Publish(ctx, redisChannel("user", uidStr), raw)
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
+			logger.Err("stargate", err, map[string]any{"event": eventType, "batch": end - start})
+		}
 	}
 }
 

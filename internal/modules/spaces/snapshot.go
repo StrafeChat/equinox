@@ -160,11 +160,24 @@ func (snap *Snapshot) openToEveryone(roomID int64) bool {
 	return true
 }
 
-// memberBases is basePermissions for each member, in order.
+// memberBases is basePermissions for each member, in order. Precomputes the role-to-bits
+// map once instead of allocating a fresh map per member.
 func (snap *Snapshot) memberBases(members []SpaceMember) []int64 {
+	byID := make(map[int64]int64, len(snap.Roles))
+	for i := range snap.Roles {
+		byID[snap.Roles[i].ID] = snap.Roles[i].Permissions
+	}
+	everyoneBits := byID[snap.EveryoneRoleID]
 	out := make([]int64, len(members))
 	for i := range members {
-		out[i] = snap.basePermissions(members[i].RoleIDs)
+		base := everyoneBits
+		for _, rid := range members[i].RoleIDs {
+			if rid == snap.EveryoneRoleID {
+				continue
+			}
+			base |= byID[rid]
+		}
+		out[i] = base
 	}
 	return out
 }
@@ -204,6 +217,7 @@ func (s *Service) snapshotKey(spaceID int64) string {
 }
 
 // Snapshot returns the space's full permission snapshot, from Redis when cached.
+// Concurrent cache misses for the same space are coalesced via singleflight.
 func (s *Service) Snapshot(ctx context.Context, spaceID int64) (*Snapshot, error) {
 	if s.snapshotCacheEnabled() {
 		if raw, err := s.redis.Get(ctx, s.snapshotKey(spaceID)).Bytes(); err == nil {
@@ -213,18 +227,26 @@ func (s *Service) Snapshot(ctx context.Context, spaceID int64) (*Snapshot, error
 			}
 		}
 	}
-	snap, err := s.buildSnapshot(ctx, spaceID, nil, true)
+	v, err, _ := s.snapFlight.Do(id.Format(spaceID), func() (any, error) {
+		buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		snap, err := s.buildSnapshot(buildCtx, spaceID, nil, true)
+		if err != nil {
+			return nil, err
+		}
+		if s.snapshotCacheEnabled() {
+			if raw, err := json.Marshal(snap); err == nil {
+				if err := s.redis.Set(buildCtx, s.snapshotKey(spaceID), raw, snapshotTTL).Err(); err != nil {
+					logger.Warn("spaces", "could not cache snapshot for space %d: %v", spaceID, err)
+				}
+			}
+		}
+		return snap, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if s.snapshotCacheEnabled() {
-		if raw, err := json.Marshal(snap); err == nil {
-			if err := s.redis.Set(ctx, s.snapshotKey(spaceID), raw, snapshotTTL).Err(); err != nil {
-				logger.Warn("spaces", "could not cache snapshot for space %d: %v", spaceID, err)
-			}
-		}
-	}
-	return snap, nil
+	return v.(*Snapshot), nil
 }
 
 // permissionSnapshot is what a single permission check needs. With the cache on that is

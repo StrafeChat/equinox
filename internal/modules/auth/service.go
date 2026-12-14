@@ -208,7 +208,7 @@ func (s *service) register(ctx context.Context, in RegisterInput, external bool)
 	// person can add one later through "forgot password" where the instance allows it.
 	var hash []byte
 	if !external {
-		hash, err = bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+		hash, err = bcryptGenerate(ctx, []byte(in.Password), bcrypt.DefaultCost)
 		if err != nil {
 			return nil, err
 		}
@@ -312,11 +312,11 @@ func (s *service) login(ctx context.Context, email, password, ip, userAgent stri
 	// address change: it must not work as a second login address.
 	if err != nil || u == nil || u.IsRemote() || u.PasswordHash == "" || !strings.EqualFold(u.Email, email) {
 		// Burn the same bcrypt cost as a real comparison (see dummyHash).
-		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+		_ = bcryptCompare(ctx, dummyHash, []byte(password))
 		return nil, ErrInvalidCredentials
 	}
 
-	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
+	if err := bcryptCompare(ctx, []byte(u.PasswordHash), []byte(password)); err != nil {
 		return nil, ErrInvalidCredentials
 	}
 

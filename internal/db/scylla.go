@@ -17,6 +17,12 @@ func NewScylla(conf config.ScyllaConfig) (gocqlx.Session, error) {
 	cluster.Consistency = gocql.Quorum
 	cluster.Timeout = 5 * time.Second
 	cluster.ConnectTimeout = 5 * time.Second
+	cluster.NumConns = 4
+	cluster.RetryPolicy = &gocql.ExponentialBackoffRetryPolicy{
+		NumRetries: 2,
+		Min:        50 * time.Millisecond,
+		Max:        500 * time.Millisecond,
+	}
 
 	// Token-aware routing reduces latency; round-robin for load distribution
 	cluster.PoolConfig.HostSelectionPolicy =

@@ -73,6 +73,7 @@ func NewHubWithConfig(cfg HubConfig) *Hub {
 		presenceNotify:    cfg.PresenceNotifier,
 		authorizer:        cfg.Authorizer,
 		clients:           make(map[*Client]struct{}),
+		byUser:            make(map[int64]map[*Client]struct{}),
 		subs:              make(map[string]map[*Client]struct{}),
 		pendingOffline:    make(map[int64]int64),
 		grace:             presenceGrace,
@@ -89,6 +90,7 @@ type Hub struct {
 	presenceNotify PresenceNotifier
 	authorizer     ChannelAuthorizer
 	clients        map[*Client]struct{}
+	byUser         map[int64]map[*Client]struct{} // userID -> live sockets (O(1) lookups)
 	subs           map[string]map[*Client]struct{} // channel -> clients
 	subMu          sync.RWMutex
 	regMu          sync.RWMutex
@@ -169,26 +171,70 @@ func (h *Hub) Run(ctx context.Context) {
 	go h.redisReceiver(ctx)
 }
 
-func (h *Hub) redisReceiver(ctx context.Context) {
-	pubsub := h.redis.PSubscribe(ctx, redisPrefix+":*")
-	defer pubsub.Close()
+// Shutdown closes all active WebSocket connections so clients reconnect cleanly during
+// deploys or restarts instead of hanging until heartbeat timeout.
+func (h *Hub) Shutdown() {
+	h.regMu.RLock()
+	targets := make([]*Client, 0, len(h.clients))
+	for c := range h.clients {
+		targets = append(targets, c)
+	}
+	h.regMu.RUnlock()
+	for _, c := range targets {
+		_ = c.conn.Close()
+	}
+	if len(targets) > 0 {
+		logger.Info("stargate", "shutdown closed %d active connection(s)", len(targets))
+	}
+}
 
-	ch := pubsub.Channel()
+func (h *Hub) redisReceiver(ctx context.Context) {
+	backoff := 100 * time.Millisecond
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		pubsub := h.redis.PSubscribe(ctx, redisPrefix+":*")
+		ch := pubsub.Channel(redis.WithChannelSize(4096))
+		closed := false
+		for !closed {
+			select {
+			case <-ctx.Done():
+				_ = pubsub.Close()
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					closed = true
+					break
+				}
+				backoff = 100 * time.Millisecond
+				h.handleRedisMessage(msg)
+			}
+		}
+		_ = pubsub.Close()
+		logger.Warn("stargate", "redis pubsub channel closed; reconnecting in %s", backoff)
 		select {
 		case <-ctx.Done():
 			return
-		case msg, ok := <-ch:
-			if !ok {
-				return
-			}
-			h.handleRedisMessage(msg)
+		case <-time.After(backoff):
 		}
+		backoff = min(backoff*2, 2*time.Second)
 	}
 }
 
 // handleRedisMessage processes a message from Redis and fans out to local subscribers
 func (h *Hub) handleRedisMessage(msg *redis.Message) {
+	// Fast path: skip JSON unmarshaling entirely when no local socket subscribes to this
+	// channel (every connected user holds user:<id> and their space:<id> channels).
+	if msg.Channel != "" {
+		h.subMu.RLock()
+		n := len(h.subs[msg.Channel])
+		h.subMu.RUnlock()
+		if n == 0 {
+			return
+		}
+	}
+
 	var env RedisEnvelope
 	if err := json.Unmarshal([]byte(msg.Payload), &env); err != nil {
 		logger.Warn("stargate", "invalid redis message: %v", err)
@@ -421,23 +467,16 @@ func (h *Hub) authorizeHeld(userID int64, all bool, grants map[string]struct{}) 
 func (h *Hub) connectionsFor(userID int64) int {
 	h.regMu.RLock()
 	defer h.regMu.RUnlock()
-	n := 0
-	for c := range h.clients {
-		if c.userID == userID {
-			n++
-		}
-	}
-	return n
+	return len(h.byUser[userID])
 }
 
 // disconnectUser closes every socket a user holds; readPump's exit does the unregister.
 func (h *Hub) disconnectUser(userID int64) {
 	h.regMu.RLock()
-	var targets []*Client
-	for c := range h.clients {
-		if c.userID == userID {
-			targets = append(targets, c)
-		}
+	set := h.byUser[userID]
+	targets := make([]*Client, 0, len(set))
+	for c := range set {
+		targets = append(targets, c)
 	}
 	h.regMu.RUnlock()
 	for _, c := range targets {
@@ -451,8 +490,8 @@ func (h *Hub) disconnectUser(userID int64) {
 // hasOtherClientLocked returns true if there is another connected client for the same user.
 // Caller must hold h.regMu.
 func (h *Hub) hasOtherClientLocked(userID int64, exclude *Client) bool {
-	for cl := range h.clients {
-		if cl != exclude && cl.userID == userID {
+	for cl := range h.byUser[userID] {
+		if cl != exclude {
 			return true
 		}
 	}
@@ -461,18 +500,17 @@ func (h *Hub) hasOtherClientLocked(userID int64, exclude *Client) bool {
 
 // hasAnyClientLocked reports whether the user has at least one connected client.
 func (h *Hub) hasAnyClientLocked(userID int64) bool {
-	for cl := range h.clients {
-		if cl.userID == userID {
-			return true
-		}
-	}
-	return false
+	return len(h.byUser[userID]) > 0
 }
 
 func (h *Hub) register(c *Client) {
 	h.regMu.Lock()
 	had := h.hasAnyClientLocked(c.userID)
 	h.clients[c] = struct{}{}
+	if h.byUser[c.userID] == nil {
+		h.byUser[c.userID] = make(map[*Client]struct{})
+	}
+	h.byUser[c.userID][c] = struct{}{}
 	_, wasPending := h.pendingOffline[c.userID]
 	delete(h.pendingOffline, c.userID) // a reconnect cancels a pending offline
 	h.regMu.Unlock()
@@ -494,6 +532,12 @@ func (h *Hub) unregister(c *Client) {
 	dirty := c.closeActivity()
 	h.regMu.Lock()
 	delete(h.clients, c)
+	if set := h.byUser[userID]; set != nil {
+		delete(set, c)
+		if len(set) == 0 {
+			delete(h.byUser, userID)
+		}
+	}
 	// Only schedule offline when no other clients for this user remain.
 	hasOther := h.hasOtherClientLocked(userID, c)
 	var gen int64 = -1
@@ -546,14 +590,17 @@ func (h *Hub) unregister(c *Client) {
 	c.mu.Lock()
 	c.gone = true
 	c.mu.Unlock()
-	for _, sub := range c.listSubs() {
-		// sub is "space:123" or "user:456" -> redis channel "stargate:space:123"
-		ch := redisPrefix + ":" + sub
+	subs := c.listSubs()
+	if len(subs) > 0 {
 		h.subMu.Lock()
-		if m, ok := h.subs[ch]; ok {
-			delete(m, c)
-			if len(m) == 0 {
-				delete(h.subs, ch)
+		for _, sub := range subs {
+			// sub is "space:123" or "user:456" -> redis channel "stargate:space:123"
+			ch := redisPrefix + ":" + sub
+			if m, ok := h.subs[ch]; ok {
+				delete(m, c)
+				if len(m) == 0 {
+					delete(h.subs, ch)
+				}
 			}
 		}
 		h.subMu.Unlock()

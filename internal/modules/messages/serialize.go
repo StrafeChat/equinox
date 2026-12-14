@@ -204,22 +204,35 @@ func (s *Service) MessagesJSON(ctx context.Context, msgs []Message, reactionsByM
 		ids = append(ids, senderUserID(&msgs[i]))
 		ids = append(ids, msgs[i].Mentions...)
 	}
-	// Resolve each distinct reply target once, and fold their senders into the same id batch.
-	refs := make(map[int64]*Message)
+	// Batch-fetch all distinct reply targets per room (one GetByIDs per room instead of N+1
+	// sequential GetByID calls), and fold their senders into the same user id batch.
+	refIDsByRoom := make(map[int64][]int64)
+	seenRef := make(map[int64]struct{})
 	for i := range msgs {
 		if msgs[i].ReplyToID == nil {
 			continue
 		}
 		rid := *msgs[i].ReplyToID
-		if _, done := refs[rid]; done {
+		if _, ok := seenRef[rid]; ok {
 			continue
 		}
-		if ref := s.referencedMessage(ctx, &msgs[i]); ref != nil {
-			refs[rid] = ref
-			ids = append(ids, senderUserID(ref))
+		seenRef[rid] = struct{}{}
+		refIDsByRoom[msgs[i].RoomID] = append(refIDsByRoom[msgs[i].RoomID], rid)
+	}
+	refs := make(map[int64]*Message, len(seenRef))
+	for roomID, batchIDs := range refIDsByRoom {
+		fetched, err := s.repo.GetByIDs(ctx, roomID, batchIDs)
+		if err != nil {
+			continue
+		}
+		for i := range fetched {
+			ref := fetched[i]
+			if ref.DeletedAt != nil && !ref.DeletedAt.IsZero() {
+				continue
+			}
+			refs[ref.ID] = &ref
+			ids = append(ids, senderUserID(&ref))
 			ids = append(ids, ref.Mentions...)
-		} else {
-			refs[rid] = nil
 		}
 	}
 	pool := s.userObjects(ctx, ids)

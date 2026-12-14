@@ -54,7 +54,15 @@ func (r *pubRecorder) ProcessHook(redis.ProcessHook) redis.ProcessHook {
 }
 
 func (r *pubRecorder) ProcessPipelineHook(redis.ProcessPipelineHook) redis.ProcessPipelineHook {
-	return func(context.Context, []redis.Cmder) error { return nil }
+	single := r.ProcessHook(nil)
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		for _, cmd := range cmds {
+			if err := single(ctx, cmd); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 func (r *pubRecorder) all() []recordedPub {

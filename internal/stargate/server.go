@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -59,6 +60,8 @@ func NewServer(cfg ServerConfig) *Server {
 	upgrader := &websocket.Upgrader{
 		ReadBufferSize:  cfg.ReadBufferSize,
 		WriteBufferSize: cfg.WriteBufferSize,
+		// Pool write buffers across connections so idle sockets don't pin 4 KB each.
+		WriteBufferPool: &sync.Pool{},
 		CheckOrigin: func(r *http.Request) bool {
 			if len(cfg.AllowedOrigins) == 0 {
 				return true // allow all when not configured (dev)
@@ -215,6 +218,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		User:      readyUser,
 		SessionID: strconv.FormatInt(sessionID, 10),
 	}
+	var channelIDs []string
+	var channelScopes map[string]Scope
 	if s.readyData != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		data, err := s.readyData.GetReadyData(ctx, user.ID)
@@ -234,23 +239,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if user.Bot {
 				readyPayload.Bridges = data.Bridges
 			}
-			// Auto-subscribe every connection (human and bot alike) to everything READY
-			// already authorized for it. Without this, human clients had to blast op 1
-			// subscribes for every space, room and PM right after READY, hitting the
-			// per-socket subscribe burst limit (subBurst) and permanently dropping live
-			// events for channels beyond the burst. Client op 1 subscribes for channels
-			// already held here are free no-ops (client.go checks hasSub first), and
-			// leaving a space or losing room access revokes them via queueReauthorize/op 5.
-			for _, cid := range data.ChannelIDs {
-				if client.join("space", cid) {
-					if sc, ok := data.ChannelScopes[cid]; ok {
-						client.recordScope(cid, sc)
-					}
-				}
+			channelIDs = data.ChannelIDs
+			channelScopes = data.ChannelScopes
+		}
+	}
+	// Enqueue OpReady before subscribing to space/room channels so a burst of live events
+	// cannot fill c.send ahead of OpReady and cause OpReady to be dropped.
+	client.sendOp(OpReady, readyPayload)
+	for _, cid := range channelIDs {
+		if client.join("space", cid) {
+			if sc, ok := channelScopes[cid]; ok {
+				client.recordScope(cid, sc)
 			}
 		}
 	}
-	client.sendOp(OpReady, readyPayload)
 
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()

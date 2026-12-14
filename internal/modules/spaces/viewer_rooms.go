@@ -108,7 +108,9 @@ func AttachViewerRoomState(m map[string]interface{}, ur *rooms.RoomRow, rawMenti
 			m["last_read_message_id"] = id.Format(*ur.LastReadMessageID)
 		}
 		if ur.LastMessageID != nil {
-			m["last_message_id"] = id.Format(*ur.LastMessageID)
+			if _, exists := m["last_message_id"]; !exists {
+				m["last_message_id"] = id.Format(*ur.LastMessageID)
+			}
 		}
 		if ur.Muted {
 			m["muted"] = true

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/nebula"
+	"github.com/StrafeChat/equinox/internal/safego"
 	"github.com/StrafeChat/equinox/internal/stargate"
 	"github.com/StrafeChat/equinox/internal/timing"
 )
@@ -362,10 +364,11 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 	if err := s.relayedEmbeds(ctx, roomID, m); err != nil {
 		return err
 	}
+	room, _ := s.rooms.GetByID(ctx, roomID)
 	// A relayed PM crosses a block exactly where a local send would be refused. The
 	// sending instance never learns of the block (FEDERATION.md), so it is dropped here.
 	if m.SenderID != 0 && len(participants) == 2 {
-		if room, err := s.rooms.GetByID(ctx, roomID); err == nil && room != nil && room.Type == rooms.TypePM {
+		if room != nil && room.Type == rooms.TypePM {
 			other := participants[0]
 			if other == m.SenderID {
 				other = participants[1]
@@ -382,7 +385,7 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 	}
 	// This instance's proxy serves the copy's images to its readers, so it fetches them too.
 	s.warmEmbeds(m)
-	_ = s.rooms.UpdateLastMessageID(ctx, roomID, participants, m.ID)
+	_ = s.rooms.UpdateLastMessageID(ctx, roomID, lastMessageParticipants(room, participants), m.ID)
 	if senderUserID(m) != 0 {
 		// Advance the sender's own read cursor like Create does, in case the sender's
 		// shadow ever gets a rooms_by_user row read back (harmless otherwise).
@@ -391,14 +394,10 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 	// Role mentions count here as they do in create: the relay carries the role ids, and the
 	// members holding them are this instance's to work out.
 	notifyUserIDs := m.Mentions
-	var room *rooms.Room
 	var fromRoles []int64
-	if len(m.MentionRoles) > 0 {
-		if r, err := s.rooms.GetByID(ctx, roomID); err == nil && r != nil {
-			room = r
-			fromRoles = s.roleMentionHolders(ctx, room, m.SenderID, m.MentionRoles)
-			notifyUserIDs = append(append([]int64{}, m.Mentions...), fromRoles...)
-		}
+	if len(m.MentionRoles) > 0 && room != nil {
+		fromRoles = s.roleMentionHolders(ctx, room, m.SenderID, m.MentionRoles)
+		notifyUserIDs = append(append([]int64{}, m.Mentions...), fromRoles...)
 	}
 	var roleMentioned []int64
 	if notify := resolveMentionNotifySet(m.SenderID, participants, notifyUserIDs, m.MentionEveryone); len(notify) > 0 {
@@ -540,9 +539,9 @@ func (s *Service) DeleteFederated(ctx context.Context, roomID, msgID int64) erro
 				lastChanged = true
 				if len(prev) > 0 {
 					newLast = &prev[0].ID
-					_ = s.rooms.UpdateLastMessageID(ctx, roomID, fanout, prev[0].ID)
+					_ = s.rooms.UpdateLastMessageID(ctx, roomID, lastMessageParticipants(room, fanout), prev[0].ID)
 				} else {
-					_ = s.rooms.ClearLastMessageID(ctx, roomID, fanout)
+					_ = s.rooms.ClearLastMessageID(ctx, roomID, lastMessageParticipants(room, fanout))
 				}
 			}
 		}
@@ -1101,7 +1100,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	}
 	s.claimUploads(ctx, roomID, msgID, attachments)
 	timing.Mark(ctx, "msg_threads_uploads")
-	if err := s.rooms.UpdateLastMessageID(ctx, roomID, participants, msgID); err != nil {
+	if err := s.rooms.UpdateLastMessageID(ctx, roomID, lastMessageParticipants(room, participants), msgID); err != nil {
 		// non-fatal: message is stored
 	}
 	timing.Mark(ctx, "msg_last_message")
@@ -1532,9 +1531,9 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 			lastChanged = true
 			if len(prev) > 0 {
 				newLast = &prev[0].ID
-				_ = s.rooms.UpdateLastMessageID(ctx, roomID, fanout, prev[0].ID)
+				_ = s.rooms.UpdateLastMessageID(ctx, roomID, lastMessageParticipants(room, fanout), prev[0].ID)
 			} else {
-				_ = s.rooms.ClearLastMessageID(ctx, roomID, fanout)
+				_ = s.rooms.ClearLastMessageID(ctx, roomID, lastMessageParticipants(room, fanout))
 			}
 		}
 	}
@@ -1569,10 +1568,59 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 // that can never go away: the delete heals the read cursor down to a surviving message, so
 // opening the room acks nothing and the counter is never reset. Best-effort; a space @everyone
 // expands to the member set (fanout) exactly as message creation did when it incremented them.
+// lastMessageParticipants returns the user IDs whose rooms_by_user.last_message_id row
+// should be updated. PMs and group PMs sort their sidebar by rooms_by_user.last_message_id,
+// whereas space rooms (and their threads) read rooms.last_message_id directly — skipping
+// per-member fan-out turns O(members) ScyllaDB batches per space message into a single write.
+func lastMessageParticipants(room *rooms.Room, participants []int64) []int64 {
+	if room != nil && room.SpaceID != nil {
+		return nil
+	}
+	return participants
+}
+
+var (
+	rollbackPoolOnce sync.Once
+	rollbackPoolCh   chan func()
+)
+
+func enqueueRollback(fn func()) {
+	rollbackPoolOnce.Do(func() {
+		rollbackPoolCh = make(chan func(), 256)
+		for range 4 {
+			safego.Go("messages-rollback", func() {
+				for job := range rollbackPoolCh {
+					safego.Run("messages-rollback", job)
+				}
+			})
+		}
+	})
+	select {
+	case rollbackPoolCh <- fn:
+	default:
+		fn()
+	}
+}
+
 func (s *Service) rollbackDeletedMentions(ctx context.Context, room *rooms.Room, fanout []int64, msg *Message) {
 	if msg == nil {
 		return
 	}
+	if len(fanout) > 20 && room != nil {
+		roomCopy := *room
+		msgCopy := *msg
+		fanoutCopy := append([]int64(nil), fanout...)
+		enqueueRollback(func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			s.rollbackDeletedMentionsSync(bgCtx, &roomCopy, fanoutCopy, &msgCopy)
+		})
+		return
+	}
+	s.rollbackDeletedMentionsSync(ctx, room, fanout, msg)
+}
+
+func (s *Service) rollbackDeletedMentionsSync(ctx context.Context, room *rooms.Room, fanout []int64, msg *Message) {
 	notifyUserIDs := msg.Mentions
 	if fromRoles := s.roleMentionHolders(ctx, room, msg.SenderID, msg.MentionRoles); len(fromRoles) > 0 {
 		notifyUserIDs = append(append([]int64{}, msg.Mentions...), fromRoles...)

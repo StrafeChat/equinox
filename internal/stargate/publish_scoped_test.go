@@ -46,7 +46,15 @@ func (r *rawPubs) ProcessHook(redis.ProcessHook) redis.ProcessHook {
 }
 
 func (r *rawPubs) ProcessPipelineHook(redis.ProcessPipelineHook) redis.ProcessPipelineHook {
-	return func(context.Context, []redis.Cmder) error { return nil }
+	single := r.ProcessHook(nil)
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		for _, cmd := range cmds {
+			if err := single(ctx, cmd); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 // take returns what was published since the last take.

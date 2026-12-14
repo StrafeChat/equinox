@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/id"
@@ -68,6 +69,9 @@ type Service struct {
 	// runLater runs work that must not hold up the request that caused it; nil is
 	// safego.Go. Tests set it to run in place.
 	runLater func(func())
+	// snapFlight coalesces concurrent Snapshot rebuilds for the same space so a cache
+	// invalidation under load doesn't trigger a ScyllaDB stampede.
+	snapFlight singleflight.Group
 }
 
 // SetMemberRemovedHook is called after every removal of a member (kick, ban, leave); the

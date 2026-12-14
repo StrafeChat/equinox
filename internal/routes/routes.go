@@ -1,6 +1,7 @@
 package routes
 
 func SetupRoutes(d Deps) {
+	initLimiterStorage(d.Redis)
 	SetupMiscRoutes(d)
 	SetupAuthRoutes(d)
 	SetupInstanceRoutes(d)

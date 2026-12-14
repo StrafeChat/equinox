@@ -331,7 +331,7 @@ func (s *Service) CreateFromWebhook(ctx context.Context, in *WebhookSend) (*Mess
 		participants = s.spaceParticipants(ctx, room, nil)
 	}
 	s.claimUploads(ctx, room.ID, m.ID, attachments)
-	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, participants, m.ID)
+	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, lastMessageParticipants(room, participants), m.ID)
 	notifyUserIDs := users
 	var fromRoles []int64
 	if len(roles) > 0 && s.spaceAuth != nil {

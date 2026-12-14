@@ -76,14 +76,55 @@ func PublishToUserIn(ctx context.Context, rdb *redis.Client, userID int64, sc Sc
 	publishToUserScoped(ctx, rdb, userID, sc, eventType, scopedData(sc, data), region)
 }
 
-// PublishToUsersIn is PublishToUserIn for several users.
+// PublishToUsersIn is PublishToUserIn for several users, pipelined in chunks so large
+// private rooms don't pay one Redis round-trip per recipient.
 func PublishToUsersIn(ctx context.Context, rdb *redis.Client, userIDs []int64, sc Scope, eventType string, data interface{}, region string) {
-	if len(userIDs) == 0 {
+	if rdb == nil || len(userIDs) == 0 {
 		return
 	}
 	data = scopedData(sc, data) // one copy serves every recipient
-	for _, uid := range userIDs {
-		publishToUserScoped(ctx, rdb, uid, sc, eventType, data, region)
+	if len(userIDs) == 1 {
+		publishToUserScoped(ctx, rdb, userIDs[0], sc, eventType, data, region)
+		return
+	}
+	region = defaultRegion(region)
+	var scopeSpaceID, scopeRoomID string
+	if sc.SpaceID != 0 {
+		scopeSpaceID = id.Format(sc.SpaceID)
+	}
+	if sc.RoomID != 0 {
+		scopeRoomID = id.Format(sc.RoomID)
+	}
+	var subscribe []string
+	for _, sub := range sc.Subscribe {
+		if sub != 0 {
+			subscribe = append(subscribe, id.Format(sub))
+		}
+	}
+	for start := 0; start < len(userIDs); start += publishPipelineBatch {
+		end := min(start+publishPipelineBatch, len(userIDs))
+		pipe := rdb.Pipeline()
+		for _, uid := range userIDs[start:end] {
+			routeID := id.Format(uid)
+			raw, err := json.Marshal(RedisEnvelope{
+				Type:         eventType,
+				UserID:       routeID,
+				From:         0,
+				Data:         data,
+				Region:       region,
+				Scoped:       true,
+				ScopeSpaceID: scopeSpaceID,
+				ScopeRoomID:  scopeRoomID,
+				Subscribe:    subscribe,
+			})
+			if err != nil {
+				continue
+			}
+			pipe.Publish(ctx, redisChannel("user", routeID), raw)
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
+			logger.Err("stargate", err, map[string]any{"event": eventType, "batch": end - start})
+		}
 	}
 }
 

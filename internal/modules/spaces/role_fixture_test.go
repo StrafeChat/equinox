@@ -587,7 +587,15 @@ func (l *eventLog) ProcessHook(redis.ProcessHook) redis.ProcessHook {
 }
 
 func (l *eventLog) ProcessPipelineHook(redis.ProcessPipelineHook) redis.ProcessPipelineHook {
-	return func(context.Context, []redis.Cmder) error { return redis.Nil }
+	single := l.ProcessHook(nil)
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		for _, cmd := range cmds {
+			if err := single(ctx, cmd); err != nil && err != redis.Nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 // of is the events of one type, in the order they were published.

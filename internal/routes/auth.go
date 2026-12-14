@@ -109,6 +109,7 @@ func SetupAuthRoutes(d Deps) {
 		KeyGenerator: clientKey,
 		Max:          10,
 		Expiration:   time.Minute,
+		Storage:      nextLimiterStorage(),
 	})
 
 	// Challenge fetches happen on every registration page load and on every widget reset,
@@ -117,6 +118,7 @@ func SetupAuthRoutes(d Deps) {
 		KeyGenerator: clientKey,
 		Max:          30,
 		Expiration:   time.Minute,
+		Storage:      nextLimiterStorage(),
 	})
 
 	// Tighter than authLimiter: this is where a guessed TOTP/recovery code or a forged
@@ -127,6 +129,7 @@ func SetupAuthRoutes(d Deps) {
 		KeyGenerator: clientKey,
 		Max:          10,
 		Expiration:   time.Minute,
+		Storage:      nextLimiterStorage(),
 	})
 
 	// A banned network gets a 403 at the door of every auth endpoint - registering and
@@ -155,6 +158,7 @@ func SetupAuthRoutes(d Deps) {
 		KeyGenerator: clientKey,
 		Max:          5,
 		Expiration:   15 * time.Minute,
+		Storage:      nextLimiterStorage(),
 	})
 	r.Post("/email/verify", authLimiter, h.VerifyEmail)
 	r.Post("/password/forgot", emailRequestLimiter, h.ForgotPassword)

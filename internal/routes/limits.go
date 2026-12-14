@@ -1,31 +1,95 @@
 package routes
 
 import (
-	"github.com/StrafeChat/equinox/internal/federation"
+	"context"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/limiter"
+	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/federation"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 )
+
+var (
+	limiterRedis  atomic.Pointer[redis.Client]
+	limiterBucket atomic.Uint64
+)
+
+// initLimiterStorage wires Redis as the backing store for all route rate limiters so
+// counters are shared across API replicas and bounded in memory by Redis TTLs. Passing nil
+// (e.g. in unit tests) falls back to Fiber's in-process memory storage.
+func initLimiterStorage(rdb *redis.Client) {
+	limiterRedis.Store(rdb)
+}
+
+func nextLimiterStorage() fiber.Storage {
+	rdb := limiterRedis.Load()
+	if rdb == nil {
+		return nil
+	}
+	id := limiterBucket.Add(1)
+	return &redisLimiterStorage{
+		rdb:    rdb,
+		prefix: "equinox:rl:" + strconv.FormatUint(id, 10) + ":",
+	}
+}
+
+type redisLimiterStorage struct {
+	rdb    *redis.Client
+	prefix string
+}
+
+func (s *redisLimiterStorage) Get(key string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return s.GetWithContext(ctx, key)
+}
+
+func (s *redisLimiterStorage) GetWithContext(ctx context.Context, key string) ([]byte, error) {
+	val, err := s.rdb.Get(ctx, s.prefix+key).Bytes()
+	if err == redis.Nil {
+		return nil, nil
+	}
+	return val, err
+}
+
+func (s *redisLimiterStorage) Set(key string, val []byte, exp time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return s.SetWithContext(ctx, key, val, exp)
+}
+
+func (s *redisLimiterStorage) SetWithContext(ctx context.Context, key string, val []byte, exp time.Duration) error {
+	return s.rdb.Set(ctx, s.prefix+key, val, exp).Err()
+}
+
+func (s *redisLimiterStorage) Delete(key string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return s.DeleteWithContext(ctx, key)
+}
+
+func (s *redisLimiterStorage) DeleteWithContext(ctx context.Context, key string) error {
+	return s.rdb.Del(ctx, s.prefix+key).Err()
+}
+
+func (s *redisLimiterStorage) Reset() error                        { return nil }
+func (s *redisLimiterStorage) ResetWithContext(context.Context) error { return nil }
+func (s *redisLimiterStorage) Close() error                        { return nil }
 
 // perUserLimiter rate-limits a route per signed-in account (falling back to the client
 // address), so one account cannot flood an endpoint from many addresses and one NAT does not
 // throttle everyone behind it. Mount it after RequireAuth.
-//
-// This is the main brake on spam and automation: message sends, DM/group creation, friend
-// requests, space/invite/channel creation, joins, reactions and the expensive list/search
-// endpoints are all behind one. The windows are sized so a fast human never notices while a
-// script gets throttled within seconds. Counters are in-process (Fiber's default memory
-// storage): fine for the single API replica this deploys as - give the limiter a Redis
-// Storage before running several replicas, or each one counts separately.
 func perUserLimiter(max int, per time.Duration) fiber.Handler {
 	return limiter.New(limiter.Config{
 		Max:        max,
 		Expiration: per,
+		Storage:    nextLimiterStorage(),
 		KeyGenerator: func(c fiber.Ctx) string {
 			if u := auth.GetUser(c); u != nil {
 				return "u:" + strconv.FormatInt(u.ID, 10)
@@ -57,6 +121,7 @@ func perPeerLimiter(max int, per time.Duration) fiber.Handler {
 	return limiter.New(limiter.Config{
 		Max:        max,
 		Expiration: per,
+		Storage:    nextLimiterStorage(),
 		KeyGenerator: func(c fiber.Ctx) string {
 			if d := federation.RequesterDomain(c); d != "" {
 				return "peer:" + d
