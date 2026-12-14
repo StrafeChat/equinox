@@ -73,8 +73,12 @@ func (r *repo) TakeCode(ctx context.Context, codeHash string) (*codeRow, error) 
 	}
 	// Atomic single-use claim via LWT: two concurrent exchanges race here and at most one
 	// sees applied == true. If the delete fails, refuse to mint a token.
+	//
+	// MapScanCAS, not ScanCAS(): Scylla answers a conditional delete with [applied] AND the
+	// row it removed, so a bare ScanCAS() failed "not enough columns to scan into" on every
+	// successful claim - and every token exchange answered server_error.
 	applied, err := r.session.Session.Query("DELETE FROM oauth_codes WHERE code_hash = ? IF EXISTS", codeHash).
-		WithContext(ctx).ScanCAS()
+		WithContext(ctx).MapScanCAS(map[string]interface{}{})
 	if err != nil {
 		return nil, err
 	}
