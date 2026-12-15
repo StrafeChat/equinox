@@ -2,6 +2,7 @@ package users
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -20,9 +21,9 @@ import (
 // SetApplications enables the /applications/:id/bot/* profile endpoints.
 func (h *Handler) SetApplications(apps applications.Repository) { h.apps = apps }
 
-// botFor resolves the application in :id, checks the caller owns it and that it has a bot,
-// and loads the bot account. ok=false means the error response was already written.
-func (h *Handler) botFor(c fiber.Ctx) (*auth.User, bool) {
+// ownedApp resolves the application in :id and checks the caller owns it. ok=false means
+// the error response was already written.
+func (h *Handler) ownedApp(c fiber.Ctx) (*applications.Application, bool) {
 	user := auth.GetUser(c)
 	if user == nil {
 		_ = c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
@@ -51,6 +52,16 @@ func (h *Handler) botFor(c fiber.Ctx) (*auth.User, bool) {
 		_ = c.Status(http.StatusForbidden).JSON(fiber.Map{"error": applications.ErrNotOwner.Error()})
 		return nil, false
 	}
+	return app, true
+}
+
+// botFor resolves the application in :id, checks the caller owns it and that it has a bot,
+// and loads the bot account. ok=false means the error response was already written.
+func (h *Handler) botFor(c fiber.Ctx) (*auth.User, bool) {
+	app, ok := h.ownedApp(c)
+	if !ok {
+		return nil, false
+	}
 	if !app.HasBot() {
 		_ = c.Status(http.StatusNotFound).JSON(fiber.Map{"error": applications.ErrNoBot.Error()})
 		return nil, false
@@ -66,6 +77,31 @@ func (h *Handler) botFor(c fiber.Ctx) (*auth.User, bool) {
 		return nil, false
 	}
 	return bot, true
+}
+
+// PostApplicationIcon POST /applications/:id/icon (multipart "file"): the application's own
+// icon, shown on the consent screen and wherever the application (not its bot) is pictured.
+// Stored like an avatar, with the avatar size cap; answers {"icon": url}.
+func (h *Handler) PostApplicationIcon(c fiber.Ctx) error {
+	app, ok := h.ownedApp(c)
+	if !ok {
+		return nil
+	}
+	maxBytes := 0
+	if h.cfg != nil {
+		maxBytes = h.cfg.Nebula.AvatarMaxBytes
+	}
+	url := h.storeImage(c, "app-icons", app.ID, maxBytes)
+	if url == "" {
+		return nil
+	}
+	app.Icon = url
+	app.UpdatedAt = time.Now().UTC()
+	if err := h.apps.Update(c.Context(), app); err != nil {
+		logger.Err("users", err, map[string]any{"application_id": app.ID})
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+	}
+	return c.JSON(fiber.Map{"icon": url})
 }
 
 // BotProfileJSON is the bot's public profile, as the application endpoints return it.

@@ -6,6 +6,8 @@ package applications
 import (
 	"errors"
 	"time"
+
+	"github.com/StrafeChat/equinox/internal/modules/permissions"
 )
 
 const (
@@ -37,17 +39,20 @@ var (
 // A bot's user id is the application's id (its client_id), the way Discord does it: anyone
 // who sees the bot in a member list can build its install link without a lookup.
 type Application struct {
-	ID           int64     `db:"id" json:"id,string"`
-	OwnerID      int64     `db:"owner_id" json:"owner_id,string"`
-	Name         string    `db:"name" json:"name"`
-	Description  string    `db:"description" json:"description"`
-	Icon         string    `db:"icon" json:"icon"`
-	SecretHash   string    `db:"secret_hash" json:"-"`
-	BotUserID    int64     `db:"bot_user_id" json:"bot_user_id,omitempty,string"`
-	BotPublic    bool      `db:"bot_public" json:"bot_public"`
-	RedirectURIs []string  `db:"redirect_uris" json:"redirect_uris"`
-	CreatedAt    time.Time `db:"created_at" json:"created_at"`
-	UpdatedAt    time.Time `db:"updated_at" json:"updated_at"`
+	ID           int64    `db:"id" json:"id,string"`
+	OwnerID      int64    `db:"owner_id" json:"owner_id,string"`
+	Name         string   `db:"name" json:"name"`
+	Description  string   `db:"description" json:"description"`
+	Icon         string   `db:"icon" json:"icon"`
+	SecretHash   string   `db:"secret_hash" json:"-"`
+	BotUserID    int64    `db:"bot_user_id" json:"bot_user_id,omitempty,string"`
+	BotPublic    bool     `db:"bot_public" json:"bot_public"`
+	RedirectURIs []string `db:"redirect_uris" json:"redirect_uris"`
+	// InstallPermissions is what the bot asks for when someone adds it from inside the app
+	// (the developer's default install link); the consent screen still lets them uncheck any.
+	InstallPermissions int64     `db:"install_permissions" json:"install_permissions"`
+	CreatedAt          time.Time `db:"created_at" json:"created_at"`
+	UpdatedAt          time.Time `db:"updated_at" json:"updated_at"`
 }
 
 func (a *Application) HasBot() bool { return a.BotUserID != 0 }
@@ -59,4 +64,6 @@ type UpdateInput struct {
 	Icon         *string   `json:"icon"`
 	RedirectURIs *[]string `json:"redirect_uris"`
 	BotPublic    *bool     `json:"bot_public"`
+	// Written as a decimal string (bits 31 and up); a JSON number is the legacy 31-bit form.
+	InstallPermissions *permissions.Input `json:"install_permissions"`
 }

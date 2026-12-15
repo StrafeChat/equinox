@@ -88,6 +88,7 @@ func SetupUsersRoutes(d Deps) {
 	d.App.Patch("/applications/:id/bot", requireAuth, usersHandler.PatchBotProfile)
 	d.App.Post("/applications/:id/bot/avatar", requireAuth, perUserLimiter(10, time.Minute), usersHandler.PostBotAvatar)
 	d.App.Post("/applications/:id/bot/banner", requireAuth, perUserLimiter(10, time.Minute), usersHandler.PostBotBanner)
+	d.App.Post("/applications/:id/icon", requireAuth, perUserLimiter(10, time.Minute), usersHandler.PostApplicationIcon)
 
 	// The two endpoints an OAuth2 access token may call about the account. They are
 	// registered before the /users/@me group below so their scoped auth runs instead of

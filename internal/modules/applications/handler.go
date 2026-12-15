@@ -9,6 +9,7 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/permissions"
 )
 
 type Handler struct {
@@ -18,6 +19,9 @@ type Handler struct {
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
 func errorFor(c fiber.Ctx, err error) error {
+	if permissions.IsInputError(err) {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
 	switch err {
 	case ErrNotFound, ErrNoBot:
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
@@ -36,16 +40,17 @@ func errorFor(c fiber.Ctx, err error) error {
 // secret is never here. `bot` carries the bot account's public profile when one exists.
 func (h *Handler) appJSON(ctx context.Context, a *Application) fiber.Map {
 	m := fiber.Map{
-		"id":            id.Format(a.ID),
-		"client_id":     id.Format(a.ID),
-		"owner_id":      id.Format(a.OwnerID),
-		"name":          a.Name,
-		"description":   a.Description,
-		"icon":          a.Icon,
-		"redirect_uris": a.RedirectURIs,
-		"has_bot":       a.HasBot(),
-		"bot_public":    a.BotPublic,
-		"created_at":    a.CreatedAt,
+		"id":                  id.Format(a.ID),
+		"client_id":           id.Format(a.ID),
+		"owner_id":            id.Format(a.OwnerID),
+		"name":                a.Name,
+		"description":         a.Description,
+		"icon":                a.Icon,
+		"redirect_uris":       a.RedirectURIs,
+		"has_bot":             a.HasBot(),
+		"bot_public":          a.BotPublic,
+		"created_at":          a.CreatedAt,
+		"install_permissions": a.InstallPermissions,
 	}
 	if a.RedirectURIs == nil {
 		m["redirect_uris"] = []string{}
@@ -69,6 +74,8 @@ func PublicJSON(a *Application, bot *auth.User) fiber.Map {
 		"icon":        a.Icon,
 		"has_bot":     a.HasBot(),
 		"bot_public":  a.BotPublic,
+		// The permissions its "Add to Space" asks for (the developer's install settings).
+		"install_permissions": a.InstallPermissions,
 	}
 	if bot != nil {
 		m["bot"] = botJSON(bot)

@@ -123,6 +123,12 @@ func (s *Service) AuthorizeInfo(ctx context.Context, userID, clientID int64, red
 		return nil, err
 	}
 	view := &AuthorizeView{App: req.App, Scopes: req.Scopes, Bot: req.Bot, Permissions: req.Permissions}
+	// A bot link that asks for nothing (its profile's "Add to Space", Discover, a bare link)
+	// asks for what the developer set as the bot's default install permissions. Only the
+	// consent screen's suggestion: the approval still grants exactly what the person ticks.
+	if view.Bot != nil && perms == 0 && req.App != nil {
+		view.Permissions = req.App.InstallPermissions & permissions.AllSpace
+	}
 	if req.wantsBot() {
 		targets, err := s.installer.BotInstallTargets(ctx, userID)
 		if err != nil {

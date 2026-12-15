@@ -37,58 +37,17 @@ const (
 // USER_UPDATE. Shared by a person's own profile and by a bot's (edited by its owner). On
 // failure it has already written the error response and returns nil.
 func (h *Handler) uploadProfileImage(c fiber.Ctx, target *auth.User, kind profileImageKind) *auth.User {
-	if h.cfg == nil || strings.TrimSpace(h.cfg.Nebula.BaseURL) == "" || strings.TrimSpace(h.cfg.Nebula.UploadSecret) == "" {
-		_ = c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "image uploads are not configured"})
+	maxBytes := 0
+	if h.cfg != nil {
+		maxBytes = h.cfg.Nebula.AvatarMaxBytes
+		if kind == imageBanner && h.cfg.Nebula.BannerMaxBytes > 0 {
+			maxBytes = h.cfg.Nebula.BannerMaxBytes
+		}
+	}
+	url := h.storeImage(c, string(kind), target.ID, maxBytes)
+	if url == "" {
 		return nil
 	}
-	publicBase := strings.TrimRight(strings.TrimSpace(h.cfg.Nebula.PublicURL), "/")
-	if publicBase == "" {
-		publicBase = strings.TrimRight(strings.TrimSpace(h.cfg.Nebula.BaseURL), "/")
-	}
-	maxBytes := h.cfg.Nebula.AvatarMaxBytes
-	if kind == imageBanner && h.cfg.Nebula.BannerMaxBytes > 0 {
-		maxBytes = h.cfg.Nebula.BannerMaxBytes
-	}
-
-	fh, err := c.FormFile("file")
-	if err != nil || fh == nil {
-		_ = c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "missing file field"})
-		return nil
-	}
-	if fh.Size <= 0 || fh.Size > int64(maxBytes) {
-		_ = c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid file size"})
-		return nil
-	}
-	ext := strings.ToLower(path.Ext(fh.Filename))
-	if ext == "" {
-		ext = ".png"
-	}
-	mime := avatarMIME[ext]
-	if mime == "" {
-		_ = c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "unsupported image type (use jpg, png, gif, or webp)"})
-		return nil
-	}
-	src, err := fh.Open()
-	if err != nil {
-		_ = c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "could not read file"})
-		return nil
-	}
-	defer src.Close()
-
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		logger.Err("users", err, map[string]any{"user_id": target.ID})
-		_ = c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
-		return nil
-	}
-	key := string(kind) + "/" + id.Format(target.ID) + "/" + hex.EncodeToString(suffix[:]) + ext
-	if err := nebula.Put(c.Context(), h.cfg.Nebula.BaseURL, h.cfg.Nebula.UploadSecret, key, src, mime, fh.Size); err != nil {
-		logger.Err("users", err, map[string]any{"user_id": target.ID, "key": key})
-		_ = c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "could not store image"})
-		return nil
-	}
-
-	url := publicBase + "/v1/" + key
 	upd := &auth.ProfileUpdate{}
 	if kind == imageBanner {
 		upd.Banner = &url
@@ -107,6 +66,58 @@ func (h *Handler) uploadProfileImage(c fiber.Ctx, target *auth.User, kind profil
 	}
 	h.broadcastUserProfile(c.Context(), updated)
 	return updated
+}
+
+// storeImage takes the multipart "file" field (an image, at most maxBytes) and stores it on
+// Nebula under <prefix>/<owner id>/<random>.<ext>, returning its public URL. On failure it
+// has already written the error response and returns "".
+func (h *Handler) storeImage(c fiber.Ctx, prefix string, ownerID int64, maxBytes int) string {
+	if h.cfg == nil || strings.TrimSpace(h.cfg.Nebula.BaseURL) == "" || strings.TrimSpace(h.cfg.Nebula.UploadSecret) == "" {
+		_ = c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "image uploads are not configured"})
+		return ""
+	}
+	publicBase := strings.TrimRight(strings.TrimSpace(h.cfg.Nebula.PublicURL), "/")
+	if publicBase == "" {
+		publicBase = strings.TrimRight(strings.TrimSpace(h.cfg.Nebula.BaseURL), "/")
+	}
+	fh, err := c.FormFile("file")
+	if err != nil || fh == nil {
+		_ = c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "missing file field"})
+		return ""
+	}
+	if fh.Size <= 0 || fh.Size > int64(maxBytes) {
+		_ = c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid file size"})
+		return ""
+	}
+	ext := strings.ToLower(path.Ext(fh.Filename))
+	if ext == "" {
+		ext = ".png"
+	}
+	mime := avatarMIME[ext]
+	if mime == "" {
+		_ = c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "unsupported image type (use jpg, png, gif, or webp)"})
+		return ""
+	}
+	src, err := fh.Open()
+	if err != nil {
+		_ = c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "could not read file"})
+		return ""
+	}
+	defer src.Close()
+
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		logger.Err("users", err, map[string]any{"owner_id": ownerID})
+		_ = c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+		return ""
+	}
+	key := prefix + "/" + id.Format(ownerID) + "/" + hex.EncodeToString(suffix[:]) + ext
+	if err := nebula.Put(c.Context(), h.cfg.Nebula.BaseURL, h.cfg.Nebula.UploadSecret, key, src, mime, fh.Size); err != nil {
+		logger.Err("users", err, map[string]any{"owner_id": ownerID, "key": key})
+		_ = c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "could not store image"})
+		return ""
+	}
+	return publicBase + "/v1/" + key
 }
 
 // ownProfileJSON is the self view returned by the profile endpoints.

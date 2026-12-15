@@ -14,6 +14,7 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/stargate"
 	"github.com/redis/go-redis/v9"
 )
@@ -193,6 +194,13 @@ func (s *Service) Update(ctx context.Context, actorID, appID int64, in UpdateInp
 	}
 	if in.BotPublic != nil {
 		a.BotPublic = *in.BotPublic
+	}
+	if in.InstallPermissions != nil {
+		v := in.InstallPermissions.Resolve(a.InstallPermissions)
+		if err := permissions.CheckKnown(v); err != nil {
+			return nil, err
+		}
+		a.InstallPermissions = v & permissions.AllSpace
 	}
 	a.UpdatedAt = time.Now().UTC()
 	if err := s.repo.Update(ctx, a); err != nil {
