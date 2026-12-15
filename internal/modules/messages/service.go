@@ -717,6 +717,23 @@ func roomE2EEOff(room *rooms.Room) bool {
 		((room.Type == rooms.TypeSpaceText || room.Type == rooms.TypeSpaceVoice || room.Type == rooms.TypeThread) && (room.E2EEEnabled == nil || !*room.E2EEEnabled))
 }
 
+// roomBody is the one body a room keeps: the ciphertext in an end-to-end encrypted room,
+// the plaintext otherwise. A write to a room hosted elsewhere forwards only that, as a local
+// write stores only that: a client that also sent the plaintext into an encrypted room must
+// not have it carried to another operator's server, which would never store it anyway.
+func roomBody(room *rooms.Room, plaintext, ciphertext string) (string, string) {
+	if roomE2EEOff(room) {
+		return plaintext, ""
+	}
+	return "", ciphertext
+}
+
+// strayBody reports whether a write carries a body its room does not keep (roomBody).
+func strayBody(room *rooms.Room, plaintext, ciphertext string) bool {
+	p, c := roomBody(room, plaintext, ciphertext)
+	return p != plaintext || c != ciphertext
+}
+
 // enforceSlowmode applies a space text room's slowmode to the sender: one message per
 // SlowmodeSeconds, except for members who may manage messages or manage rooms, the two
 // permissions Discord exempts. The window is a Redis key that expires on its own.
@@ -981,12 +998,13 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		// checks (slowmode, @everyone, bans) and tells every instance, this one included. It
 		// gets the embeds in their stored form: an attachment:// means nothing over there.
 		fwd := in
-		if hasEmbeds || snap != nil {
+		if hasEmbeds || snap != nil || strayBody(room, in.Plaintext, in.Ciphertext) {
 			cp := *in
 			if hasEmbeds {
 				cp.Embeds = EmbedList{Set: true, List: embeds}
 			}
 			cp.Snapshot, cp.Reference = snap, fref
+			cp.Plaintext, cp.Ciphertext = roomBody(room, in.Plaintext, in.Ciphertext)
 			fwd = &cp
 		}
 		m, err := s.federator.CreateRemote(ctx, origin, room, userID, fwd, attachments)
@@ -1370,6 +1388,11 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 		// The origin gets the embeds in their stored form. An attachment:// names one of the
 		// message's files, which the copy relayed here lists as the origin does.
 		fwd := in
+		if strayBody(room, in.Plaintext, in.Ciphertext) {
+			cp := *in
+			cp.Plaintext, cp.Ciphertext = roomBody(room, in.Plaintext, in.Ciphertext)
+			fwd = &cp
+		}
 		if hasEmbeds {
 			var files []Attachment
 			if local, gerr := s.repo.GetByID(ctx, roomID, msgID); gerr == nil && local != nil {
@@ -1379,7 +1402,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 			if nerr != nil {
 				return nil, nerr
 			}
-			cp := *in
+			cp := *fwd
 			cp.Embeds = EmbedList{Set: true, List: embeds}
 			fwd = &cp
 		}
