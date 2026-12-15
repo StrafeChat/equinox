@@ -24,7 +24,7 @@ FROM alpine:3.24
 
 WORKDIR /app
 
-RUN apk add --no-cache ca-certificates && update-ca-certificates
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates && update-ca-certificates
 
 COPY --from=build /app/api /app/stargate /app/migrate /app/pushgateway /app/
 COPY --from=build /app/migrations /app/migrations
