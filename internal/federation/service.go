@@ -69,6 +69,10 @@ type Service struct {
 	outboxCtx context.Context
 	// deliver hands one relay to a peer: the signed client in production, a stub in tests.
 	deliver func(ctx context.Context, domain, method, path string, body any) error
+	// outboxLeaseTTL and outboxLeaseFor replace the outbox lease's length and the lease
+	// itself in tests; zero and nil mean outboxLeaseTTL and the peer's cluster.Lease.
+	outboxLeaseTTL time.Duration
+	outboxLeaseFor func(domain string) outboxLease
 }
 
 // outboxDepth bounds each peer's in-memory queue of ephemeral relays; beyond it they are

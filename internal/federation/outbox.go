@@ -30,10 +30,19 @@ import (
 // presence, which is ephemeral, but nothing assumes it stays that way) and wakes the API
 // over Redis. With several API replicas, each peer's entries are drained by one of them at a
 // time: its worker holds the peer's lease (internal/cluster) while it sends, and lets it go
-// when the queue is empty, so the next wake-up may land anywhere. Healthy owners serialize
-// sends. A suspended sender or a lost HTTP reply can still cause duplicate or late delivery
-// after a takeover; receivers need idempotence and causal recovery. A lease alone cannot
-// guarantee exactly-once delivery or ordering across a process suspension.
+// when the queue is empty, so the next wake-up may land anywhere.
+//
+// A lease alone does not keep the order through a stall. A worker that pauses (GC, a hung
+// network, SIGSTOP) longer than the lease comes back to a peer another replica has served
+// since, holding a batch it read before the takeover. So the worker acts only as a
+// continuous owner (ownOutbox): before each send and before each delete it renews the lease
+// with a check that fails if the lease lapsed even for a moment, and it gives each send a
+// deadline that ends well before the lease could go to someone else. A worker that lost the
+// lease drops its batch unsent and undeleted and starts over from the store, as whoever
+// holds the lease does. What remains is a request already handed to the network when its
+// sender stalled: it can still reach the peer after the new owner's sends (a duplicate, or an
+// old relay late), no later than the peer's clock-skew window on signed requests. Receivers
+// are idempotent for that reason.
 
 const (
 	outboxTTL         = 7 * 24 * time.Hour // an entry nobody could deliver in this time is dropped
@@ -47,6 +56,32 @@ const (
 	// holder that died to let go.
 	outboxLeaseTTL = time.Minute
 )
+
+// outboxLease is the peer's cluster.Lease, an interface so tests can take it away.
+type outboxLease interface {
+	Acquire(ctx context.Context) (bool, error)
+	Renew(ctx context.Context) (bool, error)
+	HeldUntil() time.Time
+	Release(ctx context.Context)
+}
+
+func (s *Service) leaseTTL() time.Duration {
+	if s.outboxLeaseTTL > 0 {
+		return s.outboxLeaseTTL
+	}
+	return outboxLeaseTTL
+}
+
+func (s *Service) newOutboxLease(domain string) outboxLease {
+	if s.outboxLeaseFor != nil {
+		return s.outboxLeaseFor(domain)
+	}
+	prefix := ""
+	if s.cfg != nil {
+		prefix = s.cfg.Database.Redis.CachePrefix
+	}
+	return cluster.NewLease(s.redis, prefix, "federation:outbox:"+domain, s.leaseTTL())
+}
 
 // ephemeralPath reports whether a relay to this path is worth nothing once stale.
 func ephemeralPath(path string) bool {
@@ -204,11 +239,7 @@ func (s *Service) runOutbox(ctx context.Context, domain string, ob *peerOutbox) 
 	delay := outboxMinDelay
 	idle := time.NewTimer(outboxPoll)
 	defer idle.Stop()
-	prefix := ""
-	if s.cfg != nil {
-		prefix = s.cfg.Database.Redis.CachePrefix
-	}
-	lease := cluster.NewLease(s.redis, prefix, "federation:outbox:"+domain, outboxLeaseTTL)
+	lease := s.newOutboxLease(domain)
 	defer lease.Release(context.Background())
 	wait := func(d time.Duration) bool {
 		if !idle.Stop() {
@@ -231,7 +262,7 @@ func (s *Service) runOutbox(ctx context.Context, domain string, ob *peerOutbox) 
 			return
 		}
 		if !s.holdOutbox(ctx, lease, domain) {
-			if !wait(outboxLeaseTTL) {
+			if !wait(s.leaseTTL()) {
 				return
 			}
 			continue
@@ -254,18 +285,31 @@ func (s *Service) runOutbox(ctx context.Context, domain string, ob *peerOutbox) 
 			}
 			continue
 		}
+		lost := false
 		for i := range entries {
 			e := &entries[i]
-			if i > 0 && !s.holdOutbox(ctx, lease, domain) {
-				break // another replica took the peer over; it starts from the head
+			// The first entry too: the worker may have stalled while it listed them.
+			end, ok := s.ownOutbox(ctx, lease, domain)
+			if !ok {
+				// The batch may be stale; whoever holds the peer starts from the head. A pause
+				// first, so a lease that keeps lapsing cannot turn this into a busy loop.
+				lost = true
+				break
 			}
-			err := s.deliverEntry(ctx, domain, e)
-			if err == nil {
-				s.finishEntry(ctx, domain, e, nil)
-				delay = outboxMinDelay
-				continue
-			}
-			if permanentRelayError(err) {
+			dctx, cancel := context.WithDeadline(ctx, end)
+			err := s.deliver(dctx, domain, e.Method, e.Path, json.RawMessage(e.Body))
+			cancel()
+			if err == nil || permanentRelayError(err) {
+				// The peer answered. Still the owner, so nobody else sent anything meanwhile
+				// and the answer is in order; if not, leave the entry to the new owner, which
+				// may send it again (a duplicate) but never after something newer.
+				if _, ok := s.ownOutbox(ctx, lease, domain); !ok {
+					lost = true
+					break
+				}
+				if err == nil {
+					delay = outboxMinDelay
+				}
 				s.finishEntry(ctx, domain, e, err)
 				continue
 			}
@@ -277,12 +321,16 @@ func (s *Service) runOutbox(ctx context.Context, domain string, ob *peerOutbox) 
 			delay = nextDelay(delay)
 			break
 		}
+		if lost && !sleepCtx(ctx, jitter(outboxMinDelay)) {
+			return
+		}
 	}
 }
 
-// holdOutbox takes or renews the peer's lease. Without confirmed ownership the worker
-// must wait; delivery retries after Redis recovers.
-func (s *Service) holdOutbox(ctx context.Context, lease *cluster.Lease, domain string) bool {
+// holdOutbox takes or renews the peer's lease before the worker reads the queue. Without
+// confirmed ownership the worker waits: a Redis that cannot answer stops delivery rather than
+// risk two replicas sending to one peer, and the queue goes out once Redis is back.
+func (s *Service) holdOutbox(ctx context.Context, lease outboxLease, domain string) bool {
 	ok, err := lease.Acquire(ctx)
 	if err != nil {
 		logger.Warn("federation", "outbox lease for %s unavailable (%v); waiting", domain, err)
@@ -291,10 +339,32 @@ func (s *Service) holdOutbox(ctx context.Context, lease *cluster.Lease, domain s
 	return ok
 }
 
-func (s *Service) deliverEntry(ctx context.Context, domain string, e *OutboxEntry) error {
-	dctx, cancel := context.WithTimeout(ctx, outboxSendTimeout)
-	defer cancel()
-	return s.deliver(dctx, domain, e.Method, e.Path, json.RawMessage(e.Body))
+// ownOutbox confirms the worker has held the peer's lease without a break since it read its
+// batch, and returns when a send must be over by: outboxSendTimeout from now, cut short so
+// that it ends a margin (a sixth of the lease, for clocks that disagree on how long a second
+// is) before Redis could hand the lease to another replica. A renewal that fails, errs, or
+// leaves too little time means the worker must stop acting on what it read.
+func (s *Service) ownOutbox(ctx context.Context, lease outboxLease, domain string) (time.Time, bool) {
+	ok, err := lease.Renew(ctx)
+	if err != nil {
+		logger.Warn("federation", "outbox lease for %s unavailable (%v); waiting", domain, err)
+	}
+	if !ok {
+		return time.Time{}, false
+	}
+	return sendDeadline(time.Now(), lease.HeldUntil(), s.leaseTTL())
+}
+
+// sendDeadline is when a send started now must be over: outboxSendTimeout from now, or a
+// sixth of the lease before heldUntil if that comes first. ok is false when less than
+// outboxMinDelay (or a sixth of a shorter lease) would be left, which only a renewal that
+// itself stalled can cause.
+func sendDeadline(now, heldUntil time.Time, ttl time.Duration) (time.Time, bool) {
+	end := heldUntil.Add(-ttl / 6)
+	if d := now.Add(outboxSendTimeout); d.Before(end) {
+		end = d
+	}
+	return end, end.Sub(now) >= min(outboxMinDelay, ttl/6)
 }
 
 // finishEntry removes an entry the peer took, or one it refused for good (which still

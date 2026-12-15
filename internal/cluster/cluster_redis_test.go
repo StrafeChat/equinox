@@ -94,6 +94,71 @@ func TestLeaseIsExclusive(t *testing.T) {
 	}
 }
 
+// A holder that stalled past the ttl must not be able to carry on as if nothing happened,
+// even when the lease is free again by the time it looks: Renew fails on any lapse, and
+// HeldUntil never runs past what Redis granted.
+func TestLeaseRenewRequiresContinuousOwnership(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	const ttl = 300 * time.Millisecond
+	a := NewLease(rdb, testPrefix, "peer", ttl)
+	b := NewLease(rdb, testPrefix, "peer", ttl)
+
+	if ok, _ := a.Renew(ctx); ok {
+		t.Fatal("renewed a lease never taken")
+	}
+	before := time.Now()
+	if ok, err := a.Acquire(ctx); err != nil || !ok {
+		t.Fatalf("A acquire: %v %v", ok, err)
+	}
+	if u := a.HeldUntil(); u.IsZero() || u.After(time.Now().Add(ttl)) || u.Before(before.Add(ttl)) {
+		t.Fatalf("held until %v, acquired between %v and now, ttl %v", u, before, ttl)
+	}
+	if ok, err := a.Renew(ctx); err != nil || !ok {
+		t.Fatalf("A could not renew its own lease: %v %v", ok, err)
+	}
+	if pttl := rdb.PTTL(ctx, testPrefix+"cluster:lease:peer").Val(); pttl <= 0 || pttl > ttl {
+		t.Fatalf("renewed lease has %v left", pttl)
+	}
+
+	// A stalls; the lease lapses with nobody taking it. Free again, but not A's to renew.
+	time.Sleep(ttl + 100*time.Millisecond)
+	if ok, _ := a.Renew(ctx); ok {
+		t.Fatal("A renewed a lease that lapsed")
+	}
+	if !a.HeldUntil().IsZero() {
+		t.Fatal("a failed renewal left a HeldUntil")
+	}
+
+	// A takes it again, stalls, B takes over and lets go: A still cannot renew.
+	if ok, _ := a.Acquire(ctx); !ok {
+		t.Fatal("A could not take a free lease")
+	}
+	time.Sleep(ttl + 100*time.Millisecond)
+	if ok, _ := b.Acquire(ctx); !ok {
+		t.Fatal("B could not take the lapsed lease")
+	}
+	if ok, _ := a.Renew(ctx); ok {
+		t.Fatal("A renewed a lease B holds")
+	}
+	b.Release(ctx)
+	if ok, _ := a.Renew(ctx); ok {
+		t.Fatal("A renewed a lease after B's turn")
+	}
+	if ok, _ := b.Acquire(ctx); !ok {
+		t.Fatal("B could not take the free lease")
+	}
+	b.Release(ctx)
+	if !b.HeldUntil().IsZero() {
+		t.Fatal("a released lease kept its HeldUntil")
+	}
+
+	solo := NewLease(nil, testPrefix, "peer", ttl)
+	if ok, err := solo.Renew(ctx); !ok || err != nil || solo.HeldUntil().IsZero() {
+		t.Fatal("without Redis the only process always holds the lease")
+	}
+}
+
 func TestSnowflakeRangeGivesEachProcessItsOwn(t *testing.T) {
 	rdb := testRedis(t)
 	ctx, cancel := context.WithCancel(context.Background())

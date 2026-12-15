@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -34,11 +35,20 @@ func Claim(ctx context.Context, rdb *redis.Client, prefix, job string, every tim
 // Lease is exclusive ownership of something, held by one process at a time and renewed
 // while it works on it. The holder must renew more often than ttl; a lease it failed to
 // renew may already be another process's.
+//
+// Redis can only say who holds the lease at the moment it answers. A process that stalls
+// (a GC pause, a hung network, SIGSTOP) can resume believing it still holds a lease that
+// expired and went to someone else meanwhile, so work that must not overlap checks two
+// things: Renew, which succeeds only if the lease stayed ours without a gap, and HeldUntil,
+// the local clock's conservative bound on when Redis will let it go.
 type Lease struct {
 	rdb   *redis.Client
 	key   string
 	ttl   time.Duration
 	token string
+
+	mu    sync.Mutex
+	until time.Time // zero unless the last Acquire or Renew succeeded
 }
 
 // NewLease names a lease; nothing is taken until Acquire.
@@ -56,6 +66,17 @@ end
 return 0
 `)
 
+// KEYS: 1 lease. ARGV: 1 token, 2 ttl ms. Extends the lease only while it is still ours: one
+// that lapsed, even if nobody took it since, is not renewed, so a holder can tell its
+// ownership was continuous.
+var leaseRenewScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  redis.call('PEXPIRE', KEYS[1], ARGV[2])
+  return 1
+end
+return 0
+`)
+
 // KEYS: 1 lease. ARGV: 1 token. Frees the lease only if it is ours.
 var leaseReleaseScript = redis.NewScript(`
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
@@ -65,16 +86,62 @@ return 0
 // Acquire takes the lease, or renews it when this process holds it already. Without Redis
 // it always succeeds. An error leaves the caller to decide; it holds nothing it knows of.
 func (l *Lease) Acquire(ctx context.Context) (bool, error) {
-	if l == nil || l.rdb == nil {
+	return l.run(ctx, leaseAcquireScript)
+}
+
+// Renew extends a lease this process has held without interruption since its last Acquire
+// or Renew. It fails when the lease lapsed in between, even if it is free again: whatever
+// the holder learned while it held the lease may be stale by now, and it must start over
+// from Acquire. Without Redis it always succeeds.
+func (l *Lease) Renew(ctx context.Context) (bool, error) {
+	return l.run(ctx, leaseRenewScript)
+}
+
+func (l *Lease) run(ctx context.Context, script *redis.Script) (bool, error) {
+	if l == nil {
 		return true, nil
 	}
-	n, err := leaseAcquireScript.Run(ctx, l.rdb, []string{l.key}, l.token, l.ttl.Milliseconds()).Int()
-	return n == 1, err
+	// Measured from before the request: Redis starts the ttl when it runs the script, which
+	// is no earlier than this, so the bound errs towards letting go too soon.
+	start := time.Now()
+	ok, err := true, error(nil)
+	if l.rdb != nil {
+		var n int
+		n, err = script.Run(ctx, l.rdb, []string{l.key}, l.token, l.ttl.Milliseconds()).Int()
+		ok = err == nil && n == 1
+	}
+	l.mu.Lock()
+	if ok {
+		l.until = start.Add(l.ttl)
+	} else {
+		l.until = time.Time{}
+	}
+	l.mu.Unlock()
+	return ok, err
+}
+
+// HeldUntil is when the lease may next go to another process, by this process's clock: the
+// moment before its last successful Acquire or Renew was sent, plus the ttl. Zero when the
+// last attempt failed or the lease was released. Without Redis it is still ttl from the last
+// Acquire or Renew, so a caller can bound its work the same way either way.
+func (l *Lease) HeldUntil() time.Time {
+	if l == nil {
+		return time.Time{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.until
 }
 
 // Release gives the lease up if this process holds it.
 func (l *Lease) Release(ctx context.Context) {
-	if l == nil || l.rdb == nil {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.until = time.Time{}
+	l.mu.Unlock()
+	if l.rdb == nil {
 		return
 	}
 	_ = leaseReleaseScript.Run(ctx, l.rdb, []string{l.key}, l.token).Err()
