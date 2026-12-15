@@ -35,8 +35,8 @@ jobs:
       - name: Start disposable Scylla, two Redis servers and LiveKit
         run: |
           # One Redis per instance: pub/sub channels are server-wide, not per database.
-          docker run -d --name fed-redis-a -p 127.0.0.1:6391:6379 redis:7-alpine
-          docker run -d --name fed-redis-b -p 127.0.0.1:6392:6379 redis:7-alpine
+          docker run -d --name fed-redis-a -p 127.0.0.1:6391:6379 redis:7-alpine redis-server --appendonly yes --appendfsync always --maxmemory-policy noeviction
+          docker run -d --name fed-redis-b -p 127.0.0.1:6392:6379 redis:7-alpine redis-server --appendonly yes --appendfsync always --maxmemory-policy noeviction
           docker run -d --name fed-livekit --network host \
             -e LIVEKIT_CONFIG="$(printf 'port: 7880\nbind_addresses: [127.0.0.1]\nrtc:\n  tcp_port: 7881\n  port_range_start: 50000\n  port_range_end: 50100\n  use_external_ip: false\nkeys:\n  %s: %s\n' "$LIVEKIT_API_KEY" "$LIVEKIT_API_SECRET")" \
             livekit/livekit-server:v1.13
