@@ -163,12 +163,11 @@ func TestVisibilityAnswersAgree(t *testing.T) {
 	}
 }
 
-// A snapshot cached a moment before a room existed knows nothing of it. Read as a room with no
-// overrides, a new private thread would be listed for everyone until the snapshot expired.
-func TestVisibleSpaceRoomsWaitsForTheSnapshotToCatchUp(t *testing.T) {
+// A new request must see a newly created private thread without waiting for a cache TTL.
+func TestVisibleSpaceRoomsReadsCurrentPrivateThread(t *testing.T) {
 	w := privateWorld(t)
 	ctx := context.Background()
-	if _, err := w.svc.Snapshot(ctx, rfSpace); err != nil { // the stale copy, cached
+	if _, err := w.svc.Snapshot(ctx, rfSpace); err != nil {
 		t.Fatal(err)
 	}
 	const fresh = 1099
@@ -178,17 +177,10 @@ func TestVisibleSpaceRoomsWaitsForTheSnapshotToCatchUp(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if slices.ContainsFunc(list, func(r *rooms.Room) bool { return r.ID == fresh }) {
-			t.Errorf("user %d was shown a room the snapshot has not seen", user)
+		found := slices.ContainsFunc(list, func(r *rooms.Room) bool { return r.ID == fresh })
+		if found != (user == rfOwnerID) {
+			t.Errorf("user %d sees private thread: %v", user, found)
 		}
-	}
-	w.svc.invalidateSnapshot(ctx, rfSpace)
-	list, _, err := w.svc.VisibleSpaceRooms(ctx, rfOwnerID, rfSpace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(list, func(r *rooms.Room) bool { return r.ID == fresh }) {
-		t.Error("the room stayed hidden after the snapshot was rebuilt")
 	}
 }
 

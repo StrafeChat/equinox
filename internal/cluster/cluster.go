@@ -17,8 +17,7 @@ import (
 // first process to ask in a round gets it, the rest skip it. every is the job's interval;
 // the claim lapses a little before the next round, so a process that died mid-run never
 // keeps the job from the others for more than one round. Without Redis, or when Redis
-// cannot answer, the answer is yes: a job run twice must already be harmless, a job not
-// run at all is not.
+// cannot answer, skip the round: a dependency outage must not run it on every replica.
 func Claim(ctx context.Context, rdb *redis.Client, prefix, job string, every time.Duration) bool {
 	if rdb == nil {
 		return true
@@ -28,7 +27,7 @@ func Claim(ctx context.Context, rdb *redis.Client, prefix, job string, every tim
 		ttl = time.Second
 	}
 	ok, err := rdb.SetNX(ctx, prefix+"cluster:job:"+job, token(), ttl).Result()
-	return err != nil || ok
+	return err == nil && ok
 }
 
 // Lease is exclusive ownership of something, held by one process at a time and renewed

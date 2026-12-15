@@ -74,11 +74,16 @@ func (s *Service) RequireInstance() fiber.Handler {
 		if !ok {
 			return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "invalid federation signature"})
 		}
-		if s.redis != nil {
-			set, rerr := s.redis.SetNX(ctx, "fed:nonce:"+domain+":"+nonce, "1", 2*MaxClockSkewSeconds*time.Second).Result()
-			if rerr == nil && !set {
-				return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "replayed request"})
-			}
+		if s.redis == nil {
+			return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "replay protection unavailable"})
+		}
+		set, rerr := s.redis.SetNX(ctx, "fed:nonce:"+domain+":"+nonce, "1", 2*MaxClockSkewSeconds*time.Second).Result()
+		if rerr != nil {
+			logger.Err("federation", rerr, map[string]any{"peer": domain, "stage": "nonce"})
+			return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "replay protection unavailable"})
+		}
+		if !set {
+			return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "replayed request"})
 		}
 		c.Locals(localsKeyDomain, domain)
 		return c.Next()

@@ -25,3 +25,21 @@ ENV_FILE=.env.other go run ./cmd/migrate
 ```
 
 The Docker deployment in `deploy/` runs the same command before starting the API.
+
+## Candidate identity and Redis requirements
+
+The component version is committed in `internal/buildinfo/VERSION`. API discovery reports
+that version and a Git revision (with `+dirty` for local modifications). Container source
+archives can pass `--build-arg VCS_REF=<full-commit>`; Git contexts retain their metadata in
+build stages. An unknown revision is not acceptable for a release artifact.
+
+API IDs are reserved in Redis with node ownership and a persistent per-node clock. Redis
+must use `maxmemory-policy noeviction`, `appendonly yes` and `appendfsync always`; startup
+checks these settings. Each ID requires a round trip and durable write. Redis failure
+refuses new IDs; there is no local fallback. Standalone durable Redis is supported;
+asynchronous replica failover is not an ID authority. Never clear the clock keys while
+writers are live, and include Redis in consistent backup/restore procedures.
+
+Permission snapshots are read from Scylla per operation. Upgrade every API and Stargate
+process together: older nodes retain the permission cache race. See the deploy repository's
+release progress and upgrade notes before using this candidate.

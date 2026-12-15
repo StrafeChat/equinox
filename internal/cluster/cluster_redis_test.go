@@ -2,8 +2,10 @@ package cluster
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -167,5 +169,94 @@ func TestParseSnowflakeRange(t *testing.T) {
 		if (err == nil) != ok {
 			t.Errorf("%q: err=%v", raw, err)
 		}
+	}
+}
+
+func TestSnowflakeReservationSurvivesHandoffAndRejectsOldOwner(t *testing.T) {
+	rdb := testRedis(t)
+	ctx := context.Background()
+	leaseKey := testPrefix + "lease"
+	clockKey := testPrefix + "clock"
+	allocate := func(owner string) ([]int64, error) {
+		return snowflakeNextScript.Run(ctx, rdb, []string{leaseKey, clockKey}, owner, 30000).Int64Slice()
+	}
+	rdb.Set(ctx, leaseKey, "a", time.Minute)
+	// Force the clock ahead of wall time so resetting a process-local sequence would collide.
+	ms := time.Now().Add(time.Hour).UnixMilli()
+	rdb.HSet(ctx, clockKey, "ms", ms, "seq", 41)
+	a, err := allocate("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rdb.Set(ctx, leaseKey, "b", time.Minute)
+	if _, err := allocate("a"); err == nil {
+		t.Fatal("old owner reserved after takeover")
+	}
+	b, err := allocate("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a[0] != ms || a[1] != 42 || b[0] != ms || b[1] != 43 {
+		t.Fatalf("sequence reset: %v -> %v", a, b)
+	}
+	rdb.HSet(ctx, clockKey, "ms", ms, "seq", 4095)
+	c, err := allocate("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c[0] != ms+1 || c[1] != 0 {
+		t.Fatalf("overflow: %v", c)
+	}
+	rdb.Del(ctx, leaseKey)
+	if _, err := allocate("b"); err == nil {
+		t.Fatal("missing lease allowed an ID")
+	}
+}
+
+func TestSnowflakeDoesNotStartUnleasedWhenRedisFails(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 10 * time.Millisecond})
+	defer rdb.Close()
+	if _, err := InitSnowflake(context.Background(), rdb, testPrefix, SnowflakeNodes{Fixed: 7}); err == nil {
+		t.Fatal("started without ownership")
+	}
+}
+
+func TestConcurrentSnowflakeReservationsAreUnique(t *testing.T) {
+	rdb := testRedis(t)
+	ctx := context.Background()
+	leaseKey, clockKey := testPrefix+"lease", testPrefix+"clock"
+	rdb.Set(ctx, leaseKey, "owner", time.Minute)
+	values := make(chan string, 512)
+	errors := make(chan error, 8)
+	var wg sync.WaitGroup
+	for worker := 0; worker < 8; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 64; i++ {
+				parts, err := snowflakeNextScript.Run(ctx, rdb, []string{leaseKey, clockKey}, "owner", 30000).Int64Slice()
+				if err != nil {
+					errors <- err
+					return
+				}
+				values <- fmt.Sprint(parts)
+			}
+		}()
+	}
+	wg.Wait()
+	close(values)
+	close(errors)
+	for err := range errors {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for value := range values {
+		if seen[value] {
+			t.Fatalf("duplicate reservation %s", value)
+		}
+		seen[value] = true
+	}
+	if len(seen) != 512 {
+		t.Fatalf("reserved %d IDs", len(seen))
 	}
 }

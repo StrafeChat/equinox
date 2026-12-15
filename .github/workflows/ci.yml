@@ -1,0 +1,65 @@
+name: CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: true
+      - name: Verify version tag
+        run: |
+          version=$(tr -d '\r\n' < internal/buildinfo/VERSION)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: go build ./cmd/...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLUSTER_TEST_REDIS: redis://127.0.0.1:6379/1
+      STARGATE_TEST_REDIS: redis://127.0.0.1:6379/2
+      PUSH_TEST_REDIS: redis://127.0.0.1:6379/3
+      AUTH_TEST_REDIS: redis://127.0.0.1:6379/4
+      WEBHOOKS_TEST_REDIS: redis://127.0.0.1:6379/5
+      AUTH_TEST_SCYLLA: 127.0.0.1:9042
+      MESSAGES_TEST_SCYLLA: 127.0.0.1:9042
+      WEBHOOKS_TEST_SCYLLA: 127.0.0.1:9042
+      DB_TEST_SCYLLA: 127.0.0.1:9042
+      SCYLLA_HOSTS: 127.0.0.1
+      SCYLLA_KEYSPACE: release_ci
+      TOTP_ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: true
+      - name: Start disposable dependencies
+        run: |
+          docker run -d --name ci-redis -p 127.0.0.1:6379:6379 redis:7-alpine redis-server --appendonly yes --appendfsync always --maxmemory-policy noeviction
+          docker run -d --name ci-scylla -p 127.0.0.1:9042:9042 scylladb/scylla:5.4 --smp 1 --memory 1G --overprovisioned 1 --developer-mode 1
+          for attempt in $(seq 1 90); do
+            if docker exec ci-scylla curl -sf http://localhost:10000/storage_service/native_transport | grep -q true; then exit 0; fi
+            sleep 2
+          done
+          docker logs ci-scylla
+          exit 1
+      - run: go test -race -p 1 -count=1 ./...
+      - name: Fresh migration and idempotent rerun
+        run: |
+          go run ./cmd/migrate -create-keyspace
+          go run ./cmd/migrate
+          go run ./cmd/migrate -dry-run
+      - name: Dependency logs
+        if: failure()
+        run: docker logs ci-redis; docker logs ci-scylla

@@ -84,12 +84,16 @@ Go identifiers, error strings, docs:
   documents the READY payload shape and every event type — keep it updated when you add
   one.
 - **Several API processes may serve one instance** (`internal/cluster`). Each leases its
-  snowflake node id in Redis (`SNOWFLAKE_NODE_ID`, or one from `SNOWFLAKE_NODE_RANGE` per
-  replica) and exits if it ever finds the lease taken. A periodic job that must not run on
-  every replica at once gates each round on `cluster.Claim`; work that must stay with one
-  replica while it runs (a federation peer's outbox, which is ordered) holds a
-  `cluster.Lease`. A new background worker picks one of the two, or says why running it
-  everywhere is harmless (the voice reconciler, push consumers).
+  Snowflake node id, but every ID is also atomically reserved in Redis with ownership
+  validation and a persistent per-node clock/sequence. Never fall back to a local generator
+  after a Redis error. The ID store must use `noeviction`, AOF and `appendfsync always`;
+  asynchronous replica failover is not supported as an ID authority. Claims and federation
+  outbox ownership fail closed when Redis cannot confirm them. New jobs must still tolerate
+  retry after interruption and document their idempotence.
+- **Permission snapshots are operation-local Scylla reads.** Do not add a shared Redis or
+  singleflight snapshot cache without a durable revision protocol covering writes, reads,
+  publication and failed invalidation. A cache fill after revocation must never resurrect
+  access. `invalidateSnapshot` only clears legacy cache entries during a full upgrade.
 - **Several Stargate processes may serve one instance.** Each is a node in the Redis node
   registry (`stargate/nodes.go`): a heartbeat, the users present on it, its socket counts and
   its connections' activity entries. Online/offline is decided across all of them in one Lua

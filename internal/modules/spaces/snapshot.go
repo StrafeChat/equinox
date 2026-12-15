@@ -2,7 +2,6 @@ package spaces
 
 import (
 	"context"
-	"encoding/json"
 	"sort"
 	"strings"
 	"sync"
@@ -38,9 +37,8 @@ type RoomMeta struct {
 // here it is also what the server consults on every message send/list instead of the
 // five Scylla reads that used to run per request.
 //
-// Cached in Redis (shared by the API and the gateway) and dropped whenever a role, an
-// override or the room list changes, so it can never be stale for longer than one
-// mutation. The TTL is only a safety net.
+// Loaded from Scylla for each authorization operation. A shared cache without a durable
+// revision can resurrect revoked access when a fill races invalidation or Redis fails.
 type Snapshot struct {
 	OwnerID        int64                   `json:"owner_id"`
 	EveryoneRoleID int64                   `json:"everyone_role_id"`
@@ -51,7 +49,6 @@ type Snapshot struct {
 }
 
 const (
-	snapshotTTL              = 10 * time.Minute
 	snapshotBuildConcurrency = 8
 )
 
@@ -216,46 +213,18 @@ func (s *Service) snapshotKey(spaceID int64) string {
 	return prefix + "space:snapshot:v3:" + id.Format(spaceID)
 }
 
-// Snapshot returns the space's full permission snapshot, from Redis when cached.
-// Concurrent cache misses for the same space are coalesced via singleflight.
+// Snapshot reads current permission data for this operation. Do not reuse a Redis or
+// singleflight result: a fill started before a completed revocation can otherwise grant
+// the old permissions to a later request, even after the cache was invalidated.
 func (s *Service) Snapshot(ctx context.Context, spaceID int64) (*Snapshot, error) {
-	if s.snapshotCacheEnabled() {
-		if raw, err := s.redis.Get(ctx, s.snapshotKey(spaceID)).Bytes(); err == nil {
-			var snap Snapshot
-			if json.Unmarshal(raw, &snap) == nil && snap.EveryoneRoleID != 0 {
-				return &snap, nil
-			}
-		}
-	}
-	v, err, _ := s.snapFlight.Do(id.Format(spaceID), func() (any, error) {
-		buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		snap, err := s.buildSnapshot(buildCtx, spaceID, nil, true)
-		if err != nil {
-			return nil, err
-		}
-		if s.snapshotCacheEnabled() {
-			if raw, err := json.Marshal(snap); err == nil {
-				if err := s.redis.Set(buildCtx, s.snapshotKey(spaceID), raw, snapshotTTL).Err(); err != nil {
-					logger.Warn("spaces", "could not cache snapshot for space %d: %v", spaceID, err)
-				}
-			}
-		}
-		return snap, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return v.(*Snapshot), nil
+	buildCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return s.buildSnapshot(buildCtx, spaceID, nil, true)
 }
 
-// permissionSnapshot is what a single permission check needs. With the cache on that is
-// the shared full snapshot; without it, only this room's overrides are read so a check
-// costs no more than it did before snapshots existed.
+// permissionSnapshot loads only the room and inherited overrides needed for a single
+// permission check. Full lists call Snapshot once and reuse it within their operation.
 func (s *Service) permissionSnapshot(ctx context.Context, spaceID, roomID int64) (*Snapshot, error) {
-	if s.snapshotCacheEnabled() {
-		return s.Snapshot(ctx, spaceID)
-	}
 	var only []int64
 	if roomID != 0 {
 		only = []int64{roomID}
@@ -263,6 +232,8 @@ func (s *Service) permissionSnapshot(ctx context.Context, spaceID, roomID int64)
 	return s.buildSnapshot(ctx, spaceID, only, false)
 }
 
+// invalidateSnapshot clears legacy entries for older nodes during an upgrade. Current
+// nodes never read them; upgrade every API and gateway to close the old cache race.
 func (s *Service) invalidateSnapshot(ctx context.Context, spaceID int64) {
 	if !s.snapshotCacheEnabled() {
 		return

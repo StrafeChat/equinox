@@ -61,17 +61,56 @@ func cutDash(s string) (string, string, bool) {
 	return "", "", false
 }
 
-// KEYS: 1 lease. ARGV: 1 token, 2 ttl ms. 1 = renewed, 0 = gone and taken again, -1 = another's.
+// KEYS: 1 lease. ARGV: 1 token, 2 ttl ms. 1 = renewed, -1 = no longer ours.
 var snowflakeRenewScript = redis.NewScript(`
 local cur = redis.call('GET', KEYS[1])
 if cur == ARGV[1] then redis.call('PEXPIRE', KEYS[1], ARGV[2]) return 1 end
-if cur == false then redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 0 end
 return -1
 `)
 
-// InitSnowflake leases a node id, installs it as the process's id generator and keeps the
-// lease until ctx ends; release gives it back (a graceful stop, so a restart need not wait).
-// Without Redis the fixed id is used unleased, as before; a range needs Redis.
+// Redis is the authoritative sequencer as well as the node registry. The clock key
+// has no TTL: process restarts and lease handoffs must not reset a millisecond's sequence.
+// Return components, never a 64-bit ID through Lua's floating point representation.
+var snowflakeNextScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return redis.error_reply('snowflake ownership lost') end
+local now = redis.call('TIME')
+local ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local clock = redis.call('HMGET', KEYS[2], 'ms', 'seq')
+local last = tonumber(clock[1]) or 0
+local seq = 0
+if ms <= last then ms = last; seq = (tonumber(clock[2]) or 0) + 1 end
+if seq > 4095 then ms = ms + 1; seq = 0 end
+if ms < 1288834974657 or ms - 1288834974657 >= 2199023255552 then
+ return redis.error_reply('snowflake timestamp out of range')
+end
+redis.call('HSET', KEYS[2], 'ms', ms, 'seq', seq)
+redis.call('PEXPIRE', KEYS[1], ARGV[2])
+return {ms, seq}
+`)
+
+// ValidateSnowflakeRedis requires durable, non-evicting coordination. ID reservations
+// cannot be discarded by memory pressure or an acknowledged-write loss on restart.
+// Standalone Redis is supported; asynchronous replica failover is not an ID authority.
+func ValidateSnowflakeRedis(ctx context.Context, rdb *redis.Client) error {
+	values := map[string]string{}
+	for _, setting := range []string{"maxmemory-policy", "appendonly", "appendfsync"} {
+		value, err := rdb.ConfigGet(ctx, setting).Result()
+		if err != nil {
+			return fmt.Errorf("checking ID store durability: %w", err)
+		}
+		values[setting] = value[setting]
+	}
+
+	if values["maxmemory-policy"] != "noeviction" || values["appendonly"] != "yes" || values["appendfsync"] != "always" {
+		return errors.New("ID allocation requires Redis maxmemory-policy=noeviction, appendonly=yes, appendfsync=always")
+	}
+	return nil
+}
+
+// InitSnowflake holds a node and installs a Redis-backed sequencer. Each ID is reserved
+// atomically with ownership validation, so a paused or partitioned process cannot issue
+// a duplicate after a takeover. Without Redis, only an explicitly fixed single process
+// may use the local generator.
 func InitSnowflake(ctx context.Context, rdb *redis.Client, prefix string, nodes SnowflakeNodes) (release func(), err error) {
 	if rdb == nil {
 		if nodes.Ranged {
@@ -79,6 +118,9 @@ func InitSnowflake(ctx context.Context, rdb *redis.Client, prefix string, nodes 
 		}
 		id.Init(nodes.Fixed)
 		return func() {}, nil
+	}
+	if err := ValidateSnowflakeRedis(ctx, rdb); err != nil {
+		return nil, err
 	}
 	candidates := []int64{nodes.Fixed}
 	if nodes.Ranged {
@@ -99,21 +141,30 @@ func InitSnowflake(ctx context.Context, rdb *redis.Client, prefix string, nodes 
 		for _, n := range candidates {
 			ok, err := rdb.SetNX(ctx, key(n), tok, snowflakeLeaseTTL).Result()
 			if err != nil {
-				if nodes.Ranged {
-					return nil, fmt.Errorf("leasing a snowflake node id: %w", err)
-				}
-				// The single-process default keeps working when Redis is down at start.
-				logger.Warn("cluster", "could not lease snowflake node id %d (%v); using it unleased", n, err)
-				id.Init(n)
-				return func() {}, nil
+				return nil, fmt.Errorf("leasing a snowflake node id: %w", err)
 			}
 			if !ok {
 				continue
 			}
 			id.Init(n)
+			clockKey := prefix + "cluster:snowflake-clock:" + strconv.FormatInt(n, 10)
+			id.SetSource(func() (int64, error) {
+				allocCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				parts, err := snowflakeNextScript.Run(allocCtx, rdb, []string{key(n), clockKey}, tok, snowflakeLeaseTTL.Milliseconds()).Int64Slice()
+				if err != nil {
+					return 0, err
+				}
+				if len(parts) != 2 {
+					return 0, errors.New("invalid ID reservation reply")
+				}
+				return ((parts[0] - 1288834974657) << 22) | (n << 12) | parts[1], nil
+			})
 			logger.Info("cluster", "snowflake node id %d leased", n)
-			keepSnowflake(ctx, rdb, key(n), tok, n)
+			renewCtx, stopRenew := context.WithCancel(ctx)
+			keepSnowflake(renewCtx, rdb, key(n), tok, n)
 			return func() {
+				stopRenew()
 				rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
 				_ = leaseReleaseScript.Run(rctx, rdb, []string{key(n)}, tok).Err()
@@ -153,11 +204,12 @@ func keepSnowflake(ctx context.Context, rdb *redis.Client, key, tok string, n in
 			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			res, err := snowflakeRenewScript.Run(rctx, rdb, []string{key}, tok, snowflakeLeaseTTL.Milliseconds()).Int()
 			cancel()
+			if ctx.Err() != nil {
+				return
+			}
 			switch {
 			case err != nil:
 				logger.Warn("cluster", "renewing snowflake node id %d: %v", n, err)
-			case res == 0:
-				logger.Warn("cluster", "snowflake node id %d lease had lapsed; taken again", n)
 			case res < 0:
 				logger.Error("cluster", "snowflake node id %d is now held by another process; stopping so ids cannot collide", n)
 				os.Exit(1)

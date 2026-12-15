@@ -30,10 +30,10 @@ import (
 // presence, which is ephemeral, but nothing assumes it stays that way) and wakes the API
 // over Redis. With several API replicas, each peer's entries are drained by one of them at a
 // time: its worker holds the peer's lease (internal/cluster) while it sends, and lets it go
-// when the queue is empty, so the next wake-up may land anywhere. Order holds because only
-// the holder sends; a holder that stalls past the lease may repeat one entry after the next
-// one takes over, which every receiver already tolerates (they are idempotent for messages,
-// rooms and reactions).
+// when the queue is empty, so the next wake-up may land anywhere. Healthy owners serialize
+// sends. A suspended sender or a lost HTTP reply can still cause duplicate or late delivery
+// after a takeover; receivers need idempotence and causal recovery. A lease alone cannot
+// guarantee exactly-once delivery or ordering across a process suspension.
 
 const (
 	outboxTTL         = 7 * 24 * time.Hour // an entry nobody could deliver in this time is dropped
@@ -280,13 +280,13 @@ func (s *Service) runOutbox(ctx context.Context, domain string, ob *peerOutbox) 
 	}
 }
 
-// holdOutbox takes or renews the peer's lease. Redis not answering does not stop delivery:
-// at worst two replicas send the same entries, which receivers tolerate.
+// holdOutbox takes or renews the peer's lease. Without confirmed ownership the worker
+// must wait; delivery retries after Redis recovers.
 func (s *Service) holdOutbox(ctx context.Context, lease *cluster.Lease, domain string) bool {
 	ok, err := lease.Acquire(ctx)
 	if err != nil {
-		logger.Warn("federation", "outbox lease for %s unavailable (%v); delivering anyway", domain, err)
-		return true
+		logger.Warn("federation", "outbox lease for %s unavailable (%v); waiting", domain, err)
+		return false
 	}
 	return ok
 }

@@ -3,6 +3,7 @@ package misc
 import (
 	"strings"
 
+	"github.com/StrafeChat/equinox/internal/buildinfo"
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/modules/gifs"
 	"github.com/StrafeChat/equinox/internal/nebula"
@@ -112,7 +113,8 @@ type Response struct {
 }
 
 type Strafe struct {
-	Version string `json:"version"`
+	Version  string `json:"version"`
+	Revision string `json:"revision"`
 }
 
 // Federation tells clients whether this instance federates and, if so, its domain -
@@ -197,7 +199,8 @@ func activitiesFeature() Feature {
 func (h *Handler) Index(c fiber.Ctx) error {
 	return c.JSON(Response{
 		Strafe: Strafe{
-			Version: h.cfg.App.Version,
+			Version:  h.cfg.App.Version,
+			Revision: buildinfo.Commit(),
 		},
 		Features: Features{
 			Captcha:          captchaFeature(h.cfg),

@@ -4,6 +4,8 @@ FROM golang:1.26-alpine AS build
 # toolchain it asks for rather than failing an operator's first build outright.
 ENV GOTOOLCHAIN=auto
 
+ARG VCS_REF
+
 WORKDIR /app
 
 RUN apk add --no-cache ca-certificates git
@@ -13,10 +15,10 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux go build -o api ./cmd/api
-RUN CGO_ENABLED=0 GOOS=linux go build -o stargate ./cmd/stargate
-RUN CGO_ENABLED=0 GOOS=linux go build -o migrate ./cmd/migrate
-RUN CGO_ENABLED=0 GOOS=linux go build -o pushgateway ./cmd/pushgateway
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-X github.com/StrafeChat/equinox/internal/buildinfo.Revision=$VCS_REF" -o api ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-X github.com/StrafeChat/equinox/internal/buildinfo.Revision=$VCS_REF" -o stargate ./cmd/stargate
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-X github.com/StrafeChat/equinox/internal/buildinfo.Revision=$VCS_REF" -o migrate ./cmd/migrate
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-X github.com/StrafeChat/equinox/internal/buildinfo.Revision=$VCS_REF" -o pushgateway ./cmd/pushgateway
 
 FROM alpine:3.20
 

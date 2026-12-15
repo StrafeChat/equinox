@@ -190,23 +190,21 @@ func (a *App) register() error {
 
 func (a *App) Start() error {
 	addr := fmt.Sprintf(":%s", a.Config.HTTP.Port)
-
-	go func() {
-		logger.Info("server", "starting on %s", addr)
-
-		if err := a.Fiber.Listen(addr); err != nil {
-			logger.Error("server", "stopped: %v", err)
-		}
-	}()
-
-	return a.gracefulShutdown()
-}
-
-func (a *App) gracefulShutdown() error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-
-	<-stop
+	defer signal.Stop(stop)
+	errc := make(chan error, 1)
+	go func() { errc <- a.Fiber.Listen(addr) }()
+	select {
+	case err := <-errc:
+		if a.releaseNode != nil {
+			a.releaseNode()
+		}
+		a.Scylla.Close()
+		_ = a.Redis.Close()
+		return err
+	case <-stop:
+	}
 
 	logger.Info("server", "stopping...")
 

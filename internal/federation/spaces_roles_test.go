@@ -20,6 +20,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
+	"github.com/StrafeChat/equinox/internal/redistest"
 )
 
 // Role order and member roles across instances: the role.positions op on the origin, the same
@@ -287,6 +288,9 @@ func (t appTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // rpOriginApp serves the origin's POST /spaces/manage behind the real signature check, with
 // mirrorKey known as b.example's key. ops records each op asked for, in order.
 func rpOriginApp(origin *Service, mirrorKey *Signer, ops *[]string) *fiber.App {
+	if origin.redis == nil {
+		origin.redis, _ = redistest.New()
+	}
 	origin.discovery = knownPeer(origin.fcfg, "b.example", mirrorKey)
 	app := fiber.New()
 	app.Post(BasePath+"/spaces/manage", origin.RequireInstance(), func(c fiber.Ctx) error {

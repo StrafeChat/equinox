@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"github.com/StrafeChat/equinox/internal/buildinfo"
 	netmail "net/mail"
 	neturl "net/url"
 	"strconv"
@@ -586,7 +587,7 @@ type RedisConfig struct {
 func Load() (*Config, error) {
 	cfg := &Config{
 		App: AppConfig{
-			Version:        getEnvString("VERSION", "1.0.0"),
+			Version:        buildinfo.Version(),
 			SnowflakeNode:  int64(getEnvInt("SNOWFLAKE_NODE_ID", 0)),
 			SnowflakeRange: strings.TrimSpace(getEnvString("SNOWFLAKE_NODE_RANGE", "")),
 			WebURL:         strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
