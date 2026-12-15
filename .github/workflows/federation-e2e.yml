@@ -1,0 +1,74 @@
+name: Federation E2E
+# Two independent instances (a.test and b.test), each its own API + stargate gateway,
+# keyspace, Redis, Ed25519 key and snowflake node, federating over plain HTTP; a federated
+# Space's private Rooms must stay private across them (e2e/federation/privacy.mjs).
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: federation-e2e-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  two-instance-privacy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FED_E2E_DISPOSABLE: '1'
+      FED_E2E_CQLSH: docker exec fed-scylla cqlsh
+      FED_E2E_WORK: ${{ github.workspace }}/e2e-work
+      SCYLLA_HOSTS: 127.0.0.1
+      REDIS_A_ADDR: 127.0.0.1:6391
+      REDIS_B_ADDR: 127.0.0.1:6392
+      LIVEKIT_URL: ws://127.0.0.1:7880
+      LIVEKIT_API_KEY: fede2e
+      # A throwaway key for a throwaway SFU that only listens on the runner's loopback.
+      LIVEKIT_API_SECRET: fede2e-ci-only-livekit-secret-0123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Start disposable Scylla, two Redis servers and LiveKit
+        run: |
+          # One Redis per instance: pub/sub channels are server-wide, not per database.
+          docker run -d --name fed-redis-a -p 127.0.0.1:6391:6379 redis:7-alpine
+          docker run -d --name fed-redis-b -p 127.0.0.1:6392:6379 redis:7-alpine
+          docker run -d --name fed-livekit --network host \
+            -e LIVEKIT_CONFIG="$(printf 'port: 7880\nbind_addresses: [127.0.0.1]\nrtc:\n  tcp_port: 7881\n  port_range_start: 50000\n  port_range_end: 50100\n  use_external_ip: false\nkeys:\n  %s: %s\n' "$LIVEKIT_API_KEY" "$LIVEKIT_API_SECRET")" \
+            livekit/livekit-server:v1.13
+          docker run -d --name fed-scylla -p 127.0.0.1:9042:9042 scylladb/scylla:5.4 \
+            --smp 1 --memory 750M --overprovisioned 1 --developer-mode 1
+          for attempt in $(seq 1 120); do
+            if docker exec fed-scylla curl -sf http://localhost:10000/storage_service/native_transport | grep -q true; then break; fi
+            if [ "$attempt" = 120 ]; then docker logs fed-scylla; exit 1; fi
+            sleep 2
+          done
+          for attempt in $(seq 1 30); do
+            if docker exec fed-scylla cqlsh -e 'SELECT now() FROM system.local' >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          for attempt in $(seq 1 30); do
+            if curl -s -o /dev/null http://127.0.0.1:7880/; then break; fi
+            if [ "$attempt" = 30 ]; then docker logs fed-livekit; exit 1; fi
+            sleep 1
+          done
+      - name: Two-instance privacy test
+        run: e2e/federation/run.sh
+      - name: Logs
+        if: always()
+        run: |
+          for f in e2e-work/*.log; do echo "::group::$f"; tail -n 300 "$f"; echo "::endgroup::"; done
+          echo "::group::fed-livekit"; docker logs fed-livekit 2>&1 | tail -n 50; echo "::endgroup::"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: federation-e2e
+          path: |
+            e2e-work/*.log
+            e2e-work/*.jsonl
+            e2e-work/privacy-result.json
+          retention-days: 7
