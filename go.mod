@@ -1,6 +1,6 @@
 module github.com/StrafeChat/equinox
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/Oudwins/zog v0.22.0

@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine AS build
+FROM golang:1.26.12-alpine3.24 AS build
 
 # go.mod pins the language version; if it moves ahead of this image, fetch the
 # toolchain it asks for rather than failing an operator's first build outright.
@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-X github.com/StrafeChat/equinox
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-X github.com/StrafeChat/equinox/internal/buildinfo.Revision=$VCS_REF" -o migrate ./cmd/migrate
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-X github.com/StrafeChat/equinox/internal/buildinfo.Revision=$VCS_REF" -o pushgateway ./cmd/pushgateway
 
-FROM alpine:3.20
+FROM alpine:3.24
 
 WORKDIR /app
 
