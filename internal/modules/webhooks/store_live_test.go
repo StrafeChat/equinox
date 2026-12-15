@@ -167,8 +167,25 @@ func TestRepositoryAgainstScylla(t *testing.T) {
 		t.Errorf("space count %d", n)
 	}
 	a.Name, a.MassMentions, a.UpdatedAt = "CI 2", true, now.Add(time.Second)
-	if err := r.Update(ctx, a); err != nil {
+	if err := r.Update(ctx, a, ColName, ColMassMentions); err != nil {
 		t.Fatal(err)
+	}
+	// Updating one field from an older read must not restore the old profile or token.
+	a.TokenHash = HashToken("swh_rotated")
+	if err := r.Update(ctx, a, ColTokenHash); err != nil {
+		t.Fatal(err)
+	}
+	stale := *got
+	stale.Avatar = "https://example.test/avatar.png"
+	if err := r.Update(ctx, &stale, ColAvatar); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := r.Get(ctx, a.ID)
+	if err != nil || fresh == nil {
+		t.Fatalf("read after selective updates: %v", err)
+	}
+	if fresh.Name != "CI 2" || !fresh.MassMentions || fresh.Avatar != stale.Avatar || !TokenMatches("swh_rotated", fresh.TokenHash) {
+		t.Fatal("selective field update restored stale profile or token state")
 	}
 	if err := r.TouchLastUsed(ctx, a.ID, now); err != nil {
 		t.Fatal(err)
