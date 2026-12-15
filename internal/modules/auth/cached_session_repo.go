@@ -109,3 +109,18 @@ func (r *CachedSessionRepository) RevokeAllForUser(ctx context.Context, userID i
 	}
 	return nil
 }
+
+// Renew moves the expiry in the store, then drops the cached copy so the next lookup reads it.
+func (r *CachedSessionRepository) Renew(ctx context.Context, s *Session, expiresAt time.Time) error {
+	renewer, ok := r.repo.(SessionRenewer)
+	if !ok {
+		return nil
+	}
+	if err := renewer.Renew(ctx, s, expiresAt); err != nil {
+		return err
+	}
+	if s.TokenHash != "" {
+		_ = r.redis.Del(ctx, r.prefix+s.TokenHash)
+	}
+	return nil
+}

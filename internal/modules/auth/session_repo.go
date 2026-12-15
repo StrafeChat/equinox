@@ -152,3 +152,30 @@ func (r *scyllaSessionRepo) RevokeAllForUser(ctx context.Context, userID int64) 
 	}
 	return nil
 }
+
+// Renew moves a session's expiry (session_renew.go). Both rows, each only if it still exists:
+// a plain UPDATE would recreate a deleted session as a bare row, and revoked_at is left as it
+// is, so renewing never undoes a revoke.
+func (r *scyllaSessionRepo) Renew(ctx context.Context, s *Session, expiresAt time.Time) error {
+	applied, err := r.session.Session.Query(
+		"UPDATE sessions_by_user SET expires_at = ? WHERE user_id = ? AND session_id = ? IF EXISTS",
+		expiresAt, s.UserID, s.SessionID,
+	).WithContext(ctx).MapScanCAS(map[string]interface{}{})
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return ErrSessionGone
+	}
+	applied, err = r.session.Session.Query(
+		"UPDATE sessions_by_token SET expires_at = ? WHERE token_hash = ? IF EXISTS",
+		expiresAt, s.TokenHash,
+	).WithContext(ctx).MapScanCAS(map[string]interface{}{})
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return ErrSessionGone
+	}
+	return nil
+}

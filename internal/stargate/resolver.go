@@ -82,6 +82,8 @@ func (r *Resolver) Resolve(ctx context.Context, tokenHash string) (*auth.User, *
 	if time.Now().UTC().After(sess.ExpiresAt) {
 		return nil, nil, nil
 	}
+	// A gateway connection is use too (auth/session_renew.go).
+	auth.RenewIfStale(r.sessionRepo, sess)
 
 	u, err := r.userRepo.GetByID(ctx, sess.UserID)
 	if err != nil {

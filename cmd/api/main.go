@@ -8,6 +8,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/stargate"
 	"github.com/joho/godotenv"
 )
@@ -29,6 +30,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	auth.ConfigureSessionLifetime(cfg)
 
 	logger.InitDefault(cfg.Log.Level)
 	id.Init(cfg.App.SnowflakeNode)

@@ -127,6 +127,8 @@ func requireAuth(sessionRepo auth.SessionRepository, userRepo auth.UserRepositor
 		if time.Now().UTC().After(sess.ExpiresAt) {
 			return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "session expired"})
 		}
+		// In use: keep it alive (auth/session_renew.go).
+		auth.RenewIfStale(sessionRepo, sess)
 
 		u, err := userRepo.GetByID(c.Context(), sess.UserID)
 		if err != nil {

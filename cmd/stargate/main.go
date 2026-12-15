@@ -390,6 +390,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	auth.ConfigureSessionLifetime(cfg)
 
 	logger.InitDefault(cfg.Log.Level)
 
