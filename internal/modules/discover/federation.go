@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
@@ -141,9 +142,12 @@ func (s *Service) StartDirectoryRefresh(ctx context.Context) {
 				return
 			case <-timer.C:
 			}
-			rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			s.RefreshRemote(rctx)
-			cancel()
+			// One API replica per round asks the peers; the listings land in the shared store.
+			if cluster.Claim(ctx, s.redis, s.prefix, "discover-refresh", directoryRefreshInterval) {
+				rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+				s.RefreshRemote(rctx)
+				cancel()
+			}
 			timer.Reset(directoryRefreshInterval)
 		}
 	})

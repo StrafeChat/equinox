@@ -8,6 +8,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/nebula"
@@ -70,8 +71,10 @@ func (s *Service) StartOrphanSweeper(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				s.sweepOrphans(ctx)
 			case <-ticker.C:
+			}
+			// One API replica per round: the rest would check and delete the same uploads.
+			if cluster.Claim(ctx, s.redis, s.cfg.Database.Redis.CachePrefix, "orphan-sweep", orphanSweepEvery) {
 				s.sweepOrphans(ctx)
 			}
 		}

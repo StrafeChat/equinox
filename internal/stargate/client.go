@@ -3,11 +3,12 @@ package stargate
 import (
 	"context"
 	"encoding/json"
+	"math"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 )
 
@@ -57,7 +58,8 @@ type Client struct {
 	mu      sync.RWMutex
 
 	// connID names this one socket (several share a session: browser tabs, and every bot
-	// connection has session 0). It keys the connection's activity entry.
+	// connection has session 0). It keys the connection's activity entry. Random rather than
+	// a snowflake: gateways hold no leased node id, and two of them must never mint the same.
 	connID int64
 	// slotCounted: the account's connection slot was taken in the node registry, and is
 	// given back when the socket goes.
@@ -87,7 +89,7 @@ func newClient(hub *Hub, conn Conn, userID, sessionID int64) *Client {
 		conn:         conn,
 		userID:       userID,
 		sessionID:    sessionID,
-		connID:       id.Next(),
+		connID:       newConnID(),
 		send:         make(chan []byte, 512),
 		subs:         make(map[string]struct{}),
 		sendTokens:   sendBurst,
@@ -402,4 +404,9 @@ func (c *Client) writePump(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// newConnID is a random positive 63-bit id (see Client.connID).
+func newConnID() int64 {
+	return rand.Int64N(math.MaxInt64-1) + 1
 }

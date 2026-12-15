@@ -360,6 +360,9 @@ type LogConfig struct {
 type AppConfig struct {
 	Version       string
 	SnowflakeNode int64 // node ID for snowflake generator (0-1023)
+	// SnowflakeRange ("lo-hi", SNOWFLAKE_NODE_RANGE) lets each API replica lease its own
+	// node id from the range instead of everyone using SnowflakeNode (internal/cluster).
+	SnowflakeRange string
 	// WebURL is the browser-facing URL of the web client (e.g. https://web.strafe.chat),
 	// advertised on GET / so clients/tools can discover it. Optional.
 	WebURL string
@@ -583,9 +586,10 @@ type RedisConfig struct {
 func Load() (*Config, error) {
 	cfg := &Config{
 		App: AppConfig{
-			Version:       getEnvString("VERSION", "1.0.0"),
-			SnowflakeNode: int64(getEnvInt("SNOWFLAKE_NODE_ID", 0)),
-			WebURL:        strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
+			Version:        getEnvString("VERSION", "1.0.0"),
+			SnowflakeNode:  int64(getEnvInt("SNOWFLAKE_NODE_ID", 0)),
+			SnowflakeRange: strings.TrimSpace(getEnvString("SNOWFLAKE_NODE_RANGE", "")),
+			WebURL:         strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
 		},
 		HTTP: HTTPConfig{
 			Port:           getEnvString("PORT", "4000"),

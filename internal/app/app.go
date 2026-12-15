@@ -16,6 +16,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/scylladb/gocqlx/v3"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/db"
 	"github.com/StrafeChat/equinox/internal/federation"
@@ -31,6 +32,8 @@ type App struct {
 	Fiber  *fiber.App
 	Scylla gocqlx.Session
 	Redis  *redis.Client
+	// releaseNode gives back the snowflake node id lease at shutdown.
+	releaseNode func()
 }
 
 func New(cfg *config.Config) (*App, error) {
@@ -91,11 +94,32 @@ func New(cfg *config.Config) (*App, error) {
 
 	redis := db.NewRedis(cfg.Database.Redis)
 
+	// Before anything makes an id: this process's snowflake node id, leased so no other API
+	// replica makes ids with the same one (internal/cluster).
+	nodes := cluster.SnowflakeNodes{Fixed: cfg.App.SnowflakeNode}
+	if cfg.App.SnowflakeRange != "" {
+		lo, hi, err := cluster.ParseSnowflakeRange(cfg.App.SnowflakeRange)
+		if err != nil {
+			return nil, err
+		}
+		nodes = cluster.SnowflakeNodes{Lo: lo, Hi: hi, Ranged: true}
+	}
+	leaseCtx, stopLease := context.WithCancel(context.Background())
+	releaseNode, err := cluster.InitSnowflake(leaseCtx, redis, cfg.Database.Redis.CachePrefix, nodes)
+	if err != nil {
+		stopLease()
+		return nil, err
+	}
+
 	app := &App{
 		Config: cfg,
 		Fiber:  fiber,
 		Scylla: scylla,
 		Redis:  redis,
+		releaseNode: func() {
+			stopLease()
+			releaseNode()
+		},
 	}
 
 	if err := app.register(); err != nil {
@@ -192,6 +216,9 @@ func (a *App) gracefulShutdown() error {
 	// Drain in-flight HTTP requests before closing ScyllaDB and Redis so active
 	// handlers don't fail mid-flight during deploys or restarts.
 	err := a.Fiber.ShutdownWithContext(ctx)
+	if a.releaseNode != nil {
+		a.releaseNode()
+	}
 	a.Scylla.Close()
 	_ = a.Redis.Close()
 

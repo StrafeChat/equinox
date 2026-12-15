@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/safego"
@@ -25,11 +26,14 @@ import (
 // moment and are superseded within seconds, so they are sent once, from memory, and
 // dropped if the peer cannot be reached right then.
 //
-// One process drains the outbox - the API, which calls startOutbox. The gateway writes
-// entries too (it relays presence, which is ephemeral, but nothing assumes it stays that
-// way) and wakes the API over Redis. Running several API replicas would deliver the same
-// entry from each; every receiver is idempotent for messages, rooms and reactions, but a
-// per-entry claim belongs in front of that step.
+// The API drains the outbox (startOutbox). The gateway writes entries too (it relays
+// presence, which is ephemeral, but nothing assumes it stays that way) and wakes the API
+// over Redis. With several API replicas, each peer's entries are drained by one of them at a
+// time: its worker holds the peer's lease (internal/cluster) while it sends, and lets it go
+// when the queue is empty, so the next wake-up may land anywhere. Order holds because only
+// the holder sends; a holder that stalls past the lease may repeat one entry after the next
+// one takes over, which every receiver already tolerates (they are idempotent for messages,
+// rooms and reactions).
 
 const (
 	outboxTTL         = 7 * 24 * time.Hour // an entry nobody could deliver in this time is dropped
@@ -38,6 +42,10 @@ const (
 	outboxMaxDelay    = 30 * time.Second
 	outboxPoll        = 2 * time.Minute // an idle worker looks anyway, for entries another process wrote
 	outboxSendTimeout = 30 * time.Second
+	// outboxLeaseTTL outlasts one send (outboxSendTimeout) and one backoff (outboxMaxDelay),
+	// the longest a worker goes between renewals; it is also how long a replica waits for a
+	// holder that died to let go.
+	outboxLeaseTTL = time.Minute
 )
 
 // ephemeralPath reports whether a relay to this path is worth nothing once stale.
@@ -95,14 +103,25 @@ func (s *Service) outboxChannel() string {
 	return s.cfg.Database.Redis.CachePrefix + "federation:outbox"
 }
 
-// wakeOutbox tells the peer's worker there is something to send, starting the worker if
-// this is the first relay to that peer since the process started. A process that runs
-// no workers (the gateway) tells the API over Redis instead.
+// wakeOutbox tells the peer's worker there is something to send. Over Redis too, as the
+// worker holding the peer's lease may be another replica's; a process that runs no workers
+// (the gateway) only tells Redis.
 func (s *Service) wakeOutbox(domain string) {
+	s.outMu.Lock()
+	on := s.outboxOn
+	s.outMu.Unlock()
+	if on {
+		s.wakeLocal(domain)
+	}
+	s.notifyOutbox(domain)
+}
+
+// wakeLocal wakes this process's worker for the peer, starting it if this is the first relay
+// to that peer since the process started.
+func (s *Service) wakeLocal(domain string) {
 	s.outMu.Lock()
 	if !s.outboxOn {
 		s.outMu.Unlock()
-		s.notifyOutbox(domain)
 		return
 	}
 	if s.outboxes == nil {
@@ -149,7 +168,7 @@ func (s *Service) startOutbox(ctx context.Context) {
 		logger.Err("federation", err, map[string]any{"stage": "outbox"})
 	}
 	for _, d := range domains {
-		s.wakeOutbox(d)
+		s.wakeLocal(d)
 	}
 	if len(domains) > 0 {
 		logger.Info("federation", "resuming relays to %d peer(s)", len(domains))
@@ -169,7 +188,7 @@ func (s *Service) startOutbox(ctx context.Context) {
 				if !ok {
 					return
 				}
-				s.wakeOutbox(msg.Payload)
+				s.wakeLocal(msg.Payload)
 			}
 		}
 	})
@@ -178,13 +197,44 @@ func (s *Service) startOutbox(ctx context.Context) {
 // runOutbox is one peer's worker: send what is queued, oldest first; on a failure that
 // may pass, wait (longer each time, up to outboxMaxDelay) and start from the head again,
 // because the failed entry must still go before the ones after it.
+//
+// The worker sends only while it holds the peer's lease; another replica's worker holding it
+// leaves this one waiting for a wake-up, or for the lease to run out.
 func (s *Service) runOutbox(ctx context.Context, domain string, ob *peerOutbox) {
 	delay := outboxMinDelay
 	idle := time.NewTimer(outboxPoll)
 	defer idle.Stop()
+	prefix := ""
+	if s.cfg != nil {
+		prefix = s.cfg.Database.Redis.CachePrefix
+	}
+	lease := cluster.NewLease(s.redis, prefix, "federation:outbox:"+domain, outboxLeaseTTL)
+	defer lease.Release(context.Background())
+	wait := func(d time.Duration) bool {
+		if !idle.Stop() {
+			select {
+			case <-idle.C:
+			default:
+			}
+		}
+		idle.Reset(d)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ob.wake:
+		case <-idle.C:
+		}
+		return true
+	}
 	for {
 		if ctx.Err() != nil {
 			return
+		}
+		if !s.holdOutbox(ctx, lease, domain) {
+			if !wait(outboxLeaseTTL) {
+				return
+			}
+			continue
 		}
 		entries, err := s.repo.ListOutbox(ctx, domain, outboxBatch)
 		if err != nil {
@@ -197,23 +247,18 @@ func (s *Service) runOutbox(ctx context.Context, domain string, ob *peerOutbox) 
 		}
 		if len(entries) == 0 {
 			delay = outboxMinDelay
-			if !idle.Stop() {
-				select {
-				case <-idle.C:
-				default:
-				}
-			}
-			idle.Reset(outboxPoll)
-			select {
-			case <-ctx.Done():
+			// Nothing queued: the next wake-up may be any replica's to serve.
+			lease.Release(ctx)
+			if !wait(outboxPoll) {
 				return
-			case <-ob.wake:
-			case <-idle.C:
 			}
 			continue
 		}
 		for i := range entries {
 			e := &entries[i]
+			if i > 0 && !s.holdOutbox(ctx, lease, domain) {
+				break // another replica took the peer over; it starts from the head
+			}
 			err := s.deliverEntry(ctx, domain, e)
 			if err == nil {
 				s.finishEntry(ctx, domain, e, nil)
@@ -233,6 +278,17 @@ func (s *Service) runOutbox(ctx context.Context, domain string, ob *peerOutbox) 
 			break
 		}
 	}
+}
+
+// holdOutbox takes or renews the peer's lease. Redis not answering does not stop delivery:
+// at worst two replicas send the same entries, which receivers tolerate.
+func (s *Service) holdOutbox(ctx context.Context, lease *cluster.Lease, domain string) bool {
+	ok, err := lease.Acquire(ctx)
+	if err != nil {
+		logger.Warn("federation", "outbox lease for %s unavailable (%v); delivering anyway", domain, err)
+		return true
+	}
+	return ok
 }
 
 func (s *Service) deliverEntry(ctx context.Context, domain string, e *OutboxEntry) error {

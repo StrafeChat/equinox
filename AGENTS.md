@@ -83,6 +83,13 @@ Go identifiers, error strings, docs:
   `SCREAMING_SNAKE_CASE` verbs (`SPACE_UPDATE`, `MESSAGE_REACTION_ADD`). `docs/STARGATE.md`
   documents the READY payload shape and every event type — keep it updated when you add
   one.
+- **Several API processes may serve one instance** (`internal/cluster`). Each leases its
+  snowflake node id in Redis (`SNOWFLAKE_NODE_ID`, or one from `SNOWFLAKE_NODE_RANGE` per
+  replica) and exits if it ever finds the lease taken. A periodic job that must not run on
+  every replica at once gates each round on `cluster.Claim`; work that must stay with one
+  replica while it runs (a federation peer's outbox, which is ordered) holds a
+  `cluster.Lease`. A new background worker picks one of the two, or says why running it
+  everywhere is harmless (the voice reconciler, push consumers).
 - **Several Stargate processes may serve one instance.** Each is a node in the Redis node
   registry (`stargate/nodes.go`): a heartbeat, the users present on it, its socket counts and
   its connections' activity entries. Online/offline is decided across all of them in one Lua

@@ -13,6 +13,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/nebula"
 	"github.com/StrafeChat/equinox/internal/safego"
@@ -278,8 +279,10 @@ func (s *Service) StartSweeper(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				s.sweep(ctx)
 			case <-ticker.C:
+			}
+			// One API replica per round: the rest would list and delete the same objects.
+			if cluster.Claim(ctx, s.redis, s.prefix, "media-sweep", sweepEvery) {
 				s.sweep(ctx)
 			}
 		}

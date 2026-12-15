@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/safego"
@@ -25,10 +26,20 @@ func (s *Service) StartArchiveWorker(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				s.sweepArchiveQueue(ctx)
+				// One API replica per round; archiving twice would announce it twice.
+				if cluster.Claim(ctx, s.redis, s.cachePrefix(), "threads-archive", archiveSweepEvery) {
+					s.sweepArchiveQueue(ctx)
+				}
 			}
 		}
 	})
+}
+
+func (s *Service) cachePrefix() string {
+	if s.cfg == nil {
+		return ""
+	}
+	return s.cfg.Database.Redis.CachePrefix
 }
 
 func (s *Service) sweepArchiveQueue(ctx context.Context) {
