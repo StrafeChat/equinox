@@ -24,6 +24,9 @@ FROM alpine:3.24
 
 WORKDIR /app
 
+# A new value (deploy's update.sh sets one each run) re-applies Alpine's package updates
+# instead of reusing the layer from the first build.
+ARG OS_PACKAGES_REFRESH=
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates && update-ca-certificates
 
 COPY --from=build /app/api /app/stargate /app/migrate /app/pushgateway /app/
