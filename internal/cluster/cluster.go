@@ -16,8 +16,9 @@ import (
 // Claim reports whether this process should run the round of the named periodic job: the
 // first process to ask in a round gets it, the rest skip it. every is the job's interval;
 // the claim lapses a little before the next round, so a process that died mid-run never
-// keeps the job from the others for more than one round. Without Redis, or when Redis
-// cannot answer, skip the round: a dependency outage must not run it on every replica.
+// keeps the job from the others for more than one round. A configured Redis that cannot
+// answer skips the round: a dependency outage must not run it on every replica. With
+// no Redis client, the single-process helper runs every round.
 func Claim(ctx context.Context, rdb *redis.Client, prefix, job string, every time.Duration) bool {
 	if rdb == nil {
 		return true

@@ -18,7 +18,7 @@ import (
 // the test may treat as its own (it refuses one holding anything but its own keys).
 const testPrefix = "clustertest:"
 
-func testRedis(t *testing.T) *redis.Client {
+func testRedis(t testing.TB) *redis.Client {
 	t.Helper()
 	raw := os.Getenv("CLUSTER_TEST_REDIS")
 	if raw == "" {
@@ -258,5 +258,40 @@ func TestConcurrentSnowflakeReservationsAreUnique(t *testing.T) {
 	}
 	if len(seen) != 512 {
 		t.Fatalf("reserved %d IDs", len(seen))
+	}
+}
+
+// Measure the durable production allocator, including the per-ID Redis round trip and
+// appendfsync=always. This is ID throughput, not API request or connected-user capacity.
+// Run only against a disposable Redis database through CLUSTER_TEST_REDIS.
+func BenchmarkSnowflakeReservation(b *testing.B) {
+	for _, parallel := range []bool{false, true} {
+		name := "serial"
+		if parallel {
+			name = "parallel"
+		}
+		b.Run(name, func(b *testing.B) {
+			rdb := testRedis(b)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			release, err := InitSnowflake(ctx, rdb, testPrefix, SnowflakeNodes{Fixed: 7})
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer func() { release(); id.Init(1) }()
+			b.ReportAllocs()
+			b.ResetTimer()
+			if parallel {
+				b.RunParallel(func(pb *testing.PB) {
+					for pb.Next() {
+						id.Next()
+					}
+				})
+			} else {
+				for i := 0; i < b.N; i++ {
+					id.Next()
+				}
+			}
+		})
 	}
 }
