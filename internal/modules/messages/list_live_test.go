@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,7 +53,13 @@ func liveMessages(t *testing.T) (*repo, gocqlx.Session) {
 			PRIMARY KEY (room_id, id)
 		) WITH CLUSTERING ORDER BY (id DESC) AND caching = {'keys': 'ALL', 'rows_per_partition': 'ALL'}`,
 	} {
-		if err := admin.ExecStmt(stmt); err != nil {
+		err := admin.ExecStmt(stmt)
+		// Scylla 5.4 predates tablets and already uses vnodes. Newer versions
+		// need the explicit opt-out; only retry the specific unsupported property.
+		if err != nil && strings.Contains(err.Error(), "Unknown property 'tablets'") {
+			err = admin.ExecStmt(strings.TrimSuffix(stmt, " AND tablets = {'enabled': false}"))
+		}
+		if err != nil {
 			admin.Close()
 			t.Fatal(err)
 		}

@@ -81,7 +81,7 @@ func scratchKeyspace(t *testing.T) gocqlx.Session {
 		admin.Close()
 	})
 	// The messages table as migrations 007 + the ALTERs leave it (the columns the repository
-	// selects), stub users and spaces tables, then every CREATE TABLE and ALTER of 055, from
+	// selects), stub users and spaces tables, then the CREATE TABLE and relevant ALTER statements of 055 and 057, from
 	// the file.
 	stmts := []string{
 		`CREATE TABLE messages (room_id bigint, id bigint, sender_id bigint, sender_device_id bigint, ciphertext text,
@@ -93,20 +93,26 @@ func scratchKeyspace(t *testing.T) gocqlx.Session {
 		`CREATE TABLE users (id bigint PRIMARY KEY, username text)`,
 		`CREATE TABLE spaces (id bigint PRIMARY KEY, name text)`,
 	}
-	raw, err := os.ReadFile("../../../migrations/055_webhooks_and_bridges.cql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, stmt := range strings.Split(stripComments(string(raw)), ";") {
-		stmt = strings.TrimSpace(stmt)
-		if strings.HasPrefix(stmt, "CREATE TABLE") || strings.HasPrefix(stmt, "ALTER TABLE") {
-			stmts = append(stmts, stmt)
+	for _, filename := range []string{"055_webhooks_and_bridges.cql", "057_announcements_and_forwarding.cql"} {
+		raw, err := os.ReadFile("../../../migrations/" + filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range strings.Split(stripComments(string(raw)), ";") {
+			stmt = strings.TrimSpace(stmt)
+			if strings.HasPrefix(stmt, "ALTER TABLE rooms ") {
+				continue // this fixture does not contain rooms
+			}
+			if strings.HasPrefix(stmt, "CREATE TABLE") || strings.HasPrefix(stmt, "ALTER TABLE") {
+				stmts = append(stmts, stmt)
+			}
 		}
 	}
 	qualify := strings.NewReplacer(
 		"CREATE TABLE IF NOT EXISTS ", "CREATE TABLE IF NOT EXISTS "+keyspace+".",
 		"CREATE TABLE messages", "CREATE TABLE "+keyspace+".messages",
 		"ALTER TABLE messages", "ALTER TABLE "+keyspace+".messages",
+		"ALTER TABLE webhooks", "ALTER TABLE "+keyspace+".webhooks",
 		"CREATE TABLE users", "CREATE TABLE "+keyspace+".users",
 		"ALTER TABLE users", "ALTER TABLE "+keyspace+".users",
 		"CREATE TABLE spaces", "CREATE TABLE "+keyspace+".spaces",

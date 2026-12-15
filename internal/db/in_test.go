@@ -88,7 +88,8 @@ func TestChunksAgainstScylla(t *testing.T) {
 	stmt := "SELECT id FROM " + keyspace + ".t WHERE id IN ?"
 	var all []int64
 	err = admin.Query(stmt, nil).WithContext(ctx).Bind(ids).SelectRelease(&all)
-	if err == nil || !strings.Contains(err.Error(), "IN list") {
+	if err == nil || !(strings.Contains(err.Error(), "IN list") ||
+		(strings.Contains(err.Error(), "cartesian product size") && strings.Contains(err.Error(), "maximum 100"))) {
 		t.Fatalf("one IN of %d keys: err %v (Scylla's limit may have been raised)", n, err)
 	}
 	got := map[int64]bool{}
