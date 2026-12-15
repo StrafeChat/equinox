@@ -51,15 +51,9 @@ func loadSigner(cfg config.FederationConfig, create bool) (*Signer, error) {
 		case os.IsNotExist(err) && !create:
 			return nil, fmt.Errorf("federation: key file %s does not exist yet", path)
 		case os.IsNotExist(err):
-			seed, err = generateSeed()
+			seed, err = createKeyFile(path)
 			if err != nil {
 				return nil, err
-			}
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				return nil, fmt.Errorf("federation: create key dir: %w", err)
-			}
-			if err := os.WriteFile(path, []byte(seed+"\n"), 0o600); err != nil {
-				return nil, fmt.Errorf("federation: write key file %s: %w", path, err)
 			}
 		default:
 			return nil, fmt.Errorf("federation: read key file %s: %w", path, err)
@@ -71,6 +65,49 @@ func loadSigner(cfg config.FederationConfig, create bool) (*Signer, error) {
 	}
 	priv := ed25519.NewKeyFromSeed(seedBytes)
 	return &Signer{KeyID: KeyID, Public: priv.Public().(ed25519.PublicKey), private: priv}, nil
+}
+
+// createKeyFile writes a new seed to path unless another process got there first, and
+// returns whichever seed the file holds. API replicas starting together on a fresh volume
+// must end up with one identity: the seed is written in full to a temporary file and then
+// hard-linked into place, which fails if path exists, so nobody ever reads half a key or
+// keeps a key that lost the race.
+func createKeyFile(path string) (string, error) {
+	seed, err := generateSeed()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("federation: create key dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".federation-key-*")
+	if err != nil {
+		return "", fmt.Errorf("federation: write key file %s: %w", path, err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(seed + "\n"); err != nil {
+		tmp.Close()
+		return "", fmt.Errorf("federation: write key file %s: %w", path, err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return "", fmt.Errorf("federation: write key file %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("federation: write key file %s: %w", path, err)
+	}
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("federation: write key file %s: %w", path, err)
+		}
+		raw, err := os.ReadFile(path) // another replica's, complete: it was linked whole
+		if err != nil {
+			return "", fmt.Errorf("federation: read key file %s: %w", path, err)
+		}
+		return strings.TrimSpace(string(raw)), nil
+	}
+	return seed, nil
 }
 
 func generateSeed() (string, error) {
