@@ -419,21 +419,32 @@ try {
   ok(!!vEv, 'bob gets the encrypted message on B')
   ok(vEv && !vEv.raw.includes(pt), 'bob\'s copy has no plaintext body', vEv?.raw.slice(0, 300))
   const ct2 = `CIPHERTEXT-B-${SUF}`, pt2 = `PLAINTEXT-B-LEAK-${SUF}`
-  await send(bob, BR.vault, { ciphertext: ct2, plaintext: pt2, sender_device_id: '1' })
+  // A client should never send a plaintext body to an encrypted Room; the server must drop
+  // one if it does (messages.Service keeps only the ciphertext). The mirror must drop it too
+  // before forwarding the write to the origin, for a new message and for an edit.
+  const mV2 = await send(bob, BR.vault, { ciphertext: ct2, plaintext: pt2, sender_device_id: '1' })
+  const pt3 = `PLAINTEXT-B-EDIT-LEAK-${SUF}`
+  await must(B, bob.tok, 'PATCH', `/rooms/${BR.vault}/messages/${mV2}`, { ciphertext: `${ct2}-edited`, plaintext: pt3 }, 'edit encrypted message from B')
   await sleep(3000)
   ok(intoB(t4).some(e => e.fpath === '/rooms/messages' && e.req.includes(ct)), 'A relays the ciphertext to B')
   const aVault = await must(A, alice.tok, 'GET', `/rooms/${R.vault.id}/messages?limit=20`)
   ok(JSON.stringify(aVault).includes(ct2), 'bob\'s encrypted message from B lands on A')
-  const ptAnywhere = [...capture('a'), ...capture('b')].filter(e => e.req.includes(pt) || e.req.includes(pt2) || e.res?.includes(pt) || e.res?.includes(pt2))
-  ok(ptAnywhere.length === 0, 'no server-to-server exchange in either direction carries a plaintext body for the encrypted Room', ptAnywhere.map(e => `${e.from} ${e.fpath}`))
-  ok(!JSON.stringify(aVault).includes(pt) && !JSON.stringify(aVault).includes(pt2), 'A stores no plaintext for it')
+  const ptIn = (e, ...ps) => ps.some(x => e.req.includes(x) || (e.res || '').includes(x))
+  const aToB = capture('b').filter(e => ptIn(e, pt, pt2, pt3))
+  ok(aToB.length === 0, 'A -> B: no exchange carries a plaintext body for the encrypted Room', aToB.map(e => `${e.from} ${e.method} ${e.fpath}`))
+  const bCreate = capture('a').filter(e => ptIn(e, pt2))
+  ok(bCreate.length === 0, 'B -> A: the mirror drops a plaintext body before forwarding a new message in an encrypted Room to the origin', bCreate.map(e => `${e.from} ${e.method} ${e.fpath}: ${e.req.slice(0, 400)}`))
+  const bEdit = capture('a').filter(e => ptIn(e, pt3))
+  ok(bEdit.length === 0, 'B -> A: the mirror drops a plaintext body before forwarding an edit in an encrypted Room to the origin', bEdit.map(e => `${e.from} ${e.method} ${e.fpath}: ${e.req.slice(0, 400)}`))
+  const aVault2 = await must(A, alice.tok, 'GET', `/rooms/${R.vault.id}/messages?limit=20`)
+  ok(![pt, pt2, pt3].some(x => JSON.stringify(aVault2).includes(x)), 'A stores no plaintext for it')
   const bVault = await must(B, bob.tok, 'GET', `/rooms/${BR.vault}/messages?limit=20`)
-  ok(!JSON.stringify(bVault).includes(pt) && !JSON.stringify(bVault).includes(pt2), 'B serves no plaintext for it')
+  ok(![pt, pt2, pt3].some(x => JSON.stringify(bVault).includes(x)), 'B serves no plaintext for it')
   if (CQLSH.length) {
     const dumpB = cql(KS_B, 'SELECT plaintext, ciphertext FROM messages')
     const dumpA = cql(KS_A, 'SELECT plaintext, ciphertext FROM messages')
-    ok(!dumpB.includes(pt) && !dumpB.includes(pt2) && dumpB.includes(ct), 'B\'s table: ciphertext only')
-    ok(!dumpA.includes(pt) && !dumpA.includes(pt2) && dumpA.includes(ct2), 'A\'s table: ciphertext only')
+    ok(![pt, pt2, pt3].some(x => dumpB.includes(x)) && dumpB.includes(ct), 'B\'s table: ciphertext only')
+    ok(![pt, pt2, pt3].some(x => dumpA.includes(x)) && dumpA.includes(ct2), 'A\'s table: ciphertext only')
   }
   void mV
 
