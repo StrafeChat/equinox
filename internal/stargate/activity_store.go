@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,8 +20,10 @@ import (
 //   - <prefix>presence:activity:<user_id> is a HASH with one field per gateway connection
 //     that reported an activity (the Client's connID, never the session id: every bot
 //     connection has session 0 and browser tabs share one). Written only by the gateway,
-//     EXPIREd 12 h after every write as a crash net, and emptied at gateway start through
-//     the index below.
+//     EXPIREd 12 h after every write as a crash net. Each entry is also listed under the
+//     gateway node that wrote it (nodes.go), so a dead node's entries are cleared when it is
+//     reaped; the whole set is emptied through the index below only when the gateway tier
+//     starts from nothing.
 //   - <prefix>presence:activity:users is the index of user ids with such a hash.
 //   - <prefix>presence:activity:fed:<user_id> is a STRING: the activity a remote user's home
 //     instance relayed (POST /federation/v1/users/presence), written by the API process,
@@ -119,6 +122,9 @@ func activityList(a *auth.Activity) []auth.Activity {
 type RedisActivityStore struct {
 	rdb    *redis.Client
 	prefix string
+	// nodeOf names the gateway node whose connections write here (nodes.go), so a dead
+	// node's entries can be found and cleared; nil in the API, which writes none.
+	nodeOf func() string
 }
 
 // NewActivityStore keys the store with the deployment's REDIS_CACHE_PREFIX, so two
@@ -141,11 +147,18 @@ func (s *RedisActivityStore) indexKey() string {
 	return s.prefix + "presence:activity:users"
 }
 
+// nodeActsKey is the SET of "user:conn" entries a node's connections wrote.
+func (s *RedisActivityStore) nodeActsKey(node string) string {
+	return s.prefix + "presence:node:" + node + ":acts"
+}
+
 // activityWriteScript applies one write and returns the effective entry (its raw value,
 // "" for none) before and after it.
 //
-// KEYS: 1 the user's connection hash, 2 the user's federated string, 3 the index set.
-// ARGV: 1 op (hset | hdel | fset | fdel), 2 field, 3 value, 4 ttl seconds, 5 user id.
+// KEYS: 1 the user's connection hash, 2 the user's federated string, 3 the index set,
+// 4 the writing node's entry set (nodes.go; untouched when ARGV 6 is empty).
+// ARGV: 1 op (hset | hdel | fset | fdel), 2 field, 3 value, 4 ttl seconds, 5 user id,
+// 6 the node entry ("user:conn") or "".
 var activityWriteScript = redis.NewScript(activityWriteLua)
 
 const activityWriteLua = `
@@ -177,8 +190,10 @@ if op == 'hset' then
   redis.call('HSET', KEYS[1], ARGV[2], ARGV[3])
   redis.call('EXPIRE', KEYS[1], ARGV[4])
   redis.call('SADD', KEYS[3], ARGV[5])
+  if ARGV[6] ~= '' then redis.call('SADD', KEYS[4], ARGV[6]) end
 elseif op == 'hdel' then
   redis.call('HDEL', KEYS[1], ARGV[2])
+  if ARGV[6] ~= '' then redis.call('SREM', KEYS[4], ARGV[6]) end
   if redis.call('EXISTS', KEYS[1]) == 0 then
     redis.call('SREM', KEYS[3], ARGV[5])
   end
@@ -195,8 +210,21 @@ func (s *RedisActivityStore) write(ctx context.Context, userID int64, op, field,
 	if s == nil || s.rdb == nil {
 		return false, errNoActivityRedis
 	}
-	keys := []string{s.connKey(userID), s.fedKey(userID), s.indexKey()}
-	res, err := activityWriteScript.Run(ctx, s.rdb, keys, op, field, value, int64(activityTTL/time.Second), id.Format(userID)).StringSlice()
+	node, entry := "", ""
+	if s.nodeOf != nil && (op == "hset" || op == "hdel") {
+		node, entry = s.nodeOf(), id.Format(userID)+":"+field
+	}
+	return s.writeAt(ctx, userID, op, field, value, node, entry)
+}
+
+// writeRaw is write without recording the entry under any node.
+func (s *RedisActivityStore) writeRaw(ctx context.Context, userID int64, op, field, value string) (bool, error) {
+	return s.writeAt(ctx, userID, op, field, value, "", "")
+}
+
+func (s *RedisActivityStore) writeAt(ctx context.Context, userID int64, op, field, value, node, entry string) (bool, error) {
+	keys := []string{s.connKey(userID), s.fedKey(userID), s.indexKey(), s.nodeActsKey(node)}
+	res, err := activityWriteScript.Run(ctx, s.rdb, keys, op, field, value, int64(activityTTL/time.Second), id.Format(userID), entry).StringSlice()
 	if err != nil {
 		return false, err
 	}
@@ -270,9 +298,9 @@ func (s *RedisActivityStore) Effective(ctx context.Context, userIDs []int64) (ma
 	return out, nil
 }
 
-// PurgeConnections empties every connection hash, for a gateway that is starting with no
-// clients (the same self-heal as the presence:online reset; single-gateway, as that is).
-// Federated entries are left alone: the API owns them.
+// PurgeConnections empties every connection hash, for a gateway tier starting from nothing:
+// no other node is registered (nodes.go), so no live socket wrote any of them. Federated
+// entries are left alone: the API owns them.
 func (s *RedisActivityStore) PurgeConnections(ctx context.Context) error {
 	if s == nil || s.rdb == nil {
 		return errNoActivityRedis
@@ -296,6 +324,46 @@ func (s *RedisActivityStore) PurgeConnections(ctx context.Context) error {
 		}
 	}
 	return s.rdb.Del(ctx, s.indexKey()).Err()
+}
+
+// drainNode clears every entry a dead node's connections left, returning the users whose
+// effective activity changed.
+func (s *RedisActivityStore) drainNode(ctx context.Context, node string) ([]int64, error) {
+	if s == nil || s.rdb == nil {
+		return nil, errNoActivityRedis
+	}
+	var changed []int64
+	seen := map[int64]struct{}{}
+	key := s.nodeActsKey(node)
+	for {
+		members, err := s.rdb.SPopN(ctx, key, nodeBatch).Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return changed, err
+		}
+		if len(members) == 0 {
+			return changed, nil
+		}
+		for _, m := range members {
+			u, c, ok := strings.Cut(m, ":")
+			if !ok {
+				continue
+			}
+			uid, err1 := id.Parse(u)
+			if err1 != nil {
+				continue
+			}
+			// The field is the connection id as written; a plain hdel, the node's entry
+			// being what SPOP already took.
+			ch, err := s.writeRaw(ctx, uid, "hdel", c, "")
+			if err != nil {
+				return changed, err
+			}
+			if _, dup := seen[uid]; ch && !dup {
+				seen[uid] = struct{}{}
+				changed = append(changed, uid)
+			}
+		}
+	}
 }
 
 // ---- in memory ---------------------------------------------------------------------------

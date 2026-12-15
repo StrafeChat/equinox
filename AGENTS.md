@@ -83,6 +83,13 @@ Go identifiers, error strings, docs:
   `SCREAMING_SNAKE_CASE` verbs (`SPACE_UPDATE`, `MESSAGE_REACTION_ADD`). `docs/STARGATE.md`
   documents the READY payload shape and every event type — keep it updated when you add
   one.
+- **Several Stargate processes may serve one instance.** Each is a node in the Redis node
+  registry (`stargate/nodes.go`): a heartbeat, the users present on it, its socket counts and
+  its connections' activity entries. Online/offline is decided across all of them in one Lua
+  script (first node to take a user / last to let go), the per-account connection cap sums
+  every live node, and a node whose heartbeat lapses is reaped by whichever gateway notices.
+  Nothing a gateway does at start or stop may clear another node's state - no `DEL` of
+  `presence:online` or of the activity index while another node is registered.
 - **Error handling**: define sentinel errors per service (`ErrXNotFound`, `ErrForbidden`,
   ...) and map them to HTTP status in one central switch per module (see `spaceError` in
   `spaces/handler.go`, `reactionError` in `messages/handler_reactions.go`) instead of
@@ -239,7 +246,8 @@ Go identifiers, error strings, docs:
   `started_at` clamped); the per-connection worker applies reports in order, coalescing over
   budget. They live in Redis only: a hash `<prefix>presence:activity:<user>` with one field
   per gateway connection (`Client.connID`, never the session id), cleared a grace period
-  after the socket closes and purged at gateway start, and a remote user's relayed one under
+  after the socket closes or when its gateway node is reaped (`stargate/nodes.go`), and
+  purged only when the whole gateway tier starts from nothing, and a remote user's relayed one under
   `...:fed:<user>`, written only by `POST /federation/v1/users/presence`. Never put one in
   ScyllaDB, `UserPresence`, the user cache, the outbox or a log line. Both binaries read
   through the store `stargate.SetActivityStore` installs (same Redis, same prefix). Attach

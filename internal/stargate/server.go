@@ -165,18 +165,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Every socket costs a READY assembly and a fan-out slot; a person has a few devices
 	// and tabs, not hundreds, and nothing else keeps one account from opening thousands.
-	if s.hub.connectionsFor(user.ID) >= maxConnectionsPerUser {
+	ok, counted := s.hub.acquireConn(ctx, user.ID)
+	if !ok {
 		s.writeError(w, r, 429, "too many connections for this account")
 		return
 	}
 
 	conn, err := s.upgrade.Upgrade(w, r, nil)
 	if err != nil {
+		if counted {
+			s.hub.releaseConn(user.ID)
+		}
 		logger.Warn("stargate", "upgrade failed: %v", err)
 		return
 	}
 
 	client := newClient(s.hub, conn, user.ID, sessionID)
+	client.slotCounted = counted
 	s.hub.register(client)
 
 	// Auto-subscribe to own user stream for relationship requests, PMs, etc.
@@ -261,7 +266,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	client.readPump(ctx2)
 }
 
-// maxConnectionsPerUser caps one account's simultaneous sockets on a gateway.
+// maxConnectionsPerUser caps one account's simultaneous sockets, on every gateway together
+// when they share a node registry.
 const maxConnectionsPerUser = 25
 
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, status int, msg string) {

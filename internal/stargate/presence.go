@@ -12,11 +12,10 @@ import (
 
 const presenceUpdateEvent = "PRESENCE_UPDATE"
 
-// OnlinePresenceKey is a Redis set of the user ids with at least one live gateway
-// connection. Maintained here (SADD on connect, SREM on last disconnect) so a separate
-// process - the API's admin stats - can read the count with SCARD without a database scan.
-// Cleared on gateway startup (a fresh gateway has no clients), which self-heals a crash on
-// a single-instance deployment; a multi-instance deployment would want per-node sets.
+// OnlinePresenceKey is a Redis set of the user ids present on at least one gateway node, so
+// a separate process - the API's admin stats - can read the count with SCARD without a
+// database scan. The node registry (nodes.go) maintains it together with each node's own
+// set, so any number of gateways share it and a crashed one's users are reaped.
 const OnlinePresenceKey = "presence:online"
 
 // PresenceFederator relays a presence change to the home instances of the user's remote
@@ -31,6 +30,9 @@ type DefaultPresenceNotifier struct {
 	redis     *redis.Client
 	region    string
 	federator PresenceFederator
+	// nodes, when set, decides whether a connect or disconnect on this gateway is the
+	// user's first or last on any gateway; without it this gateway is taken to be the only one.
+	nodes *NodeRegistry
 }
 
 func NewDefaultPresenceNotifier(userRepo auth.UserRepository, redis *redis.Client, region string) *DefaultPresenceNotifier {
@@ -45,12 +47,59 @@ func (p *DefaultPresenceNotifier) SetFederator(f PresenceFederator) {
 	p.federator = f
 }
 
+// SetNodes makes presence span every gateway node (nodes.go).
+func (p *DefaultPresenceNotifier) SetNodes(r *NodeRegistry) {
+	p.nodes = r
+}
+
+// OnConnect is the user's first socket on this gateway. With a registry, only the first on
+// any gateway announces them: the rest find them online already. A registry that cannot be
+// reached does not keep anyone offline; the announcement just may repeat.
 func (p *DefaultPresenceNotifier) OnConnect(ctx context.Context, userID int64) {
+	if p.nodes != nil {
+		first, err := p.nodes.Join(ctx, userID)
+		if err != nil {
+			logger.Warn("stargate", "presence join failed: user_id=%d: %v", userID, err)
+		} else if !first {
+			return
+		}
+	}
 	p.setOnline(ctx, userID, true)
 }
 
+// OnDisconnect is the end of the user's grace period on this gateway. With a registry, they
+// go offline only when no other gateway holds them; a registry that cannot be reached
+// leaves them online (the node's entry outlives this, and a reap or prune settles it).
 func (p *DefaultPresenceNotifier) OnDisconnect(ctx context.Context, userID int64) {
+	if p.nodes != nil {
+		last, err := p.nodes.Leave(ctx, userID)
+		if err != nil {
+			logger.Warn("stargate", "presence leave failed: user_id=%d: %v", userID, err)
+			return
+		}
+		if !last {
+			return
+		}
+	}
+	p.MarkOffline(ctx, userID)
+}
+
+// MarkOffline writes and announces a user no gateway holds any more. A socket that arrived on
+// another gateway meanwhile announced them online, and the two writes may land in either
+// order - so once this one is in, the registry is asked again and settles it.
+func (p *DefaultPresenceNotifier) MarkOffline(ctx context.Context, userID int64) {
 	p.setOnline(ctx, userID, false)
+	if p.nodes != nil {
+		if on, err := p.nodes.Online(ctx, userID); err == nil && on {
+			p.setOnline(ctx, userID, true)
+		}
+	}
+}
+
+// MarkOnline writes and announces a user online without touching the registry (a node that
+// re-registered and found the online set had dropped them).
+func (p *DefaultPresenceNotifier) MarkOnline(ctx context.Context, userID int64) {
+	p.setOnline(ctx, userID, true)
 }
 
 func (p *DefaultPresenceNotifier) setOnline(ctx context.Context, userID int64, online bool) {
@@ -62,10 +111,10 @@ func (p *DefaultPresenceNotifier) setOnline(ctx context.Context, userID int64, o
 		logger.Err("stargate", err, map[string]any{"user_id": userID, "online": online})
 		return
 	}
-	// Track membership of the online set for the admin dashboard's live count. SADD is
-	// idempotent (a second device re-adds harmlessly); SREM fires only on last disconnect,
-	// because the hub calls OnDisconnect only when no other client for the user remains.
-	if p.redis != nil {
+	// Without a registry, track membership of the online set here for the admin dashboard's
+	// live count. SADD is idempotent (a second device re-adds harmlessly); SREM fires only on
+	// last disconnect, because the hub calls OnDisconnect only when no other client remains.
+	if p.redis != nil && p.nodes == nil {
 		if online {
 			p.redis.SAdd(ctx, OnlinePresenceKey, id.Format(userID))
 		} else {

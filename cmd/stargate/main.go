@@ -432,7 +432,12 @@ func main() {
 	activities := stargate.NewActivityStore(redis, cfg.Database.Redis.CachePrefix)
 	stargate.SetActivityStore(activities)
 
+	// This process's place among the gateways sharing the instance: presence, the connection
+	// cap and connection activities span all of them, and a crashed one is reaped by the rest.
+	nodes := stargate.NewNodeRegistry(redis, cfg.Database.Redis.CachePrefix, activities)
+
 	presenceNotifier := stargate.NewDefaultPresenceNotifier(userRepo, redis, cfg.Stargate.Region)
+	presenceNotifier.SetNodes(nodes)
 	if cfg.Federation.Enabled {
 		// Connect/disconnect presence reaches remote friends' instances, signed with the
 		// API's identity: the gateway loads that key but never creates it.
@@ -445,19 +450,28 @@ func main() {
 		Region:           cfg.Stargate.Region,
 		PresenceNotifier: presenceNotifier,
 		Authorizer:       &roomChannelAuthorizer{roomSvc: roomSvc, spaceSvc: spaceSvc},
+		Nodes:            nodes,
 	})
 	hubCtx, hubCancel := context.WithCancel(context.Background())
 	defer hubCancel()
-	// A fresh gateway has no clients, so the online-presence set must start empty; this is
-	// what makes a crash self-heal on a single-instance deployment (stale ids from the old
-	// process are dropped). See stargate.OnlinePresenceKey.
-	if err := redis.Del(hubCtx, stargate.OnlinePresenceKey).Err(); err != nil {
-		logger.Warn("stargate", "could not reset online-presence set: %v", err)
+	// Register before the first socket can join. A previous process's users (a restart or a
+	// crash) are not cleared here: its node is reaped once its heartbeat lapses, and anyone
+	// who reconnected meanwhile never shows as offline. Other gateways' users are theirs.
+	if err := nodes.Start(hubCtx, stargate.NodeHooks{
+		Local:        hub.LocalPresence,
+		WentOffline:  presenceNotifier.MarkOffline,
+		CameBack:     presenceNotifier.MarkOnline,
+		ActivityGone: presenceNotifier.ActivityChanged,
+	}); err != nil {
+		log.Fatalf("stargate: registering the gateway node: %v", err)
 	}
-	// The same for the connections' activities: none of those sockets exist any more.
-	// Remote users' activities are the API's and stay.
-	if err := activities.PurgeConnections(hubCtx); err != nil {
-		logger.Warn("stargate", "could not reset connection activities: %v", err)
+	// Connection activities written before the registry are listed under no node. When no
+	// other gateway is registered nothing live wrote any of them, so they all go (remote
+	// users' activities are the API's and stay).
+	if empty, err := nodes.Empty(hubCtx); err == nil && empty {
+		if err := activities.PurgeConnections(hubCtx); err != nil {
+			logger.Warn("stargate", "could not reset connection activities: %v", err)
+		}
 	}
 	hub.Run(hubCtx)
 
@@ -513,6 +527,9 @@ func main() {
 
 	hubCancel()
 	hub.Shutdown()
+	// The sockets are closed: their slots go now, their users' presence after the grace
+	// period unless they reconnect to another gateway (or this one, restarted) first.
+	nodes.Shutdown(shutdownCtx, 15*time.Second)
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		log.Printf("stargate shutdown: %v", err)
 	}

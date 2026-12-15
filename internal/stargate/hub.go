@@ -57,6 +57,9 @@ type HubConfig struct {
 	Region           string
 	PresenceNotifier PresenceNotifier  // optional; if set, called on connect/disconnect
 	Authorizer       ChannelAuthorizer // required to allow "space" subscriptions; nil denies all of them
+	// Nodes is the gateway node registry (nodes.go), when several gateways may share the
+	// instance; it makes the per-account connection cap span all of them. Optional.
+	Nodes *NodeRegistry
 }
 
 func NewHub(redis *redis.Client, region string) *Hub {
@@ -72,6 +75,7 @@ func NewHubWithConfig(cfg HubConfig) *Hub {
 		redis:             cfg.Redis,
 		presenceNotify:    cfg.PresenceNotifier,
 		authorizer:        cfg.Authorizer,
+		nodes:             cfg.Nodes,
 		clients:           make(map[*Client]struct{}),
 		byUser:            make(map[int64]map[*Client]struct{}),
 		subs:              make(map[string]map[*Client]struct{}),
@@ -89,8 +93,9 @@ type Hub struct {
 	redis          *redis.Client
 	presenceNotify PresenceNotifier
 	authorizer     ChannelAuthorizer
+	nodes          *NodeRegistry
 	clients        map[*Client]struct{}
-	byUser         map[int64]map[*Client]struct{} // userID -> live sockets (O(1) lookups)
+	byUser         map[int64]map[*Client]struct{}  // userID -> live sockets (O(1) lookups)
 	subs           map[string]map[*Client]struct{} // channel -> clients
 	subMu          sync.RWMutex
 	regMu          sync.RWMutex
@@ -463,6 +468,47 @@ func (h *Hub) authorizeHeld(userID int64, all bool, grants map[string]struct{}) 
 	}
 }
 
+// acquireConn takes one of the account's maxConnectionsPerUser sockets, across every gateway
+// when there is a registry. counted says a slot was taken in Redis, which the client gives
+// back when it goes; a registry that cannot be reached falls back to this gateway's count.
+func (h *Hub) acquireConn(ctx context.Context, userID int64) (ok, counted bool) {
+	if h.nodes != nil {
+		ok, err := h.nodes.AcquireConn(ctx, userID, maxConnectionsPerUser)
+		if err == nil {
+			return ok, ok
+		}
+		logger.Warn("stargate", "connection cap check failed, using this gateway's count: %v", err)
+	}
+	return h.connectionsFor(userID) < maxConnectionsPerUser, false
+}
+
+// releaseConn gives back a slot acquireConn counted.
+func (h *Hub) releaseConn(userID int64) {
+	if h.nodes == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), authzTimeout)
+	defer cancel()
+	h.nodes.ReleaseConn(ctx, userID)
+}
+
+// LocalPresence lists the users present on this gateway: live sockets per user, and 0 for
+// one whose last socket is in its grace period (still present, as far as others can tell).
+func (h *Hub) LocalPresence() map[int64]int {
+	h.regMu.RLock()
+	defer h.regMu.RUnlock()
+	out := make(map[int64]int, len(h.byUser)+len(h.pendingOffline))
+	for uid, set := range h.byUser {
+		out[uid] = len(set)
+	}
+	for uid := range h.pendingOffline {
+		if _, ok := out[uid]; !ok {
+			out[uid] = 0
+		}
+	}
+	return out
+}
+
 // connectionsFor counts a user's live sockets on this gateway.
 func (h *Hub) connectionsFor(userID int64) int {
 	h.regMu.RLock()
@@ -607,6 +653,9 @@ func (h *Hub) unregister(c *Client) {
 	}
 
 	close(c.send)
+	if c.slotCounted {
+		h.releaseConn(userID)
+	}
 	logger.Info("stargate", "client disconnected: user_id=%d", c.userID)
 }
 

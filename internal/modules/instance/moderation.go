@@ -881,7 +881,8 @@ func (s *Service) cachedCount(ctx context.Context, key string, count func(contex
 }
 
 // onlineCount reads the size of the gateway's online-presence set. No fallback scan: the
-// database's per-user online bool lags a crash, whereas the set is reset on gateway start.
+// database's per-user online bool lags a crash, whereas a crashed gateway's users leave the
+// set when the others reap its node (stargate/nodes.go).
 func (s *Service) onlineCount(ctx context.Context) int64 {
 	if s.mod.Redis == nil {
 		return -1

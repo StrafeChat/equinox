@@ -59,6 +59,9 @@ type Client struct {
 	// connID names this one socket (several share a session: browser tabs, and every bot
 	// connection has session 0). It keys the connection's activity entry.
 	connID int64
+	// slotCounted: the account's connection slot was taken in the node registry, and is
+	// given back when the socket goes.
+	slotCounted bool
 
 	// token bucket for op 2 sends; only touched from readPump.
 	sendTokens   int
