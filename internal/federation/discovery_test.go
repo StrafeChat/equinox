@@ -1,6 +1,7 @@
 package federation
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/StrafeChat/equinox/internal/config"
@@ -53,11 +54,11 @@ func TestClampProfile(t *testing.T) {
 		FID:         "@1:other.example",
 		Username:    string(long),
 		DisplayName: "  padded  ",
-		Bio:         string(long),
+		Bio:         strings.Repeat("x", 1200),
 		Avatar:      "javascript:alert(1)",
 		Banner:      "https://cdn.other.example/v1/banners/1/x.png",
 	})
-	if len([]rune(p.Username)) != 32 || len([]rune(p.Bio)) != 190 {
+	if len([]rune(p.Username)) != 32 || len([]rune(p.Bio)) != 1000 {
 		t.Errorf("username/bio not clamped: %d/%d", len([]rune(p.Username)), len([]rune(p.Bio)))
 	}
 	if p.DisplayName != "padded" {

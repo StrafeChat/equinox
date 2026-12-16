@@ -115,7 +115,7 @@ func TestMirrorMemberProfileClamps(t *testing.T) {
 		Avatar:   "javascript:alert(1)",
 		Banner:   "https://a.example/v1/spaces/members/1/2/banner-0123456789abcdef.png",
 		AboutMe:  strings.Repeat("a", 200),
-		Bio:      strings.Repeat("é", 200), // runes, not bytes
+		Bio:      strings.Repeat("é", 1200), // runes, not bytes
 		Pronouns: strings.Repeat("p", 50),
 	}
 	var m spaces.MirrorMember

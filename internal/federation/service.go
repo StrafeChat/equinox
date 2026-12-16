@@ -598,7 +598,7 @@ func clampProfile(p Profile) Profile {
 	}
 	p.Username = clamp(p.Username, 32)
 	p.DisplayName = clamp(p.DisplayName, 32)
-	p.Bio = clamp(p.Bio, 190)
+	p.Bio = clamp(p.Bio, 1000) // users.maxBio
 	p.AboutMe = clamp(p.AboutMe, 190)
 	p.Pronouns = clamp(p.Pronouns, 40) // users.maxPronouns
 	p.Avatar = httpOnly(p.Avatar)

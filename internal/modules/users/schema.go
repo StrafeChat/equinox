@@ -17,7 +17,7 @@ var validStatuses = map[string]struct{}{
 // thing for a name written in Arabic or with emoji as for one in ASCII.
 const (
 	maxDisplayName  = 32
-	maxBio          = 190
+	maxBio          = 1000
 	maxAboutMe      = 190
 	maxAvatar       = 256
 	maxBanner       = 256
@@ -65,7 +65,7 @@ func ParsePatchMeBody(body []byte, out *auth.ProfileUpdate) (string, bool) {
 	if tmp.Bio != nil {
 		s := strings.TrimSpace(*tmp.Bio)
 		if tooLong(s, maxBio) {
-			return "bio must be at most 190 characters", false
+			return "bio must be at most 1000 characters", false
 		}
 		out.Bio = &s
 	}
