@@ -38,7 +38,7 @@ import (
 const (
 	MaxNicknameRunes       = 32
 	MaxMemberAboutMeRunes  = 190
-	MaxMemberBioRunes      = 1000
+	MaxMemberBioRunes      = auth.MaxBioRunes
 	MaxMemberPronounsRunes = 40
 	MaxMemberImageURLRunes = 256
 )
@@ -47,7 +47,7 @@ var (
 	ErrMemberNotFound            = errors.New("member not found")
 	ErrInvalidNickname           = errors.New("nickname must be at most 32 characters, on one line")
 	ErrInvalidMemberAboutMe      = errors.New("about_me must be at most 190 characters")
-	ErrInvalidMemberBio          = errors.New("bio must be at most 1000 characters")
+	ErrInvalidMemberBio          = errors.New("bio must be at most 8000 characters")
 	ErrInvalidMemberPronouns     = errors.New("pronouns must be at most 40 characters")
 	ErrInvalidProfileImage       = errors.New("avatar and banner must be uploaded, or cleared with null")
 	ErrCannotChangeNickname      = errors.New("missing permission to change your nickname in this space")
