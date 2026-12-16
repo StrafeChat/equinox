@@ -184,8 +184,10 @@ func loadWebhooksConfig(instanceName string) WebhooksConfig {
 }
 
 // VoiceConfig points the API at a LiveKit server, which carries every voice/video call
-// (PMs, group PMs, space voice rooms). Disabled unless LIVEKIT_URL, LIVEKIT_API_KEY and
-// LIVEKIT_API_SECRET are all set; a partial configuration is a startup error.
+// (PMs, group PMs, space voice rooms). The key pair turns it on: without LIVEKIT_API_KEY and
+// LIVEKIT_API_SECRET voice is off whatever LIVEKIT_URL says (the compose file always sets
+// the URL, and an operator turns voice off by leaving the keys empty); with them, all three
+// must be valid, and half a pair is a startup error.
 type VoiceConfig struct {
 	Enabled bool
 	// PublicURL is what browsers connect to (wss://chat.example.com/livekit in the
@@ -1043,7 +1045,7 @@ func loadVoiceConfig() VoiceConfig {
 		APIKey:      env("LIVEKIT_API_KEY"),
 		APISecret:   env("LIVEKIT_API_SECRET"),
 	}
-	v.Enabled = v.PublicURL != "" || v.APIKey != "" || v.APISecret != ""
+	v.Enabled = v.APIKey != "" || v.APISecret != ""
 	if v.InternalURL == "" && v.PublicURL != "" {
 		// ws(s):// for browsers, http(s):// for the server API - same host and port.
 		switch {
