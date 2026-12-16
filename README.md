@@ -1,11 +1,56 @@
-# ⚠️ Warning:
+# equinox
 
-**Strafe `Equinox` (Backend) and all other projects related to this such as `web.strafe.chat, Nebula (FileSystem), Stargate, etc.` are still under heavy development. We reccommend that you not try to use it for personal use until development has progressed more and bugs are less likely to happen.**
+The backend of [Strafe](https://github.com/StrafeChat), written in Go with
+[Fiber](https://gofiber.io). Every Strafe instance runs it: accounts, spaces, rooms, messages,
+permissions, moderation, federation with other instances, and the realtime gateway the apps
+connect to.
 
-## Equinox
-Equinox is the code name for our main backend service made using Golang and Fiber.
+Part of [StrafeChat](https://github.com/StrafeChat). It is deployed for you by
+[`StrafeChat/deploy`](https://github.com/StrafeChat/deploy); you only need what follows if you
+are working on equinox itself.
 
-# ⚠️ Equinox is currently being rewritten from the previous AI slop.
+## What is in it
+
+Four programs share this module:
+
+| Command | What it does |
+| --- | --- |
+| `cmd/api` | The REST API (port 4000). |
+| `cmd/stargate` | The WebSocket gateway that pushes events to clients (port 4001). It shares ScyllaDB and Redis with the API. |
+| `cmd/migrate` | Applies the CQL schema migrations. |
+| `cmd/pushgateway` | An optional relay from Web Push to Apple and Google, for the official mobile apps. It cannot read what it relays. |
+
+Features live in `internal/modules/<area>`: auth, users, spaces, rooms, messages,
+permissions, voice (on LiveKit), devices (end-to-end encryption keys), webhooks, OAuth2
+applications and bots, instance administration and more. Federation is in
+`internal/federation`, the gateway in `internal/stargate`.
+
+A few things hold everywhere:
+
+- **The server cannot read encrypted rooms.** Private messages are end-to-end encrypted by
+  default and space rooms can opt in. For those rooms equinox stores and relays ciphertext,
+  and moves the devices' keys without ever holding them.
+- **Instances federate.** Each has its own domain and Ed25519 key, and talks to others over
+  signed HTTP. A space can live on one instance and be joined from another. The protocol is in
+  [deploy/docs/FEDERATION.md](https://github.com/StrafeChat/deploy/blob/main/docs/FEDERATION.md).
+- **Configuration comes from the environment.** See [`.env.example`](.env.example).
+
+## Running it
+
+You need Go (the version in `go.mod`), ScyllaDB and Redis. Files such as avatars and uploads go
+to [nebula](https://github.com/StrafeChat/nebula), and calls to a LiveKit server; both are
+optional for working on the rest.
+
+```bash
+cp .env.example .env              # set SCYLLA_HOSTS, SCYLLA_KEYSPACE and REDIS_ADDR
+go run ./cmd/migrate -create-keyspace
+go run ./cmd/api
+go run ./cmd/stargate             # in another terminal
+go test ./...
+```
+
+The [web client](https://github.com/StrafeChat/web.strafe.chat) talks to `localhost:4000` and
+`localhost:4001` by default.
 
 ## Database migrations
 
@@ -26,7 +71,7 @@ ENV_FILE=.env.other go run ./cmd/migrate
 
 The Docker deployment in `deploy/` runs the same command before starting the API.
 
-## Candidate identity and Redis requirements
+## Build identity and Redis requirements
 
 The component version is committed in `internal/buildinfo/VERSION`. API discovery reports
 that version and a Git revision (with `+dirty` for local modifications). Container source
@@ -42,4 +87,14 @@ writers are live, and include Redis in consistent backup/restore procedures.
 
 Permission snapshots are read from Scylla per operation. Upgrade every API and Stargate
 process together: older nodes retain the permission cache race. See the deploy repository's
-release progress and upgrade notes before using this candidate.
+release progress and upgrade notes before upgrading.
+
+## Contributing
+
+Work happens on the `dev` branch. Read [AGENTS.md](AGENTS.md) first: it covers the project's
+principles, its vocabulary (a server is a **Space**, a channel a **Room**, a DM a **PM**) and
+how modules, permissions, the audit log and gateway events are meant to be extended.
+
+## Licence
+
+AGPL-3.0. See [LICENSE](LICENSE).
