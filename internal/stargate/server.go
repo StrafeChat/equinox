@@ -182,6 +182,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	client := newClient(s.hub, conn, user.ID, sessionID)
 	client.slotCounted = counted
+	client.holdUntilReady()
 	s.hub.register(client)
 
 	// Auto-subscribe to own user stream for relationship requests, PMs, etc.
@@ -250,7 +251,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Enqueue OpReady before subscribing to space/room channels so a burst of live events
 	// cannot fill c.send ahead of OpReady and cause OpReady to be dropped.
-	client.sendOp(OpReady, readyPayload)
+	client.sendReady(readyPayload)
 	for _, cid := range channelIDs {
 		if client.join("space", cid) {
 			if sc, ok := channelScopes[cid]; ok {

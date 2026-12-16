@@ -74,6 +74,13 @@ type Client struct {
 
 	// act is op 9's state (activity.go), shared by readPump and the connection's worker.
 	act clientActivity
+
+	// READY is the first frame a socket gets (docs/gateway). The socket joins its user
+	// channel before READY is read, so nothing published meanwhile is missed; events the hub
+	// delivers until READY is queued wait in held, in order, and follow it. Guarded by readyMu.
+	readyMu   sync.Mutex
+	readySent bool
+	held      [][]byte
 }
 
 // Each new subscription costs the authorizer several reads, so a client gets a burst and
@@ -94,7 +101,16 @@ func newClient(hub *Hub, conn Conn, userID, sessionID int64) *Client {
 		subs:         make(map[string]struct{}),
 		sendTokens:   sendBurst,
 		sendRefilled: time.Now(),
+		readySent:    true, // nothing held unless holdUntilReady says so
 	}
+}
+
+// holdUntilReady makes the hub's events wait for sendReady (see readySent). The server
+// calls it before the socket joins any channel.
+func (c *Client) holdUntilReady() {
+	c.readyMu.Lock()
+	c.readySent = false
+	c.readyMu.Unlock()
 }
 
 func (c *Client) subKey(typ, id string) string { return typ + ":" + id }
@@ -358,6 +374,40 @@ func (c *Client) handleSend(d interface{}) {
 	}
 
 	c.hub.publish(c, "space", spaceID, payload)
+}
+
+// deliver queues an event from the hub: after READY, or held until it (see readySent).
+// Like every send it never blocks: a socket that cannot keep up loses the event.
+func (c *Client) deliver(raw []byte) {
+	c.readyMu.Lock()
+	if !c.readySent {
+		if len(c.held) < cap(c.send) {
+			c.held = append(c.held, raw)
+		}
+		c.readyMu.Unlock()
+		return
+	}
+	c.readyMu.Unlock()
+	select {
+	case c.send <- raw:
+	default:
+		// drop if buffer full
+	}
+}
+
+// sendReady queues READY and then whatever the hub delivered while it was being built,
+// under one lock, so no event can overtake READY or the ones held before it.
+func (c *Client) sendReady(d interface{}) {
+	c.readyMu.Lock()
+	defer c.readyMu.Unlock()
+	c.sendOp(OpReady, d)
+	for _, raw := range c.held {
+		select {
+		case c.send <- raw:
+		default:
+		}
+	}
+	c.held, c.readySent = nil, true
 }
 
 func (c *Client) sendOp(op int, d interface{}) {

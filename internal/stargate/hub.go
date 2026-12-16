@@ -293,11 +293,7 @@ func (h *Hub) handleRedisMessage(msg *redis.Message) {
 	var recipients []*Client
 	h.subMu.RLock()
 	for c := range clients {
-		select {
-		case c.send <- raw:
-		default:
-			// drop if buffer full
-		}
+		c.deliver(raw)
 		if granting {
 			recipients = append(recipients, c)
 		}
