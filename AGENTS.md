@@ -359,3 +359,17 @@ Go identifiers, error strings, docs:
 Before calling backend work done: `go build ./...`, `go vet ./...`, `go test ./...`, and
 for anything with real request/response behavior, an actual smoke test (curl against the
 running dev server, or the equivalent) — not just "it compiles."
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in this repository's GitHub Issues (`StrafeChat/equinox`), worked with the `gh` CLI; external PRs are not triaged. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default roles, each label named after its role: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repository root, created when a term or decision is settled. See `docs/agents/domain.md`.

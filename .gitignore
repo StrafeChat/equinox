@@ -2,6 +2,9 @@
 /tmp
 /bin
 /docs/*
+# Agent-skill docs and architecture decision records are kept (docs/agents/domain.md).
+!/docs/agents/
+!/docs/adr/
 # Instance federation signing keys - runtime secrets, never committed.
 federation*.key
 # Compiled binaries built at the repo root (see Dockerfile). Build artifacts,
