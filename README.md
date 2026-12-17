@@ -172,3 +172,6 @@ reconnect churn; do not enable it for production before capacity testing and bat
 The shared permission snapshot also refuses failed or missing thread-parent reads, so an
 unknown inheritance chain cannot lose a Section deny and become permissive. This resolver
 fix is always active, independently of the staging switch.
+
+READY assembly also closes and releases its connection on an authority read error, instead
+of reporting an empty account as a successful READY. A retry can rebuild current state.

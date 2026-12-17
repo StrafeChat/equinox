@@ -340,3 +340,37 @@ func TestRoomReconciliationDoesNotCloseUnrelatedSocket(t *testing.T) {
 		t.Fatalf("unrelated socket closed: %+v %v", f, err)
 	}
 }
+
+type failedReadyProvider struct{}
+
+func (failedReadyProvider) GetReadyData(context.Context, int64) (*ReadyData, error) {
+	return nil, errors.New("permission authority unavailable")
+}
+
+func TestReadyAuthorityFailureRequiresReconnect(t *testing.T) {
+	h := NewHub(nil, "test")
+	h.subscriptionConfirmed()
+	server := httptest.NewServer(NewServer(ServerConfig{Hub: h, Resolver: &revalidationResolver{}, ReadyDataProvider: failedReadyProvider{}}))
+	defer server.Close()
+	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/events", http.Header{"Authorization": []string{"Bearer aa"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, _, err := c.ReadMessage(); err == nil {
+		t.Fatal("authority failure emitted a misleading READY")
+	} else {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Fatal("failed READY did not close")
+		}
+	}
+	deadline := time.Now().Add(time.Second)
+	for h.connectionsFor(7) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("failed READY leaked a connection slot")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}

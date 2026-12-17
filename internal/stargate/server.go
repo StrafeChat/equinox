@@ -254,9 +254,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data, err := s.readyData.GetReadyData(ctx, user.ID)
 		cancel()
 		if err != nil {
-			// READY still goes out, without rooms, friends or spaces: say so, or an account
-			// whose READY always fails just looks empty.
+			// No partial/empty READY on an authority failure. The socket was registered
+			// to hold user events while loading, but its pumps have not started: release
+			// it here so reconnect can retry from authoritative state.
 			logger.Err("stargate", err, map[string]any{"stage": "ready_data", "user_id": user.ID})
+			_ = conn.Close()
+			s.hub.unregister(client)
+			return
 		}
 		if err == nil && data != nil {
 			readyPayload.Rooms = data.Rooms

@@ -461,14 +461,21 @@ try {
     section('10. durable membership loss without a gateway notification')
     // Fault injection is permitted only in this harness's disposable keyspace.
     // No API call means no SPACE_LEAVE, invalidation or gateway publish occurs.
-    if (process.env.FED_E2E_DISPOSABLE !== '1' || !CQLSH.length || !/^fede2e_[a-z0-9_]+$/.test(KS_B) || !/^\d+$/.test(BSP) || !/^\d+$/.test(bob.id)) {
+    if (process.env.FED_E2E_DISPOSABLE !== '1' || !CQLSH.length || ![KS_A, KS_B].every(ks => /^fede2e_[a-z0-9_]+$/.test(ks)) || ![SP, BSP, bob.id, memberId(bobOnA)].every(id => /^\d+$/.test(id))) {
       throw new Error('refusing membership fault injection outside the disposable fixture')
     }
     const affected = await connect(B, bob, BSP); gws.push(affected)
     const unaffected = await connect(B, dan, BSP); gws.push(unaffected)
     ok(affected.ws.readyState === WebSocket.OPEN && unaffected.ws.readyState === WebSocket.OPEN, 'both recovery-test sockets start connected')
+    // Change the origin too: deleting only a mirror row is local corruption, which
+    // normal federation resync correctly repairs from a still-valid origin member.
+    cql(KS_A, `CONSISTENCY QUORUM; DELETE FROM space_members WHERE space_id = ${SP} AND user_id = ${memberId(bobOnA)}`)
     cql(KS_B, `CONSISTENCY QUORUM; DELETE FROM space_members WHERE space_id = ${BSP} AND user_id = ${bob.id}`)
+    const originMembershipAbsent = () => /\(0 rows\)/.test(cql(KS_A, `CONSISTENCY QUORUM; SELECT joined_at FROM space_members WHERE space_id = ${SP} AND user_id = ${memberId(bobOnA)}`))
+    const mirrorMembershipAbsent = () => /\(0 rows\)/.test(cql(KS_B, `CONSISTENCY QUORUM; SELECT joined_at FROM space_members WHERE space_id = ${BSP} AND user_id = ${bob.id}`))
+    ok(originMembershipAbsent() && mirrorMembershipAbsent(), 'fault removed canonical membership at origin and mirror without publication')
     ok(!!await waitFor(() => affected.ws.readyState === WebSocket.CLOSED, 45000), 'mirror closes stale membership socket without any permission notification')
+    ok(originMembershipAbsent() && mirrorMembershipAbsent(), 'canonical revocation survives normal federation resync')
     const stillSignedIn = await req(B, bob.tok, 'GET', '/users/@me')
     ok(stillSignedIn.status === 200, 'membership reconciliation did not revoke the account session', stillSignedIn.status)
     const reconnected = await connect(B, bob, BSP); gws.push(reconnected)
