@@ -83,6 +83,7 @@ func (h *Handler) Me(c fiber.Ctx) error {
 		"accent_color":    user.AccentColor,
 		"pronouns":        user.Pronouns,
 		"birthday_opt_in": user.BirthdayOptIn,
+		"block_bot_pms":   user.BlockBotPMs,
 		"birthday":        auth.BirthdayMMDD(user),
 		"public_flags":    auth.PublicFlags(user),
 		"bot":             user.Bot,
@@ -176,7 +177,7 @@ func hasProfileUpdate(u *auth.ProfileUpdate) bool {
 	}
 	if u.DisplayName != nil || u.Bio != nil || u.AboutMe != nil ||
 		u.Avatar != nil || u.Banner != nil || u.AccentColor != nil || u.Presence != nil ||
-		u.Pronouns != nil || u.BirthdayOptIn != nil {
+		u.Pronouns != nil || u.BirthdayOptIn != nil || u.BlockBotPMs != nil {
 		return true
 	}
 	return false

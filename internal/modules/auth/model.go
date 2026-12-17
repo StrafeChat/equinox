@@ -40,19 +40,22 @@ func (u *UserPresence) UnmarshalUDT(name string, info gocql.TypeInfo, data []byt
 }
 
 type User struct {
-	ID            int64        `db:"id" json:"id"`
-	Email         string       `db:"email" json:"email"`
-	PasswordHash  string       `db:"password" json:"-"`
-	Username      string       `db:"username" json:"username"`
-	DisplayName   string       `db:"display_name" json:"display_name"`
-	Avatar        string       `db:"avatar" json:"avatar"`
-	Banner        string       `db:"banner" json:"banner"`
-	Bot           bool         `db:"bot" json:"bot"`
-	Bots          []string     `db:"bots" json:"bots"`
-	System        bool         `db:"system" json:"system"`
-	Bio           string       `db:"bio" json:"bio"`
-	Pronouns      string       `db:"pronouns" json:"pronouns"`
-	BirthdayOptIn bool         `db:"birthday_opt_in" json:"birthday_opt_in"`
+	ID            int64    `db:"id" json:"id"`
+	Email         string   `db:"email" json:"email"`
+	PasswordHash  string   `db:"password" json:"-"`
+	Username      string   `db:"username" json:"username"`
+	DisplayName   string   `db:"display_name" json:"display_name"`
+	Avatar        string   `db:"avatar" json:"avatar"`
+	Banner        string   `db:"banner" json:"banner"`
+	Bot           bool     `db:"bot" json:"bot"`
+	Bots          []string `db:"bots" json:"bots"`
+	System        bool     `db:"system" json:"system"`
+	Bio           string   `db:"bio" json:"bio"`
+	Pronouns      string   `db:"pronouns" json:"pronouns"`
+	BirthdayOptIn bool     `db:"birthday_opt_in" json:"birthday_opt_in"`
+	// BlockBotPMs refuses new PMs that a bot starts with this account (Discord's "Allow
+	// direct messages from apps" turned off). A PM the person opened themselves is unaffected.
+	BlockBotPMs   bool         `db:"block_bot_pms" json:"block_bot_pms"`
 	Flags         int          `db:"flags" json:"flags"`
 	Relationships []int64      `db:"relationships" json:"relationships"`
 	Spaces        []int64      `db:"spaces" json:"spaces"`

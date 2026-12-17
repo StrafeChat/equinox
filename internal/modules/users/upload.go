@@ -135,6 +135,7 @@ func ownProfileJSON(u *auth.User) fiber.Map {
 		"accent_color":    u.AccentColor,
 		"pronouns":        u.Pronouns,
 		"birthday_opt_in": u.BirthdayOptIn,
+		"block_bot_pms":   u.BlockBotPMs,
 		"birthday":        auth.BirthdayMMDD(u),
 		"presence":        auth.ToPublicPresence(u.Presence, false),
 	}
