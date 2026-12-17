@@ -10,7 +10,7 @@ import (
 
 // Re-read authoritative credentials even when a publisher died after persisting a
 // revoke but before notification, or a stale Redis cache/index survived a failover.
-// This reconciles account access; it does not replay room events or permissions.
+// Optional room checks reconcile held access too; neither path replays events.
 func (s *Server) revalidateConnection(ctx context.Context, c *Client, scheme, tokenHash string) {
 	// Also fail closed if a dependency panics and safego recovers the worker.
 	defer func() { _ = c.conn.Close() }()
@@ -26,13 +26,16 @@ func (s *Server) revalidateConnection(ctx context.Context, c *Client, scheme, to
 		case <-timer.C:
 			checkCtx, cancel := context.WithTimeout(ctx, s.recheckTimeout)
 			valid, err := s.connectionIdentityValid(checkCtx, c, scheme, tokenHash)
+			if valid && err == nil && s.recheckRooms {
+				valid, err = s.hub.connectionChannelsValid(checkCtx, c)
+			}
 			cancel()
 			if ctx.Err() != nil {
 				return
 			}
 			if err != nil || !valid {
 				// Do not log the token or hash; an unavailable authority fails closed too.
-				logger.Warn("stargate", "credential revalidation refused connection for user_id=%d (read_failed=%t)", c.userID, err != nil)
+				logger.Warn("stargate", "access revalidation refused connection for user_id=%d (read_failed=%t)", c.userID, err != nil)
 				return
 			}
 			timer.Reset(s.recheckInterval)

@@ -176,6 +176,15 @@ func (p *readyDataProvider) GetReadyData(ctx context.Context, userID int64) (*st
 				if space == nil {
 					continue
 				}
+				// spaces_by_user is a locator, not membership authority. A partial
+				// removal must not restore the space channel through a fresh READY.
+				member, err := p.spaceSvc.IsMember(ctx, space.ID, userID)
+				if err != nil {
+					return nil, fmt.Errorf("ready membership: %w", err)
+				}
+				if !member {
+					continue
+				}
 				// Only the rooms this user may actually view: a channel they lack
 				// PermViewRoom for is neither advertised in space_rooms (so it never shows
 				// in their client) nor added to channelIDs (so a bot is never auto-
@@ -492,6 +501,7 @@ func main() {
 
 	srv := stargate.NewServer(stargate.ServerConfig{
 		Hub:               hub,
+		RecheckRooms:      cfg.Stargate.RecheckRooms,
 		Resolver:          resolver,
 		ReadyDataProvider: readyProvider,
 		AllowedOrigins:    cfg.Stargate.AllowedOrigins,

@@ -42,6 +42,7 @@ type Server struct {
 	// Test-overridable timings; production revalidates even without a Pub/Sub revoke.
 	recheckInterval time.Duration
 	recheckTimeout  time.Duration
+	recheckRooms    bool
 }
 
 // ReadyDataProvider fetches initial data (rooms, relationships, spaces, space_rooms) for the READY payload.
@@ -58,6 +59,7 @@ type ServerConfig struct {
 	AllowedOrigins    []string // nil/empty = allow all
 	ReadBufferSize    int
 	WriteBufferSize   int
+	RecheckRooms      bool // opt-in staging: periodically revalidate held room/space channels
 }
 
 func NewServer(cfg ServerConfig) *Server {
@@ -101,6 +103,7 @@ func NewServer(cfg ServerConfig) *Server {
 		upgrade:         upgrader,
 		recheckInterval: 30 * time.Second,
 		recheckTimeout:  5 * time.Second,
+		recheckRooms:    cfg.RecheckRooms,
 	}
 }
 

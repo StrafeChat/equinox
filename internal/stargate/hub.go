@@ -72,6 +72,7 @@ func NewHubWithConfig(cfg HubConfig) *Hub {
 	}
 	h := &Hub{
 		region:            cfg.Region,
+		roomRecheckSlots:  make(chan struct{}, 32),
 		redis:             cfg.Redis,
 		presenceNotify:    cfg.PresenceNotifier,
 		authorizer:        cfg.Authorizer,
@@ -89,16 +90,18 @@ func NewHubWithConfig(cfg HubConfig) *Hub {
 }
 
 type Hub struct {
-	region         string
-	redis          *redis.Client
-	presenceNotify PresenceNotifier
-	authorizer     ChannelAuthorizer
-	nodes          *NodeRegistry
-	clients        map[*Client]struct{}
-	byUser         map[int64]map[*Client]struct{}  // userID -> live sockets (O(1) lookups)
-	subs           map[string]map[*Client]struct{} // channel -> clients
-	subMu          sync.RWMutex
-	regMu          sync.RWMutex
+	region string
+	// Caps opt-in periodic permission reads across this gateway process.
+	roomRecheckSlots chan struct{}
+	redis            *redis.Client
+	presenceNotify   PresenceNotifier
+	authorizer       ChannelAuthorizer
+	nodes            *NodeRegistry
+	clients          map[*Client]struct{}
+	byUser           map[int64]map[*Client]struct{}  // userID -> live sockets (O(1) lookups)
+	subs             map[string]map[*Client]struct{} // channel -> clients
+	subMu            sync.RWMutex
+	regMu            sync.RWMutex
 	// pendingOffline holds the generation of the latest scheduled offline per user (grace
 	// period); a reconnect deletes the entry to cancel it. Guarded by regMu.
 	pendingOffline map[int64]int64

@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -47,6 +48,8 @@ type Snapshot struct {
 	Meta           map[int64]RoomMeta      `json:"meta"`
 	BuiltAt        time.Time               `json:"built_at"`
 }
+
+var errSnapshotReadInterrupted = errors.New("permission snapshot read interrupted")
 
 const (
 	snapshotBuildConcurrency = 8
@@ -311,16 +314,25 @@ func (s *Service) buildSnapshot(ctx context.Context, spaceID int64, only []int64
 			}
 		}
 		if len(parents) > 0 {
-			if rs, err := s.roomRepo.GetByIDs(ctx, parents); err == nil {
-				for _, r := range rs {
-					if r == nil {
-						continue
-					}
-					var parent int64
-					if r.ParentID != nil {
-						parent = *r.ParentID
-					}
-					meta[r.ID] = RoomMeta{ParentID: parent, Synced: r.PermissionsSynced != nil && *r.PermissionsSynced}
+			rs, err := s.roomRepo.GetByIDs(ctx, parents)
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range rs {
+				if r == nil {
+					continue
+				}
+				var parent int64
+				if r.ParentID != nil {
+					parent = *r.ParentID
+				}
+				meta[r.ID] = RoomMeta{ParentID: parent, Synced: r.PermissionsSynced != nil && *r.PermissionsSynced}
+			}
+			// An orphaned thread has no known inheritance chain. Empty parent
+			// metadata must not turn a Section deny into default access.
+			for _, parentID := range parents {
+				if _, known := meta[parentID]; !known {
+					return nil, rooms.ErrRoomNotFound
 				}
 			}
 		}
@@ -354,6 +366,18 @@ func (s *Service) buildSnapshot(ctx context.Context, spaceID int64, only []int64
 		go safego.Run("spaces", func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			complete := false
+			defer func() {
+				// safego recovers a failed reader; that must not leave a
+				// successful snapshot with the missing denies treated as empty.
+				if !complete {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = errSnapshotReadInterrupted
+					}
+					mu.Unlock()
+				}
+			}()
 			ro, err1 := s.repo.ListRoomRoleOverrides(ctx, spaceID, roomID)
 			uo, err2 := s.repo.ListRoomUserOverrides(ctx, spaceID, roomID)
 			mu.Lock()
@@ -371,6 +395,7 @@ func (s *Service) buildSnapshot(ctx context.Context, spaceID int64, only []int64
 			if len(ro) > 0 || len(uo) > 0 {
 				snap.Overrides[roomID] = RoomOverrides{Roles: ro, Users: uo}
 			}
+			complete = true
 		})
 	}
 	wg.Wait()

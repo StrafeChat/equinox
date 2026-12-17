@@ -1247,8 +1247,8 @@ func (s *Service) CheckAccess(ctx context.Context, userID, roomID int64) (*Room,
 		return nil, false, ErrRoomNotFound
 	}
 	if room.SpaceID != nil && s.spaceChecker != nil {
-		// Here a failed read is an error, not a "no": the gateway re-checks every subscription
-		// a member holds after a permission change, and must not drop one over a timeout.
+		// Keep a failed authority read distinct from a denial. Gateway reconciliation
+		// uses the error to fence uncertain access rather than treating it as allowed.
 		perms, err := s.spaceChecker.EffectiveChannelPermissions(ctx, userID, *room.SpaceID, room.ID)
 		if err != nil {
 			return room, false, err

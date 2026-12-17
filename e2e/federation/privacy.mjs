@@ -456,6 +456,31 @@ try {
   const idLeaks = all.filter(e => e.fpath !== DELETE_PATH && stillPrivate.some(p => e.req.includes(p.id) || (e.res || '').includes(p.id)))
   ok(idLeaks.length === 0, 'and none named one of its messages, except the delete', idLeaks.map(e => `${e.from} ${e.method} ${e.fpath}`))
   console.log(`      ${all.length} exchanges captured (${capture('b').length} into B, ${capture('a').length} into A)`)
+
+  if (process.env.STARGATE_RECHECK_ROOMS === 'true') {
+    section('10. durable membership loss without a gateway notification')
+    // Fault injection is permitted only in this harness's disposable keyspace.
+    // No API call means no SPACE_LEAVE, invalidation or gateway publish occurs.
+    if (process.env.FED_E2E_DISPOSABLE !== '1' || !CQLSH.length || !/^fede2e_[a-z0-9_]+$/.test(KS_B) || !/^\d+$/.test(BSP) || !/^\d+$/.test(bob.id)) {
+      throw new Error('refusing membership fault injection outside the disposable fixture')
+    }
+    const affected = await connect(B, bob, BSP); gws.push(affected)
+    const unaffected = await connect(B, dan, BSP); gws.push(unaffected)
+    ok(affected.ws.readyState === WebSocket.OPEN && unaffected.ws.readyState === WebSocket.OPEN, 'both recovery-test sockets start connected')
+    cql(KS_B, `CONSISTENCY QUORUM; DELETE FROM space_members WHERE space_id = ${BSP} AND user_id = ${bob.id}`)
+    ok(!!await waitFor(() => affected.ws.readyState === WebSocket.CLOSED, 45000), 'mirror closes stale membership socket without any permission notification')
+    const stillSignedIn = await req(B, bob.tok, 'GET', '/users/@me')
+    ok(stillSignedIn.status === 200, 'membership reconciliation did not revoke the account session', stillSignedIn.status)
+    const reconnected = await connect(B, bob, BSP); gws.push(reconnected)
+    ok(!(reconnected.readyData.spaces || []).some(s => String(s.id) === BSP), 'fresh READY does not restore a space from the stale spaces_by_user index')
+    ok(!(reconnected.readyData.space_rooms?.[BSP] || []).length, 'fresh READY exposes no rooms after canonical membership removal')
+    ok(unaffected.ws.readyState === WebSocket.OPEN, 'another member keeps its connection')
+    const recoveryMark = `RECOVERY-${SUF}`
+    await send(alice, R.open.id, { plaintext: recoveryMark })
+    ok(!!await waitFor(() => unaffected.events.some(e => e.t === 'MESSAGE_CREATE' && e.raw.includes(recoveryMark))), 'unaffected member still receives authorized room content')
+    ok(!affected.events.some(e => e.raw.includes(recoveryMark)), 'closed stale socket receives no later room content')
+    ok(!reconnected.events.some(e => e.raw.includes(recoveryMark)), 'reconnected removed member receives no later room content')
+  }
 } catch (err) {
   fail++
   failures.push('aborted: ' + err.message)

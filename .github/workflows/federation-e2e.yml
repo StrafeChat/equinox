@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 30
     env:
       FED_E2E_DISPOSABLE: '1'
+      # Exercise opt-in permission reconciliation against real federated state.
+      STARGATE_RECHECK_ROOMS: 'true'
       FED_E2E_CQLSH: docker exec fed-scylla cqlsh
       FED_E2E_WORK: ${{ github.workspace }}/e2e-work
       SCYLLA_HOSTS: 127.0.0.1

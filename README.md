@@ -151,3 +151,24 @@ coordinators to the exact DC reported by Scylla. An unavailable or misspelled lo
 refuses connection. Empty keeps the existing single-host routing. This does not create
 replicas or lower QUORUM/SERIAL consistency; coordinate replication, readiness and failover
 through the deploy repository's regional preparation guide before enabling it.
+
+## Staging room-access reconciliation
+
+`STARGATE_RECHECK_ROOMS=true` opts Stargate into checking every held room/space subscription
+alongside its periodic credential check. The default is **false** until database load,
+large accounts and WAN behavior are benchmarked. No production setting is changed here.
+Checks reuse the existing subscription authorizer and room-permission rule, including PMs,
+Section inheritance and private threads. A denied or inconclusive pass closes only that
+socket, requiring fresh authentication and READY. A newer server grant or an unsubscribe
+that overtakes a read is respected.
+
+One five-second deadline covers credential validation, room checks and waiting for read
+capacity. At most four room checks run per socket and 32 across one gateway process;
+multiple gateways multiply that budget. The first pass is spread over 15–30 seconds and
+later passes wait 30 seconds after completion. This is periodic reconciliation, not instant
+revocation, atomic snapshots or event replay. Overload/timeouts close sockets and may cause
+reconnect churn; do not enable it for production before capacity testing and batching work.
+
+The shared permission snapshot also refuses failed or missing thread-parent reads, so an
+unknown inheritance chain cannot lose a Section deny and become permissive. This resolver
+fix is always active, independently of the staging switch.
