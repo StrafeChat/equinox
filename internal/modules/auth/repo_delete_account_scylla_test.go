@@ -75,7 +75,7 @@ func scyllaDeleteAccountRepo(t *testing.T) (*scyllaUserRepo, *gocql.Session) {
 		"CREATE TABLE " + keyspace + `.users (
 			id bigint PRIMARY KEY, email text, password text, username text, display_name text,
 			avatar text, banner text, bot boolean, bots set<text>, system boolean, bio text,
-			pronouns text, birthday_opt_in boolean, flags int, relationships set<bigint>,
+			pronouns text, birthday_opt_in boolean, block_bot_pms boolean, flags int, relationships set<bigint>,
 			spaces set<bigint>, blocks set<bigint>, date_of_birth timestamp, verified_email boolean,
 			about_me text, accent_color text, locale text, presence frozen<user_presence>,
 			created_at timestamp, updated_at timestamp, home_domain text, remote_id bigint,
