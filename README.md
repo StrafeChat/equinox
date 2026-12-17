@@ -98,3 +98,7 @@ how modules, permissions, the audit log and gateway events are meant to be exten
 ## Licence
 
 AGPL-3.0. See [LICENSE](LICENSE).
+
+`INSTANCE_NAME` optionally sets the public name used by the official account and email.
+It does not change the federation domain, account ids or encryption identities. Existing
+official accounts adopt the configured name on startup.

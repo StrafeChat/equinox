@@ -86,6 +86,13 @@ func (s *Service) ensureSystemUser(ctx context.Context, userID int64) error {
 		return err
 	}
 	if existing != nil {
+		// The configured name is branding, independent of the account's stable id,
+		// sentinel email and federation/encryption namespace.
+		name := s.instanceName()
+		if existing.System && existing.DisplayName != name {
+			_, err = s.mod.Users.UpdateProfile(ctx, userID, &auth.ProfileUpdate{DisplayName: &name})
+			return err
+		}
 		return nil
 	}
 	now := time.Now().UTC()

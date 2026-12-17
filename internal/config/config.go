@@ -502,7 +502,7 @@ type MailConfig struct {
 	// LinkBase is the web client's URL (App.WebURL); every link in an email is under it.
 	LinkBase string
 	// InstanceName is how the instance introduces itself in subjects and bodies: the
-	// federation domain, else the WEB_URL host, else "StrafeChat".
+	// INSTANCE_NAME, else the federation domain, WEB_URL host, or "StrafeChat".
 	InstanceName string
 }
 
@@ -928,7 +928,10 @@ func loadMailConfig(webURL, federationDomain string) MailConfig {
 			domain = u.Hostname()
 		}
 	}
-	m.InstanceName = domain
+	m.InstanceName = env("INSTANCE_NAME")
+	if m.InstanceName == "" {
+		m.InstanceName = domain
+	}
 	if m.InstanceName == "" {
 		m.InstanceName = "StrafeChat"
 	}

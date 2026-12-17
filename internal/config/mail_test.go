@@ -98,3 +98,12 @@ func TestMailValidation(t *testing.T) {
 		t.Errorf("a complete config must validate: %v", err)
 	}
 }
+
+func TestInstanceBrandingDoesNotRenameMailDomain(t *testing.T) {
+	t.Setenv("INSTANCE_NAME", "new.example")
+	t.Setenv("MAIL_FROM", "")
+	m := loadMailConfig("https://new.example", "old.example")
+	if m.InstanceName != "new.example" || m.From != "noreply@old.example" {
+		t.Fatalf("unexpected branding: %+v", m)
+	}
+}
