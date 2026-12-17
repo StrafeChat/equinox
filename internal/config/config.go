@@ -573,6 +573,9 @@ type DatabaseConfig struct {
 }
 
 type ScyllaConfig struct {
+	// LocalDC pins query coordinators to this datacenter. Empty preserves single-DC
+	// discovery. It never lowers QUORUM/SERIAL to local consistency levels.
+	LocalDC  string
 	Hosts    []string
 	Port     int
 	Keyspace string
@@ -650,6 +653,7 @@ func Load() (*Config, error) {
 		Gifs:    loadGifsConfig(),
 		Database: DatabaseConfig{
 			Scylla: ScyllaConfig{
+				LocalDC:  strings.TrimSpace(getEnvString("SCYLLA_LOCAL_DC", "")),
 				Hosts:    getEnvArray("SCYLLA_HOSTS", []string{"localhost"}),
 				Port:     getEnvInt("SCYLLA_PORT", 9042),
 				Keyspace: getEnvString("SCYLLA_KEYSPACE", "strafechat"),
