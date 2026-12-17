@@ -102,3 +102,9 @@ AGPL-3.0. See [LICENSE](LICENSE).
 `INSTANCE_NAME` optionally sets the public name used by the official account and email.
 It does not change the federation domain, account ids or encryption identities. Existing
 official accounts adopt the configured name on startup.
+
+For a prepared multi-datacenter deployment, `SCYLLA_LOCAL_DC` pins API/gateway query
+coordinators to the exact DC reported by Scylla. An unavailable or misspelled local DC
+refuses connection. Empty keeps the existing single-host routing. This does not create
+replicas or lower QUORUM/SERIAL consistency; coordinate replication, readiness and failover
+through the deploy repository's regional preparation guide before enabling it.
