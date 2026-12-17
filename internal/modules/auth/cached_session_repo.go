@@ -13,14 +13,15 @@ import (
 
 const sessionCacheMaxTTL = 24 * time.Hour
 
-// CachedSessionRepository wraps a SessionRepository with Redis cache-aside for GetByTokenHash.
+// CachedSessionRepository caches the token locator, never authorization. Every cache
+// hit re-reads the canonical by-user row before returning a session.
 type CachedSessionRepository struct {
 	repo   SessionRepository
 	redis  *redis.Client
 	prefix string
 }
 
-// NewCachedSessionRepository returns a session repo that caches GetByTokenHash.
+// NewCachedSessionRepository caches token lookup while requiring canonical validation.
 func NewCachedSessionRepository(repo SessionRepository, redis *redis.Client, cfg *config.Config) SessionRepository {
 	if redis == nil || !cfg.Database.Redis.CacheEnabled {
 		return repo
@@ -46,11 +47,15 @@ func (r *CachedSessionRepository) GetByTokenHash(ctx context.Context, tokenHash 
 	if err == nil {
 		var s Session
 		if json.Unmarshal(val, &s) == nil {
-			if !s.RevokedAt.IsZero() || time.Now().UTC().After(s.ExpiresAt) {
+			live, err := canonicalSession(ctx, r.repo, tokenHash, &s)
+			if err != nil {
+				return nil, err
+			}
+			if live == nil || !live.RevokedAt.IsZero() || !time.Now().UTC().Before(live.ExpiresAt) {
 				_ = r.redis.Del(ctx, key)
 				return nil, nil
 			}
-			return &s, nil
+			return live, nil
 		}
 	}
 

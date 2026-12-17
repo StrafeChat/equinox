@@ -17,7 +17,8 @@ import (
 // Renew against a real Scylla: it moves both rows' expiry, keeps a revoke, and never recreates
 // a session that is gone. Runs when AUTH_TEST_SCYLLA names a node, in its own throwaway
 // keyspace (equinox_test_renew_<unixnano>) like the other Scylla-backed auth tests.
-func TestSessionRenewScylla(t *testing.T) {
+func sessionTestRepo(t *testing.T) *scyllaSessionRepo {
+	t.Helper()
 	addr := os.Getenv("AUTH_TEST_SCYLLA")
 	if addr == "" {
 		t.Skip("set AUTH_TEST_SCYLLA=host:port to run the Scylla-backed session renewal test")
@@ -69,7 +70,11 @@ func TestSessionRenewScylla(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(sess.Close)
-	repo := &scyllaSessionRepo{session: sess}
+	return &scyllaSessionRepo{session: sess}
+}
+
+func TestSessionRenewScylla(t *testing.T) {
+	repo := sessionTestRepo(t)
 	ctx := context.Background()
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -108,5 +113,64 @@ func TestSessionRenewScylla(t *testing.T) {
 	}
 	if got, _ := repo.GetByTokenHash(ctx, "nope"); got != nil {
 		t.Fatalf("renew recreated a session: %+v", got)
+	}
+}
+
+// Simulate a process dying after only the canonical row changed. Neither stale
+// indexes nor orphaned token rows may revive a revoked/deleted session.
+func TestSessionTokenIndexIsNotAuthorityScylla(t *testing.T) {
+	repo := sessionTestRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	for _, name := range []string{"revoked", "deleted", "replaced"} {
+		t.Run(name, func(t *testing.T) {
+			s := &Session{UserID: 1, SessionID: 2, TokenHash: name, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+			if err := repo.Create(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			switch name {
+			case "revoked":
+				if err := repo.session.Session.Query("UPDATE sessions_by_user SET revoked_at = ? WHERE user_id = ? AND session_id = ?", now, s.UserID, s.SessionID).Exec(); err != nil {
+					t.Fatal(err)
+				}
+			case "deleted":
+				if err := repo.session.Session.Query("DELETE FROM sessions_by_user WHERE user_id = ? AND session_id = ?", s.UserID, s.SessionID).Exec(); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced":
+				if err := repo.session.Session.Query("UPDATE sessions_by_user SET token_hash = ? WHERE user_id = ? AND session_id = ?", "different", s.UserID, s.SessionID).Exec(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := repo.GetByTokenHash(ctx, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "revoked" {
+				if got == nil || got.RevokedAt.IsZero() {
+					t.Fatalf("stale token index hid canonical revocation: %+v", got)
+				}
+			} else if got != nil {
+				t.Fatalf("orphaned index authorized a session: %+v", got)
+			}
+		})
+	}
+}
+
+func TestSessionAuthorityUnavailableScylla(t *testing.T) {
+	repo := sessionTestRepo(t)
+	ctx := context.Background()
+	s := &Session{UserID: 1, SessionID: 2, TokenHash: "valid-index", ExpiresAt: time.Now().Add(time.Hour)}
+	if err := repo.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	// Remove only this test keyspace's canonical table. A readable token index is
+	// not sufficient when authoritative session state cannot be read.
+	if err := repo.session.Session.Query("DROP TABLE sessions_by_user").Exec(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetByTokenHash(ctx, s.TokenHash)
+	if err == nil || got != nil {
+		t.Fatalf("index hid canonical read failure: %+v %v", got, err)
 	}
 }

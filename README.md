@@ -117,6 +117,21 @@ uniquely named Pub/Sub connection):
 STARGATE_TEST_REDIS=redis://127.0.0.1:6379/2 go test -race ./internal/stargate -run TestEventStream -count=1 -v
 ```
 
+## Session authority and missed revocations
+
+The token table and Redis session cache are locators, not authorization authority. Every
+lookup validates the canonical `sessions_by_user` row in Scylla, including identity and
+token hash. Canonical read errors fail closed. Upgrade all backend processes together;
+older processes can still authorize from stale indexes or caches.
+
+Established gateway connections revalidate credentials without relying on a notification.
+The first check is spread over 15–30 seconds; later checks wait 30 seconds after completion,
+with five-second query timeouts. Invalid credentials or failed checks close that socket.
+This adds database reads per live connection and one canonical read per API session-cache
+hit; regional load and WAN behavior still need benchmarking before production rollout.
+This is account-access reconciliation, not room-event replay or instantaneous revocation.
+See [regional delivery preparation](https://github.com/StrafeChat/deploy/blob/main/regions/EVENT_DELIVERY.md).
+
 ## Contributing
 
 Work happens on the `dev` branch. Read [AGENTS.md](AGENTS.md) first: it covers the project's

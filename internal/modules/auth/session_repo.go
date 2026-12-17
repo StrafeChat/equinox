@@ -73,7 +73,29 @@ func (r *scyllaSessionRepo) GetByTokenHash(ctx context.Context, tokenHash string
 		}
 		return nil, err
 	}
-	return &s, nil
+	return canonicalSession(ctx, r, tokenHash, &s)
+}
+
+// canonicalSession treats the token index (or its Redis copy) only as a locator.
+// Revocation writes the by-user row first; a crash or failed invalidation must
+// never make the index authoritative. A failed canonical read has no fallback.
+func canonicalSession(ctx context.Context, repo SessionRepository, tokenHash string, index *Session) (*Session, error) {
+	if index == nil || index.TokenHash != tokenHash {
+		return nil, nil
+	}
+	live, err := repo.GetByUserSession(ctx, index.UserID, index.SessionID)
+	if err != nil || live == nil {
+		return nil, err
+	}
+	if live.UserID != index.UserID || live.SessionID != index.SessionID || live.TokenHash != tokenHash {
+		return nil, nil
+	}
+	// An index from an older writer may already know a revoke. Never undo it.
+	copy := *live
+	if copy.RevokedAt.IsZero() && !index.RevokedAt.IsZero() {
+		copy.RevokedAt = index.RevokedAt
+	}
+	return &copy, nil
 }
 
 func (r *scyllaSessionRepo) GetByUserSession(ctx context.Context, userID, sessionID int64) (*Session, error) {

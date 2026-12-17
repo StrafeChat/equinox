@@ -16,6 +16,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/safego"
 
 	"github.com/StrafeChat/equinox/internal/weborigin"
 )
@@ -38,6 +39,9 @@ type Server struct {
 	resolve   SessionResolver
 	readyData ReadyDataProvider
 	upgrade   *websocket.Upgrader
+	// Test-overridable timings; production revalidates even without a Pub/Sub revoke.
+	recheckInterval time.Duration
+	recheckTimeout  time.Duration
 }
 
 // ReadyDataProvider fetches initial data (rooms, relationships, spaces, space_rooms) for the READY payload.
@@ -91,10 +95,12 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	return &Server{
-		hub:       cfg.Hub,
-		resolve:   cfg.Resolver,
-		readyData: cfg.ReadyDataProvider,
-		upgrade:   upgrader,
+		hub:             cfg.Hub,
+		resolve:         cfg.Resolver,
+		readyData:       cfg.ReadyDataProvider,
+		upgrade:         upgrader,
+		recheckInterval: 30 * time.Second,
+		recheckTimeout:  5 * time.Second,
 	}
 }
 
@@ -277,7 +283,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
 
-	go client.writePump(ctx2)
+	safego.Go("stargate", func() { s.revalidateConnection(ctx2, client, scheme, tokenHash) })
+	safego.Go("stargate", func() { client.writePump(ctx2) })
 	client.readPump(ctx2)
 }
 
