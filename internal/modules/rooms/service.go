@@ -111,6 +111,11 @@ func (s *Service) checkPMAllowed(ctx context.Context, actorID, targetID int64) e
 	if containsID(actor.Blocks, targetID) || containsID(target.Blocks, actorID) {
 		return ErrBlocked
 	}
+	if actor.Bot || target.Bot {
+		if err := s.checkBotPM(ctx, actor, target); err != nil {
+			return err
+		}
+	}
 	if s.cfg != nil && s.cfg.Flags.PMPolicy == "open" {
 		return nil
 	}
@@ -129,11 +134,81 @@ func (s *Service) checkPMAllowed(ctx context.Context, actorID, targetID int64) e
 	return ErrPMNotAllowed
 }
 
+// checkBotPM is the extra gate on a PM with a bot, Discord's rules: never bot to bot; a bot
+// starts one only with someone it shares a space with (whatever PM_POLICY says - an
+// instance with open PMs must not let a bot message every account on it) who has not
+// turned PMs from bots off; and only on this instance, because a bot PM is plaintext and a
+// peer's copy of the room has no way to agree to that (ApplyRoomPatch never takes a 1:1 PM
+// to plaintext from the wire). A person starting a PM with a bot goes on to the usual rules.
+func (s *Service) checkBotPM(ctx context.Context, actor, target *auth.User) error {
+	if actor.Bot && target.Bot {
+		return ErrBotToBot
+	}
+	if actor.IsRemote() || target.IsRemote() {
+		return ErrBotPMRemote
+	}
+	if !actor.Bot {
+		return nil
+	}
+	if target.BlockBotPMs {
+		return ErrBotPMsOff
+	}
+	if s.sharedSpace == nil {
+		return ErrPMNotAllowed
+	}
+	ok, err := s.sharedSpace.ShareSpace(ctx, actor.ID, target.ID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrPMNotAllowed
+	}
+	return nil
+}
+
+// isBotPM reports whether a 1:1 PM between a and b has a bot on one side. Such a PM is
+// plaintext: a bot has no keys for text rooms (clients leave bots out of Megolm shares), so
+// an encrypted one could never be read or answered.
+func (s *Service) isBotPM(ctx context.Context, a, b int64) (bool, error) {
+	if a == b {
+		return false, nil
+	}
+	users, err := s.user.GetByIDs(ctx, []int64{a, b})
+	if err != nil {
+		return false, err
+	}
+	for _, u := range users {
+		if u != nil && u.Bot {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// refuseBotsInGroups keeps bots out of group PMs, as Discord does: a group PM is end-to-end
+// encrypted for its people, and a bot could neither read it nor be given the keys.
+func (s *Service) refuseBotsInGroups(ctx context.Context, ids []int64) error {
+	users, err := s.user.GetByIDs(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, u := range users {
+		if u != nil && u.Bot {
+			return ErrBotGroupPM
+		}
+	}
+	return nil
+}
+
 var (
 	ErrRoomNotFound        = errors.New("room not found")
 	ErrNotParticipant      = errors.New("not a participant of this room")
 	ErrBlocked             = errors.New("you cannot message this user")
 	ErrPMNotAllowed        = errors.New("you can only message friends and people you share a space with")
+	ErrBotToBot            = errors.New("bots cannot message other bots")
+	ErrBotPMRemote         = errors.New("bots can only message people on their own instance")
+	ErrBotPMsOff           = errors.New("this user does not accept messages from bots")
+	ErrBotGroupPM          = errors.New("bots cannot be in group PMs")
 	ErrNotGroupRoom        = errors.New("not a group room")
 	ErrAlreadyInGroup      = errors.New("user already in group")
 	ErrMinParticipants     = errors.New("group must have at least 2 participants")
@@ -565,9 +640,26 @@ func (s *Service) CreatePM(ctx context.Context, actorID, targetID int64) (*RoomW
 	if err != nil {
 		return nil, false, err
 	}
+	botPM, err := s.isBotPM(ctx, actorID, targetID)
+	if err != nil {
+		return nil, false, err
+	}
 	if existing != nil {
 		ids, _ := s.repo.GetParticipants(ctx, existing.ID)
 		rwp := &RoomWithParticipants{Room: *existing, ParticipantIDs: ids}
+		if botPM && existing.E2EEOn() {
+			// A PM with a bot opened before bot PMs became plaintext: it could never be
+			// answered. Switch it now, and tell both sides so the client shows the notice
+			// and sends in the clear. Messages already in it stay encrypted.
+			off := false
+			if err := s.repo.UpdateRoomE2EEEnabled(ctx, existing.ID, false); err != nil {
+				return nil, false, err
+			}
+			rwp.E2EEEnabled = &off
+			s.enrich(ctx, rwp)
+			s.PublishRoomEvent(ctx, rwp, "ROOM_UPDATE", ids)
+			return rwp, false, nil
+		}
 		s.enrich(ctx, rwp)
 		return rwp, false, nil
 	}
@@ -582,6 +674,10 @@ func (s *Service) CreatePM(ctx context.Context, actorID, targetID int64) (*RoomW
 		ParentID: nil,
 		Name:     "",
 		Topic:    "",
+	}
+	if botPM {
+		off := false
+		room.E2EEEnabled = &off
 	}
 	participantIDs := []int64{actorID, targetID}
 	if actorID == targetID {
@@ -670,6 +766,9 @@ func (s *Service) CreateGroupPM(ctx context.Context, actorID int64, name string,
 	if err := s.usersExist(ctx, allIDs[1:]); err != nil {
 		return nil, err
 	}
+	if err := s.refuseBotsInGroups(ctx, allIDs); err != nil {
+		return nil, err
+	}
 	for _, pid := range allIDs[1:] {
 		if err := s.checkPMAllowed(ctx, actorID, pid); err != nil {
 			return nil, err
@@ -727,6 +826,9 @@ func (s *Service) AddParticipant(ctx context.Context, actorID, roomID, targetID 
 		return ErrTooManyParticipants
 	}
 	if err := s.usersExist(ctx, []int64{targetID}); err != nil {
+		return err
+	}
+	if err := s.refuseBotsInGroups(ctx, []int64{actorID, targetID}); err != nil {
 		return err
 	}
 	if err := s.checkPMAllowed(ctx, actorID, targetID); err != nil {

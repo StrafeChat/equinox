@@ -44,6 +44,7 @@ func ParsePatchMeBody(body []byte, out *auth.ProfileUpdate) (string, bool) {
 		AccentColor   *string `json:"accent_color,omitempty"`
 		Pronouns      *string `json:"pronouns,omitempty"`
 		BirthdayOptIn *bool   `json:"birthday_opt_in,omitempty"`
+		BlockBotPMs   *bool   `json:"block_bot_pms,omitempty"`
 		Presence      *struct {
 			Online       *bool   `json:"online,omitempty"`
 			Status       *string `json:"status,omitempty"`
@@ -106,6 +107,9 @@ func ParsePatchMeBody(body []byte, out *auth.ProfileUpdate) (string, bool) {
 	}
 	if tmp.BirthdayOptIn != nil {
 		out.BirthdayOptIn = tmp.BirthdayOptIn
+	}
+	if tmp.BlockBotPMs != nil {
+		out.BlockBotPMs = tmp.BlockBotPMs
 	}
 	if tmp.Presence != nil {
 		out.Presence = &auth.PresenceUpdate{}

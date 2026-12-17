@@ -25,8 +25,10 @@ type ProfileUpdate struct {
 	Pronouns    *string `json:"pronouns,omitempty"`
 	// BirthdayOptIn toggles whether birthday fields appear on the profile and the user is
 	// announced in spaces. The handler maintains the birthdays_by_day index when it changes.
-	BirthdayOptIn *bool           `json:"birthday_opt_in,omitempty"`
-	Presence      *PresenceUpdate `json:"presence,omitempty"`
+	BirthdayOptIn *bool `json:"birthday_opt_in,omitempty"`
+	// BlockBotPMs: see User.BlockBotPMs. A private setting, never sent to anyone else.
+	BlockBotPMs *bool           `json:"block_bot_pms,omitempty"`
+	Presence    *PresenceUpdate `json:"presence,omitempty"`
 	// Flags is the profile-badge bitfield (see badges.go). Set only by the instance
 	// module's admin badge assignment; a nil pointer leaves it unchanged.
 	Flags *int `json:"flags,omitempty"`
@@ -103,6 +105,7 @@ var userTable = table.New(table.Metadata{
 		"bio",
 		"pronouns",
 		"birthday_opt_in",
+		"block_bot_pms",
 		"flags",
 		"relationships",
 		"spaces",
@@ -433,6 +436,9 @@ func (r *scyllaUserRepo) UpdateProfile(ctx context.Context, userID int64, upd *P
 	if upd.BirthdayOptIn != nil {
 		u.BirthdayOptIn = *upd.BirthdayOptIn
 	}
+	if upd.BlockBotPMs != nil {
+		u.BlockBotPMs = *upd.BlockBotPMs
+	}
 	if upd.Flags != nil {
 		u.Flags = *upd.Flags
 	}
@@ -447,9 +453,9 @@ func (r *scyllaUserRepo) UpdateProfile(ctx context.Context, userID int64, upd *P
 			u.Presence.CustomStatus = *upd.Presence.CustomStatus
 		}
 	}
-	stmt, names := userTable.Update("display_name", "bio", "about_me", "avatar", "banner", "accent_color", "pronouns", "birthday_opt_in", "flags", "presence", "updated_at")
+	stmt, names := userTable.Update("display_name", "bio", "about_me", "avatar", "banner", "accent_color", "pronouns", "birthday_opt_in", "block_bot_pms", "flags", "presence", "updated_at")
 	q := r.session.Query(stmt, names).WithContext(ctx)
-	return u, q.Bind(u.DisplayName, u.Bio, u.AboutMe, u.Avatar, u.Banner, u.AccentColor, u.Pronouns, u.BirthdayOptIn, u.Flags, u.Presence, u.UpdatedAt, u.ID).ExecRelease()
+	return u, q.Bind(u.DisplayName, u.Bio, u.AboutMe, u.Avatar, u.Banner, u.AccentColor, u.Pronouns, u.BirthdayOptIn, u.BlockBotPMs, u.Flags, u.Presence, u.UpdatedAt, u.ID).ExecRelease()
 }
 
 func (r *scyllaUserRepo) SetTOTP(ctx context.Context, userID int64, secret string, enabled bool) error {

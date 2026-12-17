@@ -37,6 +37,7 @@ type cachedUser struct {
 	Bio           string         `json:"bio"`
 	Pronouns      string         `json:"pronouns"`
 	BirthdayOptIn bool           `json:"birthday_opt_in"`
+	BlockBotPMs   bool           `json:"block_bot_pms"`
 	Flags         int            `json:"flags"`
 	Relationships []int64        `json:"relationships"`
 	Spaces        []int64        `json:"spaces"`
@@ -76,6 +77,7 @@ func userToCached(u *User) *cachedUser {
 		Bio:           u.Bio,
 		Pronouns:      u.Pronouns,
 		BirthdayOptIn: u.BirthdayOptIn,
+		BlockBotPMs:   u.BlockBotPMs,
 		Flags:         u.Flags,
 		Relationships: u.Relationships,
 		Spaces:        u.Spaces,
@@ -116,6 +118,7 @@ func cachedToUser(c *cachedUser, passwordHash string) *User {
 		Bio:           c.Bio,
 		Pronouns:      c.Pronouns,
 		BirthdayOptIn: c.BirthdayOptIn,
+		BlockBotPMs:   c.BlockBotPMs,
 		Flags:         c.Flags,
 		Relationships: c.Relationships,
 		Spaces:        c.Spaces,
