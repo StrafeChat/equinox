@@ -103,6 +103,10 @@ type Hub struct {
 	// period); a reconnect deletes the entry to cancel it. Guarded by regMu.
 	pendingOffline map[int64]int64
 	offlineGen     int64
+	// eventReady and eventEpoch are guarded by regMu. Admission must finish in the
+	// same uninterrupted subscription epoch in which authentication started.
+	eventReady bool
+	eventEpoch uint64
 
 	// grace is presenceGrace: how long a user's last socket is gone before they go offline,
 	// and how long a closed connection's activity outlives it, so a reconnect flickers
@@ -172,58 +176,110 @@ func (h *Hub) checkSubscribeScope(ctx context.Context, userID int64, typ, id str
 }
 
 func (h *Hub) Run(ctx context.Context) {
-	// Start Redis subscriber goroutine - we need to subscribe to channels dynamically
-	go h.redisReceiver(ctx)
+	safego.Go("stargate", func() { h.redisReceiver(ctx) })
 }
 
-// Shutdown closes all active WebSocket connections so clients reconnect cleanly during
-// deploys or restarts instead of hanging until heartbeat timeout.
-func (h *Hub) Shutdown() {
+// Ready reports whether the gateway has a confirmed, uninterrupted event subscription.
+// It is not a claim that the database or the node registry is healthy.
+func (h *Hub) Ready() bool {
+	_, ready := h.admissionEpoch()
+	return ready
+}
+
+func (h *Hub) admissionEpoch() (uint64, bool) {
 	h.regMu.RLock()
+	defer h.regMu.RUnlock()
+	return h.eventEpoch, h.eventReady
+}
+
+func (h *Hub) subscriptionConfirmed() {
+	h.regMu.Lock()
+	h.eventReady = true
+	h.regMu.Unlock()
+}
+
+// Shutdown also fences admissions already authenticating. A Pub/Sub interruption uses
+// the same fence: Redis cannot replay missed revocations, so no old socket may survive
+// into the next subscription. Reconnection must authenticate and assemble READY again.
+func (h *Hub) Shutdown() {
+	h.regMu.Lock()
+	h.eventReady = false
+	h.eventEpoch++
 	targets := make([]*Client, 0, len(h.clients))
 	for c := range h.clients {
 		targets = append(targets, c)
 	}
-	h.regMu.RUnlock()
+	h.regMu.Unlock()
 	for _, c := range targets {
 		_ = c.conn.Close()
 	}
 	if len(targets) > 0 {
-		logger.Info("stargate", "shutdown closed %d active connection(s)", len(targets))
+		logger.Info("stargate", "event stream fence closed %d active connection(s)", len(targets))
 	}
 }
 
 func (h *Hub) redisReceiver(ctx context.Context) {
+	defer h.Shutdown()
 	backoff := 100 * time.Millisecond
-	for {
+	for ctx.Err() == nil {
+		err := h.receiveSubscription(ctx)
+		h.Shutdown()
 		if ctx.Err() != nil {
 			return
 		}
-		pubsub := h.redis.PSubscribe(ctx, redisPrefix+":*")
-		ch := pubsub.Channel(redis.WithChannelSize(4096))
-		closed := false
-		for !closed {
-			select {
-			case <-ctx.Done():
-				_ = pubsub.Close()
-				return
-			case msg, ok := <-ch:
-				if !ok {
-					closed = true
-					break
-				}
-				backoff = 100 * time.Millisecond
-				h.handleRedisMessage(msg)
-			}
-		}
-		_ = pubsub.Close()
-		logger.Warn("stargate", "redis pubsub channel closed; reconnecting in %s", backoff)
+		logger.Warn("stargate", "event subscription interrupted: %v; retrying in %s", err, backoff)
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(backoff):
 		}
 		backoff = min(backoff*2, 2*time.Second)
+	}
+}
+
+func (h *Hub) receiveSubscription(ctx context.Context) error {
+	pubsub := h.redis.PSubscribe(ctx, redisPrefix+":*")
+	defer pubsub.Close()
+	pingCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Read directly instead of Channel: its automatic reconnect and bounded queue can
+	// hide gaps (including dropped messages) from the application. A read error ends
+	// this subscription. Pings keep idle connections alive; a blackhole times out.
+	safego.Go("stargate", func() {
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingCtx.Done():
+				_ = pubsub.Close()
+				return
+			case <-ticker.C:
+				if err := pubsub.Ping(pingCtx); err != nil {
+					_ = pubsub.Close()
+					return
+				}
+			}
+		}
+	})
+	for {
+		msg, err := pubsub.ReceiveTimeout(ctx, 10*time.Second)
+		if err != nil {
+			return err
+		}
+		switch msg := msg.(type) {
+		case *redis.Subscription:
+			// Ping can itself reconnect internally: a second subscription confirmation
+			// is a new epoch too, even if Receive has not returned an error yet.
+			h.Shutdown()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			h.subscriptionConfirmed()
+		case *redis.Message:
+			if h.Ready() {
+				h.handleRedisMessage(msg)
+			}
+		}
 	}
 }
 
@@ -546,7 +602,15 @@ func (h *Hub) hasAnyClientLocked(userID int64) bool {
 }
 
 func (h *Hub) register(c *Client) {
+	h.registerAtEpoch(c, nil)
+}
+
+func (h *Hub) registerAtEpoch(c *Client, epoch *uint64) bool {
 	h.regMu.Lock()
+	if epoch != nil && (!h.eventReady || h.eventEpoch != *epoch) {
+		h.regMu.Unlock()
+		return false
+	}
 	had := h.hasAnyClientLocked(c.userID)
 	h.clients[c] = struct{}{}
 	if h.byUser[c.userID] == nil {
@@ -564,6 +628,7 @@ func (h *Hub) register(c *Client) {
 		uid := c.userID
 		safego.Go("stargate", func() { h.presenceNotify.OnConnect(context.Background(), uid) })
 	}
+	return true
 }
 
 func (h *Hub) unregister(c *Client) {

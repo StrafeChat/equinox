@@ -110,6 +110,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	epoch, ready := s.hub.admissionEpoch()
+	if !ready {
+		w.Header().Set("Retry-After", "2")
+		s.writeError(w, r, http.StatusServiceUnavailable, "event stream unavailable")
+		return
+	}
+
 	scheme, token := extractToken(r)
 	if token == "" {
 		s.writeError(w, r, 401, "missing or invalid authorization")
@@ -183,7 +190,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	client := newClient(s.hub, conn, user.ID, sessionID)
 	client.slotCounted = counted
 	client.holdUntilReady()
-	s.hub.register(client)
+	if !s.hub.registerAtEpoch(client, &epoch) {
+		_ = conn.Close()
+		if counted {
+			s.hub.releaseConn(user.ID)
+		}
+		return
+	}
 
 	// Auto-subscribe to own user stream for relationship requests, PMs, etc.
 	client.join("user", strconv.FormatInt(user.ID, 10))

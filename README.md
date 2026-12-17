@@ -89,6 +89,34 @@ Permission snapshots are read from Scylla per operation. Upgrade every API and S
 process together: older nodes retain the permission cache race. See the deploy repository's
 release progress and upgrade notes before upgrading.
 
+## Gateway event-stream recovery
+
+Stargate accepts `/events` connections only after Redis confirms its event subscription.
+`GET /readyz` returns 204 while that subscription is confirmed, otherwise 503. This is an
+**event-stream readiness signal only**: it does not certify Scylla, node-registry ownership,
+voice or whole-region availability. It is not wired to production ingress by this change.
+
+An observed Pub/Sub disconnect, read timeout or re-subscription closes existing sockets.
+Authentication started before the gap cannot register after recovery. Clients reconnect,
+authenticate against Scylla (without the session cache) and obtain a new READY/subscriptions.
+Idle streams are pinged every three seconds; a stalled read times out after ten seconds.
+Detection is not instantaneous and is subject to process scheduling and network timeouts.
+The receiver uses the low-level receive API so a client-library reconnect or an overflowing
+application channel cannot silently conceal a stream gap.
+
+[Redis Pub/Sub](https://redis.io/docs/latest/develop/pubsub/) has at-most-once delivery.
+This fence does not add durable publication/replay, recover every missed event, guarantee
+an atomic snapshot/subscribe boundary, or detect a mutation whose publish never succeeded.
+The API session cache, node registry, IDs, jobs and other Redis authorities still require
+regional work. Do not deploy independent regional Redis servers on the strength of this change.
+
+Run the real-disconnect regression against a disposable Redis (the test kills only its
+uniquely named Pub/Sub connection):
+
+```sh
+STARGATE_TEST_REDIS=redis://127.0.0.1:6379/2 go test -race ./internal/stargate -run TestEventStream -count=1 -v
+```
+
 ## Contributing
 
 Work happens on the `dev` branch. Read [AGENTS.md](AGENTS.md) first: it covers the project's

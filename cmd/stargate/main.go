@@ -400,7 +400,9 @@ func main() {
 	}
 	redis := db.NewRedis(cfg.Database.Redis)
 
-	sessionRepo := auth.NewCachedSessionRepository(auth.NewSessionRepository(scylla), redis, cfg)
+	// A reconnect after an event-stream gap must not revive a session from a stale
+	// cache (for example after Redis failover). Authenticate against Scylla directly.
+	sessionRepo := auth.NewSessionRepository(scylla)
 	userRepo := auth.NewCachedUserRepository(auth.NewUserRepository(scylla), redis, cfg)
 
 	roomRepo := rooms.NewRepository(scylla)
@@ -499,6 +501,13 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("/events", srv)
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if !hub.Ready() {
+			http.Error(w, "event stream unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 
 	addr := fmt.Sprintf(":%s", cfg.Stargate.Port)
 	httpServer := &http.Server{
