@@ -15,6 +15,7 @@ func TestNormalizeVanityCode(t *testing.T) {
 		{"", "", nil},
 		{"  ", "", nil},
 		{"My-Space", "my-space", nil},
+		{"Strafe", "strafe", nil},
 		{"a1", "a1", nil},
 		{"a-b-c", "a-b-c", nil},
 		{"a", "", ErrInvalidVanityCode},

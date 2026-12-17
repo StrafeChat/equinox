@@ -38,7 +38,7 @@ var reservedVanityCodes = map[string]bool{
 	"me": true, "new": true, "oauth": true, "official": true, "pricing": true,
 	"privacy": true, "register": true, "rooms": true, "security": true, "settings": true,
 	"signin": true, "signup": true, "spaces": true, "sso": true, "status": true,
-	"strafe": true, "strafechat": true, "support": true, "terms": true, "users": true,
+	"strafechat": true, "support": true, "terms": true, "users": true,
 	"vanity": true, "widget": true,
 }
 
