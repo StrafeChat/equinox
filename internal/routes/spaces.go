@@ -85,6 +85,7 @@ func SetupSpacesRoutes(d Deps) {
 	r.Get("", spaceHandler.List)
 	r.Get("/:id/invites", spaceHandler.ListInvites)
 	r.Delete("/:id/invites/:code", spaceHandler.DeleteInvite)
+	r.Patch("/:id/vanity-url", perUserLimiter(10, time.Minute), spaceHandler.SetVanityURL)
 	r.Get("/:id/audit-log", spaceHandler.ListAuditLog)
 	r.Get("/:id/emojis", spaceHandler.ListEmojis)
 	r.Post("/:id/emojis", perUserLimiter(10, time.Minute), spaceHandler.PostEmoji)

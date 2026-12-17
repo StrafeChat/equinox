@@ -268,7 +268,9 @@ func AttachFederation(m map[string]interface{}, f *rooms.Federation) map[string]
 // ---- invite codes ---------------------------------------------------------------------
 
 var (
-	inviteCodeRe   = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
+	// Vanity links may contain hyphens, so a federated code does too (plain invite codes
+	// are still letters and digits).
+	inviteCodeRe   = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 	inviteDomainRe = regexp.MustCompile(`^[A-Za-z0-9.\-]+(?::\d+)?$`)
 )
 

@@ -102,6 +102,12 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusNotFound, "space not found", true
 	case errors.Is(err, ErrInviteNotFound):
 		return http.StatusNotFound, "invite not found", true
+	case errors.Is(err, ErrNotOfficialSpace):
+		return http.StatusForbidden, err.Error(), true
+	case errors.Is(err, ErrVanityTaken):
+		return http.StatusConflict, err.Error(), true
+	case errors.Is(err, ErrInvalidVanityCode), errors.Is(err, ErrVanityReserved):
+		return http.StatusBadRequest, err.Error(), true
 	case errors.Is(err, ErrRoleNotFound):
 		return http.StatusNotFound, "role not found", true
 	case errors.Is(err, ErrEmojiNotFound):

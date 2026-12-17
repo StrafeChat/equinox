@@ -37,6 +37,7 @@ type orderRepo struct {
 	roleInserts  []int64
 	memberWrites []string
 	claimed      map[string]bool
+	vanities     map[string]int64 // vanity code -> space id
 	// yield makes every read and write give up the processor first, so goroutines racing
 	// through a role write interleave between its read and its write.
 	yield bool
@@ -405,6 +406,8 @@ func (f *recordingFed) AfterSpaceMemberUpdated(_ context.Context, _ int64, m *Sp
 
 func (f *recordingFed) AfterSpaceMemberAdded(context.Context, int64, *SpaceMember) {}
 
+func (f *recordingFed) AfterSpaceUpdated(context.Context, *Space) {}
+
 func (f *recordingFed) RemoteSetMemberRoles(_ context.Context, origin string, spaceID int64, user *auth.User, targetID int64, roleIDs []int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -473,8 +476,9 @@ func roleFixtureRepo() *orderRepo {
 			rfMod:      {SpaceID: rfSpace, ID: rfMod, Name: "mod", Position: 2, Permissions: rfModPerms},
 			rfAdmin:    {SpaceID: rfSpace, ID: rfAdmin, Name: "admin", Position: 3, Permissions: permissions.PermAdministrator},
 		}},
-		members: map[int64]map[int64]*SpaceMember{rfSpace: {}},
-		claimed: map[string]bool{},
+		members:  map[int64]map[int64]*SpaceMember{rfSpace: {}},
+		claimed:  map[string]bool{},
+		vanities: map[string]int64{},
 	}
 	add := func(uid int64, roles ...int64) {
 		r.members[rfSpace][uid] = &SpaceMember{SpaceID: rfSpace, UserID: uid, RoleIDs: setOf(append([]int64{rfEveryone}, roles...)), JoinedAt: joined}
@@ -486,6 +490,35 @@ func roleFixtureRepo() *orderRepo {
 	add(rfPlainID)
 	add(rfMod2ID, rfMod)
 	return r
+}
+
+func (r *orderRepo) ClaimVanityCode(_ context.Context, code string, spaceID int64, _ time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.vanities == nil {
+		r.vanities = map[string]int64{}
+	}
+	if _, ok := r.vanities[code]; ok {
+		return false, nil
+	}
+	r.vanities[code] = spaceID
+	return true, nil
+}
+
+func (r *orderRepo) GetVanitySpaceID(_ context.Context, code string) (int64, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	spaceID, ok := r.vanities[code]
+	return spaceID, ok, nil
+}
+
+func (r *orderRepo) ReleaseVanityCode(_ context.Context, code string, spaceID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if spaceID == r.vanities[code] {
+		delete(r.vanities, code)
+	}
+	return nil
 }
 
 // addRole puts a custom role into a space of the fixture.

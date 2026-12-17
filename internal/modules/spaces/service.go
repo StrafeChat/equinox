@@ -757,6 +757,13 @@ func (s *Service) generateInviteCode(ctx context.Context) (string, error) {
 			return "", err
 		}
 		if inv == nil {
+			// A vanity link is also a path under /invite; never mint an invite that would
+			// collide with one (or with a claim whose release is still in flight).
+			if _, taken, err := s.repo.GetVanitySpaceID(ctx, strings.ToLower(code)); err != nil {
+				return "", err
+			} else if taken {
+				continue
+			}
 			return code, nil
 		}
 	}
@@ -775,18 +782,33 @@ func (s *Service) GetInvitePreview(ctx context.Context, raw string) (*InvitePrev
 		return s.fed.PreviewRemoteInvite(ctx, domain, code)
 	}
 	inv, err := s.hostedInvite(ctx, code)
-	if err != nil {
+	var spaceID, inviterID int64
+	if err == nil {
+		spaceID, inviterID = inv.SpaceID, inv.InviterID
+	} else if errors.Is(err, ErrInviteNotFound) {
+		// A vanity link is a permanent alias for the same preview, with no inviter.
+		vid, ok, verr := s.hostedVanity(ctx, code)
+		if verr != nil {
+			return nil, verr
+		}
+		if !ok {
+			return nil, err
+		}
+		spaceID = vid
+	} else {
 		return nil, err
 	}
-	space, err := s.repo.GetByID(ctx, inv.SpaceID)
+	space, err := s.repo.GetByID(ctx, spaceID)
 	if err != nil || space == nil {
 		return nil, ErrSpaceNotFound
 	}
 	out := &InvitePreview{Space: space}
-	if inviter, _ := s.userRepo.GetByID(ctx, inv.InviterID); inviter != nil {
-		out.InviterName = inviter.DisplayName
-		if out.InviterName == "" {
-			out.InviterName = inviter.Username
+	if inviterID != 0 {
+		if inviter, _ := s.userRepo.GetByID(ctx, inviterID); inviter != nil {
+			out.InviterName = inviter.DisplayName
+			if out.InviterName == "" {
+				out.InviterName = inviter.Username
+			}
 		}
 	}
 	if members, err := s.repo.ListMembers(ctx, space.ID); err == nil {
@@ -806,10 +828,24 @@ func (s *Service) JoinByInvite(ctx context.Context, actorID int64, raw string) (
 		return s.joinRemote(ctx, actorID, domain, code)
 	}
 	inv, err := s.hostedInvite(ctx, code)
-	if err != nil {
+	var spaceID int64
+	inviteCode := ""
+	if err == nil {
+		spaceID = inv.SpaceID
+		inviteCode = inv.Code
+	} else if errors.Is(err, ErrInviteNotFound) {
+		// A vanity link joins the same way but has no use limit and no invite row to count.
+		vid, ok, verr := s.hostedVanity(ctx, code)
+		if verr != nil {
+			return nil, verr
+		}
+		if !ok {
+			return nil, err
+		}
+		spaceID = vid
+	} else {
 		return nil, err
 	}
-	spaceID := inv.SpaceID
 	ok, err := s.repo.IsMember(ctx, spaceID, actorID)
 	if err != nil {
 		return nil, err
@@ -832,8 +868,10 @@ func (s *Service) JoinByInvite(ctx context.Context, actorID int64, raw string) (
 			return nil, err
 		}
 		// Only a join that actually added someone counts against the invite.
-		if _, err := s.consumeInvite(ctx, code, true); err != nil && !errors.Is(err, ErrInviteNotFound) {
-			return nil, err
+		if inviteCode != "" {
+			if _, err := s.consumeInvite(ctx, inviteCode, true); err != nil && !errors.Is(err, ErrInviteNotFound) {
+				return nil, err
+			}
 		}
 	}
 	space, err := s.repo.GetByID(ctx, spaceID)
