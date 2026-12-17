@@ -29,6 +29,7 @@ const (
 	AuditMemberRolesUpdate = "member_roles_update"
 	AuditInviteCreate      = "invite_create"
 	AuditInviteDelete      = "invite_delete"
+	AuditVanityUpdate      = "vanity_update"
 	AuditEmojiCreate       = "emoji_create"
 	AuditEmojiUpdate       = "emoji_update"
 	AuditEmojiDelete       = "emoji_delete"

@@ -9,6 +9,8 @@ func TestParseInviteCode(t *testing.T) {
 		ok           bool
 	}{
 		{"abcDEF12", "abcDEF12", "", true},
+		{"my-vanity", "my-vanity", "", true},
+		{"my-vanity@chat.example.com", "my-vanity", "chat.example.com", true},
 		{"  abcDEF12 ", "abcDEF12", "", true},
 		{"abcDEF12@chat.example.com", "abcDEF12", "chat.example.com", true},
 		{"abcDEF12@Chat.Example.COM", "abcDEF12", "chat.example.com", true},

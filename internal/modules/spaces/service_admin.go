@@ -198,6 +198,11 @@ func (s *Service) deleteSpaceCascade(ctx context.Context, actorID int64, sp *Spa
 		}
 	}
 
+	if sp.VanityURLCode != "" {
+		if err := s.repo.ReleaseVanityCode(ctx, sp.VanityURLCode, spaceID); err != nil {
+			return err
+		}
+	}
 	if err := s.repo.DeleteSpace(ctx, spaceID); err != nil {
 		return err
 	}
@@ -209,7 +214,8 @@ func (s *Service) deleteSpaceCascade(ctx context.Context, actorID int64, sp *Spa
 // SetOfficial marks a space as official (an instance-blessed space) or clears the mark.
 // Only the instance module calls this - it does the admin check - so there is no owner
 // gate here. Writes the flag and announces the change to members via SPACE_UPDATE so the
-// badge appears live, and returns the updated space.
+// badge appears live, and returns the updated space. Clearing the mark also clears any
+// vanity link, since only official spaces may hold one.
 func (s *Service) SetOfficial(ctx context.Context, spaceID int64, official bool) (*Space, error) {
 	sp, err := s.repo.GetByID(ctx, spaceID)
 	if err != nil {
@@ -221,15 +227,31 @@ func (s *Service) SetOfficial(ctx context.Context, spaceID int64, official bool)
 	if sp.Official == official {
 		return sp, nil
 	}
-	if err := s.repo.UpdateSpaceFields(ctx, spaceID, map[string]interface{}{
+	now := time.Now().UTC()
+	set := map[string]interface{}{
 		"official":   official,
-		"updated_at": time.Now().UTC(),
-	}); err != nil {
+		"updated_at": now,
+	}
+	oldVanity := sp.VanityURLCode
+	if !official && oldVanity != "" {
+		set["vanity_url_code"] = ""
+	}
+	if err := s.repo.UpdateSpaceFields(ctx, spaceID, set); err != nil {
 		return nil, err
 	}
+	if !official && oldVanity != "" {
+		if err := s.repo.ReleaseVanityCode(ctx, oldVanity, spaceID); err != nil {
+			logger.Err("spaces", err, map[string]any{"space_id": spaceID, "vanity_code": oldVanity})
+		}
+		sp.VanityURLCode = ""
+	}
 	sp.Official = official
+	sp.UpdatedAt = now
 	if s.redis != nil {
 		s.publishToSpaceChannel(ctx, stargate.InSpace(spaceID), "SPACE_UPDATE", spaceToEventPayload(sp))
+	}
+	if !official && oldVanity != "" {
+		s.fedSpaceUpdated(ctx, sp)
 	}
 	return sp, nil
 }

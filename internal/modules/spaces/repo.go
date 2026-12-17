@@ -110,6 +110,15 @@ var spaceInvitesBySpaceTable = table.New(table.Metadata{
 	SortKey: []string{"code"},
 })
 
+// space_vanity_by_code is the unique claim behind /invite/<code> for official spaces with a
+// vanity link: the code maps to one space and no two spaces can claim the same code. The
+// space row carries the same value for display and federation; this table is the lookup.
+var spaceVanityByCodeTable = table.New(table.Metadata{
+	Name:    "space_vanity_by_code",
+	Columns: []string{"code", "space_id", "created_at"},
+	PartKey: []string{"code"},
+})
+
 var spaceBansTable = table.New(table.Metadata{
 	Name:    "space_bans",
 	Columns: []string{"space_id", "user_id", "reason", "banned_by", "created_at"},
@@ -157,6 +166,13 @@ type Repository interface {
 	// SetInviteUses writes the use counter to both invite tables.
 	SetInviteUses(ctx context.Context, spaceID int64, code string, uses int) error
 	DeleteInvite(ctx context.Context, spaceID int64, code string) error
+	// ClaimVanityCode claims a vanity code for a space with a lightweight transaction;
+	// applied is false when another space already owns it.
+	ClaimVanityCode(ctx context.Context, code string, spaceID int64, createdAt time.Time) (bool, error)
+	// GetVanitySpaceID resolves a vanity code to the space that claimed it.
+	GetVanitySpaceID(ctx context.Context, code string) (spaceID int64, ok bool, err error)
+	// ReleaseVanityCode deletes a claim only if it still belongs to spaceID.
+	ReleaseVanityCode(ctx context.Context, code string, spaceID int64) error
 
 	// UpdateSpaceFields writes the given spaces columns (column name -> value; nil = null).
 	// Column names come from code, never from a request.
@@ -491,6 +507,47 @@ func (r *repo) DeleteInvite(ctx context.Context, spaceID int64, code string) err
 	stmt, _ = spaceInvitesBySpaceTable.Delete()
 	b.Query(stmt, spaceID, code)
 	return r.session.ExecuteBatch(b)
+}
+
+func (r *repo) ClaimVanityCode(ctx context.Context, code string, spaceID int64, createdAt time.Time) (bool, error) {
+	q := r.session.Session.Query(
+		"INSERT INTO space_vanity_by_code (code, space_id, created_at) VALUES (?, ?, ?) IF NOT EXISTS",
+		code, spaceID, createdAt,
+	).WithContext(ctx)
+	defer q.Release()
+	applied, err := q.MapScanCAS(map[string]interface{}{})
+	if err != nil {
+		return false, err
+	}
+	return applied, nil
+}
+
+func (r *repo) GetVanitySpaceID(ctx context.Context, code string) (int64, bool, error) {
+	q := r.session.Session.Query(
+		"SELECT space_id FROM space_vanity_by_code WHERE code = ?",
+		code,
+	).WithContext(ctx)
+	defer q.Release()
+	var spaceID int64
+	if err := q.Scan(&spaceID); err != nil {
+		if err == gocql.ErrNotFound {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	return spaceID, true, nil
+}
+
+func (r *repo) ReleaseVanityCode(ctx context.Context, code string, spaceID int64) error {
+	q := r.session.Session.Query(
+		"DELETE FROM space_vanity_by_code WHERE code = ? IF space_id = ?",
+		code, spaceID,
+	).WithContext(ctx)
+	defer q.Release()
+	// MapScanCAS, like the other conditional deletes: Scylla returns [applied] with a body
+	// that has no destinations, so ScanCAS would report an error on success.
+	_, err := q.MapScanCAS(map[string]interface{}{})
+	return err
 }
 
 func (r *repo) UpdateSpaceFields(ctx context.Context, spaceID int64, set map[string]interface{}) error {

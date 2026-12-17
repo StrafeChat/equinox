@@ -187,6 +187,12 @@ func (r *visRepo) UpdateSpaceFields(_ context.Context, spaceID int64, set map[st
 	if v, ok := set["birthday_channel_id"].(int64); ok {
 		sp.BirthdayChannelID = &v
 	}
+	if v, ok := set["official"].(bool); ok {
+		sp.Official = v
+	}
+	if v, ok := set["vanity_url_code"].(string); ok {
+		sp.VanityURLCode = v
+	}
 	return nil
 }
 
@@ -247,6 +253,10 @@ func (r *visRooms) GetByIDs(_ context.Context, ids []int64) ([]*rooms.Room, erro
 	}
 	return out, nil
 }
+
+func (r *visRooms) ListByUser(context.Context, int64) ([]rooms.RoomRow, error) { return nil, nil }
+
+func (r *visRooms) GetMentionCounts(context.Context, int64) (map[int64]int, error) { return nil, nil }
 
 func (r *visRooms) ListBySpace(context.Context, int64) ([]rooms.RoomBySpaceRow, error) {
 	r.mu.Lock()

@@ -74,7 +74,7 @@ func (e *AutomodError) Is(target error) bool { return target == ErrAutomod }
 // /invite/<code>[@origin] URLs, and Discord's. The host part is required so a bare
 // "/invite/abc" in prose is not a link.
 var (
-	strafeInviteRe  = regexp.MustCompile(`(?i)(?:https?://)?[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?::\d{1,5})?/invite/([a-z0-9]+)((?:@|%40)[a-z0-9.-]+(?:(?::|%3a)\d{1,5})?)?`)
+	strafeInviteRe  = regexp.MustCompile(`(?i)(?:https?://)?[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?::\d{1,5})?/invite/([a-z0-9-]+)((?:@|%40)[a-z0-9.-]+(?:(?::|%3a)\d{1,5})?)?`)
 	discordInviteRe = regexp.MustCompile(`(?i)(?:https?://)?(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)/[a-z0-9-]+`)
 )
 

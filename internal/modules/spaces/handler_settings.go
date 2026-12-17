@@ -33,6 +33,34 @@ func (h *Handler) ListInvites(c fiber.Ctx) error {
 	return c.JSON(out)
 }
 
+type vanityURLRequest struct {
+	Code string `json:"code"`
+}
+
+// SetVanityURL PATCH /spaces/:id/vanity-url - set or clear an official space's vanity link.
+// Body: { "code": "my-space" } (an empty code clears it). Manage space, Administrator, or owner.
+func (h *Handler) SetVanityURL(c fiber.Ctx) error {
+	user := auth.GetUser(c)
+	if user == nil {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+	}
+	spaceID, err := id.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid space id"})
+	}
+	var body vanityURLRequest
+	if len(c.Body()) > 0 {
+		if err := json.Unmarshal(c.Body(), &body); err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
+		}
+	}
+	space, err := h.svc.SetVanityURL(c.Context(), user.ID, spaceID, body.Code)
+	if err != nil {
+		return spaceError(c, err, map[string]any{"space_id": spaceID})
+	}
+	return c.JSON(spaceToJSON(space))
+}
+
 // DeleteInvite DELETE /spaces/:id/invites/:code - revoke an invite (Manage space, or its creator).
 func (h *Handler) DeleteInvite(c fiber.Ctx) error {
 	user := auth.GetUser(c)
