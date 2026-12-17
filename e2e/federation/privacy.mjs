@@ -475,6 +475,7 @@ try {
     const mirrorMembershipAbsent = () => /\(0 rows\)/.test(cql(KS_B, `CONSISTENCY QUORUM; SELECT joined_at FROM space_members WHERE space_id = ${BSP} AND user_id = ${bob.id}`))
     ok(originMembershipAbsent() && mirrorMembershipAbsent(), 'fault removed canonical membership at origin and mirror without publication')
     ok(!!await waitFor(() => affected.ws.readyState === WebSocket.CLOSED, 45000), 'mirror closes stale membership socket without any permission notification')
+    ok(!affected.events.some(e => ['SPACE_LEAVE', 'ROOM_LEAVE', 'SPACE_ROOM_DELETE', 'THREAD_MEMBER_UPDATE', 'THREAD_DELETE', 'SESSION_REVOKED'].includes(e.t)), 'no revocation notification triggered the socket closure')
     ok(originMembershipAbsent() && mirrorMembershipAbsent(), 'canonical revocation survives normal federation resync')
     const stillSignedIn = await req(B, bob.tok, 'GET', '/users/@me')
     ok(stillSignedIn.status === 200, 'membership reconciliation did not revoke the account session', stillSignedIn.status)
