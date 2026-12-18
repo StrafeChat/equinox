@@ -72,11 +72,19 @@ type Repository interface {
 }
 
 type repo struct {
-	session gocqlx.Session
+	session         gocqlx.Session
+	gatewayRecovery bool
 }
 
-func NewRepository(session gocqlx.Session) Repository {
-	return &repo{session: session}
+// WithGatewayRecovery enables same-row recovery markers in staging. It needs migration 066.
+func WithGatewayRecovery() func(*repo) { return func(r *repo) { r.gatewayRecovery = true } }
+
+func NewRepository(session gocqlx.Session, options ...func(*repo)) Repository {
+	r := &repo{session: session}
+	for _, option := range options {
+		option(r)
+	}
+	return r
 }
 
 func (r *repo) Create(ctx context.Context, m *Message) error {
@@ -94,8 +102,23 @@ func (r *repo) Insert(ctx context.Context, m *Message) error {
 		m.UpdatedAt = m.CreatedAt
 	}
 	stmt, names := messagesTable.Insert()
+	if r.gatewayRecovery {
+		metadata := messagesTable.Metadata()
+		metadata.Columns = append(append([]string(nil), metadata.Columns...), "gateway_dirty")
+		stmt, names = table.New(metadata).Insert()
+	}
 	q := r.session.Query(stmt, names).WithContext(ctx)
-	return q.BindStruct(m).ExecRelease()
+	q.BindStruct(m)
+	if r.gatewayRecovery {
+		q.BindStructMap(m, map[string]interface{}{"gateway_dirty": gocql.TimeUUID()})
+	}
+	if err := q.ExecRelease(); err != nil {
+		return err
+	}
+	if r.gatewayRecovery {
+		regionalMutationBarrier("create", m.RoomID, m.ID)
+	}
+	return nil
 }
 
 func (r *repo) GetByID(ctx context.Context, roomID, msgID int64) (*Message, error) {
@@ -256,11 +279,19 @@ func (r *repo) Update(ctx context.Context, roomID, msgID int64, ciphertext, plai
 		cols, values = append(cols, "embeds"), append(values, *embeds)
 	}
 	cols = append(cols, "updated_at")
-	values = append(values, now, roomID, msgID)
+	values = append(values, now)
+	if r.gatewayRecovery {
+		cols = append(cols, "gateway_dirty")
+		values = append(values, gocql.TimeUUID())
+	}
+	values = append(values, roomID, msgID)
 	stmt, names := messagesTable.Update(cols...)
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	if err := q.Bind(values...).ExecRelease(); err != nil {
 		return nil, err
+	}
+	if r.gatewayRecovery {
+		regionalMutationBarrier("edit", roomID, msgID)
 	}
 	switch {
 	case plaintext != "":
@@ -291,9 +322,22 @@ func (r *repo) ReplaceEmbeds(ctx context.Context, roomID, msgID int64, from, to 
 // non-E2EE rooms) remained fully recoverable from Scylla indefinitely.
 func (r *repo) SoftDelete(ctx context.Context, roomID, msgID int64) error {
 	now := time.Now().UTC()
-	stmt, names := messagesTable.Update("deleted_at", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds", "snapshot")
+	cols := []string{"deleted_at", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds", "snapshot"}
+	values := []interface{}{now, "", "", nil, false, nil, "", "", ""}
+	if r.gatewayRecovery {
+		cols = append(cols, "gateway_dirty")
+		values = append(values, gocql.TimeUUID())
+	}
+	values = append(values, roomID, msgID)
+	stmt, names := messagesTable.Update(cols...)
 	q := r.session.Query(stmt, names).WithContext(ctx)
-	return q.Bind(now, "", "", nil, false, nil, "", "", "", roomID, msgID).ExecRelease()
+	if err := q.Bind(values...).ExecRelease(); err != nil {
+		return err
+	}
+	if r.gatewayRecovery {
+		regionalMutationBarrier("delete", roomID, msgID)
+	}
+	return nil
 }
 
 func (r *repo) CreateAttachment(ctx context.Context, a *AttachmentRow) error {

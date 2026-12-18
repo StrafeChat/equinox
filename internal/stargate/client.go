@@ -17,10 +17,11 @@ import (
 // is persisted via REST. Relaying a client-supplied one live would show other
 // participants a "message" that doesn't actually exist - it vanishes on reload.
 var reservedEventTypes = map[string]struct{}{
-	"message":        {},
-	"message_create": {},
-	"message_update": {},
-	"message_delete": {},
+	"room_state_invalidate": {},
+	"message":               {},
+	"message_create":        {},
+	"message_update":        {},
+	"message_delete":        {},
 }
 
 const (

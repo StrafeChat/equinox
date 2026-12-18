@@ -17,6 +17,9 @@ func SetupMessagesRoutes(d Deps) {
 	requireAuth := middleware.RequireAuth(sessionRepo, userRepo)
 
 	msgRepo := messages.NewRepository(d.Scylla)
+	if d.Config.Stargate.MessageRecovery {
+		msgRepo = messages.NewRepository(d.Scylla, messages.WithGatewayRecovery())
+	}
 	roomRepo := rooms.NewRepository(d.Scylla)
 	spaceRepo := spaces.NewRepository(d.Scylla)
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, d.Redis, d.Config)

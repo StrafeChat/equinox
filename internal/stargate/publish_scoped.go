@@ -3,6 +3,7 @@ package stargate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 
 	"github.com/redis/go-redis/v9"
@@ -135,9 +136,9 @@ func publishToUserScoped(ctx context.Context, rdb *redis.Client, userID int64, s
 
 // publishScoped completes env, which names the routing channel, with the scope and the
 // (already scoped) payload, and publishes it on ch.
-func publishScoped(ctx context.Context, rdb *redis.Client, ch string, env RedisEnvelope, sc Scope, eventType string, data interface{}, region string) {
+func publishScoped(ctx context.Context, rdb *redis.Client, ch string, env RedisEnvelope, sc Scope, eventType string, data interface{}, region string) error {
 	if rdb == nil {
-		return
+		return errors.New("gateway publisher unavailable")
 	}
 	env.Type = eventType
 	env.From = 0 // server-originated
@@ -157,11 +158,13 @@ func publishScoped(ctx context.Context, rdb *redis.Client, ch string, env RedisE
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {
-		return
+		return err
 	}
 	if err := rdb.Publish(ctx, ch, raw).Err(); err != nil {
 		logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType})
+		return err
 	}
+	return nil
 }
 
 // scopedData gives a map payload the scope's room_id and space_id (an event about a room

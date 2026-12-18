@@ -383,9 +383,10 @@ type HTTPConfig struct {
 }
 
 type StargateConfig struct {
-	RecheckRooms bool   // opt-in periodic room access reconciliation for staging
-	Port         string // WebSocket server port (e.g. 4001)
-	Region       string // instance region for multi-region (e.g. "us-east", "eu-west")
+	MessageRecovery bool   // staging-only same-row message invalidation markers
+	RecheckRooms    bool   // opt-in periodic room access reconciliation for staging
+	Port            string // WebSocket server port (e.g. 4001)
+	Region          string // instance region for multi-region (e.g. "us-east", "eu-west")
 	// PublicURL is the browser-facing gateway URL advertised on GET / (e.g.
 	// wss://chat.example.com/gateway/events). Optional; when empty the / route falls back
 	// to Federation.GatewayURL. The gateway itself always runs - this only affects what is
@@ -609,6 +610,7 @@ func Load() (*Config, error) {
 			TokenBytes: getEnvInt("SESSION_TOKEN_BYTES", 32),
 		},
 		Stargate: StargateConfig{
+			MessageRecovery: getEnvBool("REGIONAL_MESSAGE_RECOVERY", false),
 			RecheckRooms:    getEnvBool("STARGATE_RECHECK_ROOMS", false),
 			Port:            getEnvString("STARGATE_PORT", "4001"),
 			Region:          getEnvString("STARGATE_REGION", "default"),
