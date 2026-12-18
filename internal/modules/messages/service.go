@@ -1179,6 +1179,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 // *their* read cursor past a message they wrote themselves. MESSAGE_ACK is the same event
 // multi-device read-sync already uses, so no separate client-side handling is needed for this.
 func (s *Service) markOwnMessageRead(ctx context.Context, userID int64, room *rooms.Room, roomID, msgID int64) bool {
+	ctx, readReceipt := rooms.BeginReadMutation(ctx, s.rooms, room)
 	if err := s.rooms.UpdateReadState(ctx, userID, roomID, msgID); err != nil {
 		return false
 	}
@@ -1193,11 +1194,12 @@ func (s *Service) markOwnMessageRead(ctx context.Context, userID int64, room *ro
 		_ = s.rooms.SetMentionCountBaseline(ctx, userID, roomID, int64(total))
 	}
 	if s.redis != nil && s.cfg != nil {
-		stargate.PublishToUserIn(ctx, s.redis, userID, s.roomScope(ctx, room, roomID), "MESSAGE_ACK", map[string]interface{}{
+		publishErr := stargate.PublishToUserIn(ctx, s.redis, userID, s.roomScope(ctx, room, roomID), "MESSAGE_ACK", map[string]interface{}{
 			"room_id":              id.Format(roomID),
 			"message_id":           id.Format(msgID),
 			"last_read_message_id": id.Format(msgID),
 		}, s.region())
+		readReceipt.Complete(ctx, userID, roomID, publishErr)
 	}
 	return true
 }

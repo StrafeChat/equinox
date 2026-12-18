@@ -429,7 +429,11 @@ func (r *repo) UpdateReadState(ctx context.Context, userID, roomID, lastReadMess
 			return err
 		}
 		if spaceID == nil && (kind == TypePM || kind == TypeGroupPM) {
-			return advancePrivateReadCursor(ctx, r.session, userID, roomID, lastReadMessageID, nil)
+			err := advancePrivateReadCursor(ctx, r.session, userID, roomID, lastReadMessageID, nil)
+			if err == nil {
+				regionalReadBarrier(roomID, lastReadMessageID)
+			}
+			return err
 		}
 	}
 	stmt, names := roomsByUserTable.Update("last_read_message_id", "mention_count")

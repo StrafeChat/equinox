@@ -1352,6 +1352,7 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 			return nil
 		}
 	}
+	ctx, readReceipt := BeginReadMutation(ctx, s.repo, room)
 	if err := s.repo.UpdateReadState(ctx, userID, roomID, messageID); err != nil {
 		if errors.Is(err, ErrReadCursorUnchanged) {
 			return nil
@@ -1374,7 +1375,8 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 			"message_id":           id.Format(messageID),
 			"last_read_message_id": id.Format(messageID),
 		}
-		stargate.PublishToUserIn(ctx, s.redis, userID, stargate.InRoom(room.SpaceID, roomID), "MESSAGE_ACK", payload, region)
+		publishErr := stargate.PublishToUserIn(ctx, s.redis, userID, stargate.InRoom(room.SpaceID, roomID), "MESSAGE_ACK", payload, region)
+		readReceipt.Complete(ctx, userID, roomID, publishErr)
 	}
 	// Read on one device: clear what a closed app is still showing on the others.
 	var spaceID int64

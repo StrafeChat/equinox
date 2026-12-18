@@ -13,7 +13,7 @@ func TestLiveRoomPreviewReadCursor(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			session := livePreview(t)
 			ctx := context.Background()
-			if err := session.ExecStmt("CREATE TABLE rooms_by_user (user_id bigint,room_id bigint,last_read_message_id bigint,joined_at timestamp,read_membership_revision uuid,mention_count int,mention_count_baseline bigint,muted boolean,notify_mode int,PRIMARY KEY(user_id,room_id))"); err != nil {
+			if err := session.ExecStmt("CREATE TABLE rooms_by_user (user_id bigint,room_id bigint,last_read_message_id bigint,joined_at timestamp,read_membership_revision uuid,read_gateway_dirty uuid,mention_count int,mention_count_baseline bigint,muted boolean,notify_mode int,PRIMARY KEY(user_id,room_id))"); err != nil {
 				t.Fatal(err)
 			}
 			joined := time.Now().UTC().Truncate(time.Millisecond)

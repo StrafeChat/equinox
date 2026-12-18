@@ -16,7 +16,7 @@ var ErrReadCursorUnchanged = errors.New("read cursor already at or beyond acknow
 var errReadCursorContended = errors.New("read cursor contention limit reached")
 
 // A fresh UUID at each private-room creation/join prevents same-timestamp rejoin ABA.
-const insertPrivateReadRowStmt = "INSERT INTO rooms_by_user (user_id,room_id,last_message_id,last_read_message_id,mention_count,joined_at,mention_count_baseline,read_membership_revision) VALUES (?,?,?,null,0,?,null,?)"
+const insertPrivateReadRowStmt = "INSERT INTO rooms_by_user (user_id,room_id,last_message_id,last_read_message_id,mention_count,joined_at,mention_count_baseline,read_membership_revision,read_gateway_dirty) VALUES (?,?,?,null,0,?,null,?,null)"
 
 // The joined timestamp and membership UUID bind the write to this membership.
 // Never upsert a missing row, nor let an old in-flight ACK affect a later rejoin.
@@ -47,7 +47,7 @@ func advancePrivateReadCursor(ctx context.Context, session gocqlx.Session, userI
 		if afterRead != nil {
 			afterRead()
 		}
-		applied, err := session.Session.Query("UPDATE rooms_by_user SET last_read_message_id = ?, mention_count = 0 WHERE user_id = ? AND room_id = ? IF last_read_message_id = ? AND joined_at = ? AND read_membership_revision = ?", messageID, userID, roomID, cursor, joined, revision).WithContext(ctx).MapScanCAS(make(map[string]interface{}))
+		applied, err := session.Session.Query("UPDATE rooms_by_user SET last_read_message_id = ?, mention_count = 0, read_gateway_dirty = ? WHERE user_id = ? AND room_id = ? IF last_read_message_id = ? AND joined_at = ? AND read_membership_revision = ?", messageID, readGatewayRevision(ctx), userID, roomID, cursor, joined, revision).WithContext(ctx).MapScanCAS(make(map[string]interface{}))
 		if err != nil {
 			return err
 		}

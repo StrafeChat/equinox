@@ -320,7 +320,9 @@ func (h *Hub) handleRedisMessage(msg *redis.Message) {
 
 	// Internal recovery control is never a client event or a client-granted scope.
 	if env.Type == roomStateInvalidate {
-		if env.From != 0 || !env.Scoped || env.ScopeRoomID == "" || env.ScopeRoomID != env.SpaceID || env.UserID != "" || msg.Channel != channel {
+		roomRoute := env.UserID == "" && env.SpaceID != "" && env.ScopeRoomID == env.SpaceID
+		userRoute := env.UserID != "" && env.SpaceID == ""
+		if env.From != 0 || !env.Scoped || env.ScopeRoomID == "" || (!roomRoute && !userRoute) || len(env.Subscribe) != 0 || msg.Channel != channel {
 			return
 		}
 		h.subMu.RLock()

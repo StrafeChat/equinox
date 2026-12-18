@@ -73,8 +73,8 @@ func PublishToSpaceChannel(ctx context.Context, rdb *redis.Client, sc Scope, eve
 // PublishToUserIn sends an event about a space or room to a user's own channel. Events about
 // the account alone (relationships, devices, sessions, the user's own presence) stay on
 // PublishToUser: they belong to no space.
-func PublishToUserIn(ctx context.Context, rdb *redis.Client, userID int64, sc Scope, eventType string, data interface{}, region string) {
-	publishToUserScoped(ctx, rdb, userID, sc, eventType, scopedData(sc, data), region)
+func PublishToUserIn(ctx context.Context, rdb *redis.Client, userID int64, sc Scope, eventType string, data interface{}, region string) error {
+	return publishToUserScoped(ctx, rdb, userID, sc, eventType, scopedData(sc, data), region)
 }
 
 // PublishToUsersIn is PublishToUserIn for several users, pipelined in chunks so large
@@ -129,9 +129,9 @@ func PublishToUsersIn(ctx context.Context, rdb *redis.Client, userIDs []int64, s
 	}
 }
 
-func publishToUserScoped(ctx context.Context, rdb *redis.Client, userID int64, sc Scope, eventType string, data interface{}, region string) {
+func publishToUserScoped(ctx context.Context, rdb *redis.Client, userID int64, sc Scope, eventType string, data interface{}, region string) error {
 	routeID := id.Format(userID)
-	publishScoped(ctx, rdb, redisChannel("user", routeID), RedisEnvelope{UserID: routeID}, sc, eventType, data, region)
+	return publishScoped(ctx, rdb, redisChannel("user", routeID), RedisEnvelope{UserID: routeID}, sc, eventType, data, region)
 }
 
 // publishScoped completes env, which names the routing channel, with the scope and the

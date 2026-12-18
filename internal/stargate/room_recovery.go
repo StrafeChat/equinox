@@ -19,3 +19,13 @@ func InvalidateRoomState(ctx context.Context, rdb *redis.Client, sc Scope, regio
 	route := id.Format(sc.RoomID)
 	return publishScoped(ctx, rdb, redisChannel("space", route), RedisEnvelope{SpaceID: route}, sc, roomStateInvalidate, nil, region)
 }
+
+// InvalidateUserRoomState reloads only this account's sessions, never other room
+// members. The scoped control carries no cursor, content or subscription grants.
+func InvalidateUserRoomState(ctx context.Context, rdb *redis.Client, userID int64, sc Scope, region string) error {
+	if userID <= 0 || sc.RoomID <= 0 || len(sc.Subscribe) != 0 {
+		return errors.New("invalid personal room recovery scope")
+	}
+	route := id.Format(userID)
+	return publishScoped(ctx, rdb, redisChannel("user", route), RedisEnvelope{UserID: route}, sc, roomStateInvalidate, nil, region)
+}
