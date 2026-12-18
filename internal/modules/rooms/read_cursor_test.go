@@ -1,0 +1,72 @@
+package rooms
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/StrafeChat/equinox/internal/config"
+)
+
+type ackCursorRepo struct {
+	Repository
+	room                   *Room
+	row                    *RoomRow
+	result                 error
+	updates, baselineReads int
+}
+
+func (r *ackCursorRepo) GetByID(context.Context, int64) (*Room, error) { return r.room, nil }
+func (r *ackCursorRepo) GetParticipants(context.Context, int64) ([]int64, error) {
+	return []int64{7, 8}, nil
+}
+func (r *ackCursorRepo) GetRoomRow(context.Context, int64, int64) (*RoomRow, error) {
+	return r.row, nil
+}
+func (r *ackCursorRepo) UpdateReadState(context.Context, int64, int64, int64) error {
+	r.updates++
+	return r.result
+}
+func (r *ackCursorRepo) GetMentionCount(context.Context, int64, int64) (int, error) {
+	r.baselineReads++
+	return 99, nil
+}
+func (r *ackCursorRepo) SetMentionCountBaseline(context.Context, int64, int64, int64) error {
+	return errors.New("unexpected baseline write")
+}
+
+func TestAckReadCursorNoOpDoesNotClearNewerMentions(t *testing.T) {
+	for _, scenario := range []string{"empty", "stale", "lost-race", "storage-error"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := &ackCursorRepo{room: &Room{ID: 1, Type: TypePM, LastMessageID: int64ptr(30)}, row: &RoomRow{LastReadMessageID: int64ptr(10)}}
+			target := int64(20)
+			switch scenario {
+			case "empty":
+				r.room.LastMessageID = nil
+				target = 999
+			case "stale":
+				target = 5
+			case "lost-race":
+				r.result = ErrReadCursorUnchanged
+			case "storage-error":
+				r.result = errors.New("unavailable")
+			}
+			cfg := &config.Config{}
+			cfg.Stargate.RoomPreviewRecovery = true
+			err := NewService(r, grantUsers{}, nil, cfg, nil, nil).Ack(context.Background(), 7, 1, target)
+			if scenario == "storage-error" {
+				if !errors.Is(err, r.result) {
+					t.Fatal(err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if r.baselineReads != 0 {
+				t.Fatal("no-op acknowledged unread mentions")
+			}
+			if (scenario == "empty" || scenario == "stale") && r.updates != 0 {
+				t.Fatal("no-op wrote read state")
+			}
+		})
+	}
+}

@@ -1329,6 +1329,10 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 	// Clamp to the room's actual last message: snowflakes encode time, so an unvalidated
 	// ack would let a client permanently suppress unread state by acking an id that
 	// doesn't exist yet.
+	// A recovered empty private room has no message a client can acknowledge.
+	if s.cfg != nil && s.cfg.Stargate.RoomPreviewRecovery && isPrivatePreviewRoom(room) && room.LastMessageID == nil {
+		return nil
+	}
 	if room.LastMessageID != nil && messageID > *room.LastMessageID {
 		messageID = *room.LastMessageID
 	}
@@ -1341,11 +1345,17 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 		// the room finally clears it - this is what retires ghosts that predate the delete-time
 		// rollback.
 		if messageID <= *row.LastReadMessageID {
-			s.clearStrandedMentions(ctx, userID, room, row)
+			// An old acknowledgement does not acknowledge newer unread mentions.
+			if room.LastMessageID != nil && *row.LastReadMessageID >= *room.LastMessageID {
+				s.clearStrandedMentions(ctx, userID, room, row)
+			}
 			return nil
 		}
 	}
 	if err := s.repo.UpdateReadState(ctx, userID, roomID, messageID); err != nil {
+		if errors.Is(err, ErrReadCursorUnchanged) {
+			return nil
+		}
 		return err
 	}
 	if total, err := s.repo.GetMentionCount(ctx, userID, roomID); err == nil {

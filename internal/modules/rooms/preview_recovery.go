@@ -9,7 +9,8 @@ import (
 )
 
 // WithMessagePreviewRecovery enables the staging canonical preview writer. Every
-// process writing this instance must opt in together, after migration 067.
+// process writing this instance must opt in together, after migrations 067/068.
+// It also enables membership-bound monotonic private-room read cursors.
 func WithMessagePreviewRecovery(enabled bool) func(*repo) {
 	return func(r *repo) { r.previewRecovery = enabled }
 }

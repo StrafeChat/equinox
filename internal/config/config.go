@@ -383,7 +383,7 @@ type HTTPConfig struct {
 }
 
 type StargateConfig struct {
-	RoomPreviewRecovery bool   // staging local space-text preview projection
+	RoomPreviewRecovery bool   // staging room previews and private read-cursor CAS
 	MessageRecovery     bool   // staging-only same-row message invalidation markers
 	RecheckRooms        bool   // opt-in periodic room access reconciliation for staging
 	Port                string // WebSocket server port (e.g. 4001)

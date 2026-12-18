@@ -185,7 +185,11 @@ func (r *repo) Create(ctx context.Context, room *Room, participantIDs []int64) e
 		b.Query(stmt, room.ID, uid, now)
 	}
 	for _, uid := range participantIDs {
-		b.Query(insertRoomsByUserStmt, uid, room.ID, room.LastMessageID, nil, 0, now, nil)
+		if r.previewRecovery && isPrivatePreviewRoom(room) {
+			b.Query(insertPrivateReadRowStmt, uid, room.ID, room.LastMessageID, now, gocql.TimeUUID())
+		} else {
+			b.Query(insertRoomsByUserStmt, uid, room.ID, room.LastMessageID, nil, 0, now, nil)
+		}
 	}
 	if room.Type == TypePM {
 		if len(participantIDs) == 2 {
@@ -211,7 +215,11 @@ func (r *repo) AddParticipant(ctx context.Context, roomID, userID int64) error {
 	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
 	stmt, _ := participantsTable.Insert()
 	b.Query(stmt, roomID, userID, now)
-	b.Query(insertRoomsByUserStmt, userID, roomID, room.LastMessageID, nil, 0, now, nil)
+	if r.previewRecovery && isPrivatePreviewRoom(room) {
+		b.Query(insertPrivateReadRowStmt, userID, roomID, room.LastMessageID, now, gocql.TimeUUID())
+	} else {
+		b.Query(insertRoomsByUserStmt, userID, roomID, room.LastMessageID, nil, 0, now, nil)
+	}
 	return r.session.ExecuteBatch(b)
 }
 
@@ -414,6 +422,16 @@ func (r *repo) ClearLastMessageID(ctx context.Context, roomID int64, participant
 }
 
 func (r *repo) UpdateReadState(ctx context.Context, userID, roomID, lastReadMessageID int64) error {
+	if r.previewRecovery {
+		var kind int
+		var spaceID *int64
+		if err := r.session.Session.Query("SELECT type,space_id FROM rooms WHERE id = ?", roomID).WithContext(ctx).Scan(&kind, &spaceID); err != nil {
+			return err
+		}
+		if spaceID == nil && (kind == TypePM || kind == TypeGroupPM) {
+			return advancePrivateReadCursor(ctx, r.session, userID, roomID, lastReadMessageID, nil)
+		}
+	}
 	stmt, names := roomsByUserTable.Update("last_read_message_id", "mention_count")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
