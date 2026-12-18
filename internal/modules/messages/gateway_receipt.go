@@ -34,7 +34,7 @@ func (r *gatewayMutationReceipt) complete(ctx context.Context, roomID, messageID
 		return
 	}
 	if r.repository.previewRecovery {
-		if _, _, err := rooms.RepairSpaceMessagePreview(ctx, r.repository.session, roomID); err != nil {
+		if _, _, err := rooms.RepairMessagePreview(ctx, r.repository.session, roomID); err != nil {
 			logger.Err("messages", err, map[string]interface{}{"operation": "room_preview_completion"})
 			return
 		}

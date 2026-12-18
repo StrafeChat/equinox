@@ -227,12 +227,18 @@ func (r *repo) RemoveParticipant(ctx context.Context, roomID, userID int64) erro
 func (r *repo) GetByID(ctx context.Context, id int64) (*Room, error) {
 	var room Room
 	stmt, names := roomsTable.Get()
+	if r.previewRecovery {
+		stmt = "SELECT " + strings.Join(r.roomColumns(), ", ") + " FROM rooms WHERE id = ?"
+	}
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	if err := q.Bind(id).Get(&room); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
+		return nil, err
+	}
+	if err := r.excludeMappedPrivatePreviews(ctx, []*Room{&room}); err != nil {
 		return nil, err
 	}
 	return &room, nil
@@ -250,7 +256,7 @@ func (r *repo) GetByIDs(ctx context.Context, ids []int64) ([]*Room, error) {
 			unique = append(unique, rid)
 		}
 	}
-	stmt := "SELECT " + strings.Join(roomsTable.Metadata().Columns, ", ") + " FROM rooms WHERE id IN ?"
+	stmt := "SELECT " + strings.Join(r.roomColumns(), ", ") + " FROM rooms WHERE id IN ?"
 	var rows []Room
 	for _, chunk := range db.Chunks(unique) {
 		var part []Room
@@ -258,6 +264,13 @@ func (r *repo) GetByIDs(ctx context.Context, ids []int64) ([]*Room, error) {
 			return nil, err
 		}
 		rows = append(rows, part...)
+	}
+	rowPointers := make([]*Room, len(rows))
+	for i := range rows {
+		rowPointers[i] = &rows[i]
+	}
+	if err := r.excludeMappedPrivatePreviews(ctx, rowPointers); err != nil {
+		return nil, err
 	}
 	byID := make(map[int64]*Room, len(rows))
 	for i := range rows {
@@ -333,7 +346,7 @@ func (r *repo) ListByUser(ctx context.Context, userID int64) ([]RoomRow, error) 
 
 func (r *repo) UpdateLastMessageID(ctx context.Context, roomID int64, participants []int64, msgID int64) error {
 	if r.previewRecovery {
-		if _, handled, err := RepairSpaceMessagePreview(ctx, r.session, roomID); handled || err != nil {
+		if _, handled, err := RepairMessagePreview(ctx, r.session, roomID); handled || err != nil {
 			return err
 		}
 	}
@@ -368,7 +381,7 @@ func (r *repo) UpdateLastMessageID(ctx context.Context, roomID int64, participan
 
 func (r *repo) ClearLastMessageID(ctx context.Context, roomID int64, participants []int64) error {
 	if r.previewRecovery {
-		if _, handled, err := RepairSpaceMessagePreview(ctx, r.session, roomID); handled || err != nil {
+		if _, handled, err := RepairMessagePreview(ctx, r.session, roomID); handled || err != nil {
 			return err
 		}
 	}
@@ -658,4 +671,41 @@ func (r *repo) DeleteSpaceRoom(ctx context.Context, spaceID, roomID int64) error
 	b.Query("DELETE FROM space_room_role_overrides WHERE space_id = ? AND room_id = ?", spaceID, roomID)
 	b.Query("DELETE FROM space_room_user_overrides WHERE space_id = ? AND room_id = ?", spaceID, roomID)
 	return r.session.ExecuteBatch(b)
+}
+
+func (r *repo) roomColumns() []string {
+	columns := roomsTable.Metadata().Columns
+	if !r.previewRecovery {
+		return columns
+	}
+	return append(append([]string(nil), columns...), "last_message_revision")
+}
+
+// A room that starts federating must not retain a local-only projection stamp in
+// sidebar reads. Keep mapped private rooms on their existing preview path.
+func (r *repo) excludeMappedPrivatePreviews(ctx context.Context, rooms []*Room) error {
+	if !r.previewRecovery {
+		return nil
+	}
+	candidates := map[int64]*Room{}
+	var ids []int64
+	for _, room := range rooms {
+		if isPrivatePreviewRoom(room) && room.LastMessageRevision != nil {
+			candidates[room.ID] = room
+			ids = append(ids, room.ID)
+		}
+	}
+	for _, chunk := range db.Chunks(ids) {
+		var mapped []int64
+		if err := r.session.Query("SELECT room_id FROM federated_rooms WHERE room_id IN ?", nil).WithContext(ctx).Bind(chunk).SelectRelease(&mapped); err != nil {
+			return err
+		}
+		for _, id := range mapped {
+			candidates[id].LastMessageRevision = nil
+		}
+	}
+	return nil
+}
+func isPrivatePreviewRoom(room *Room) bool {
+	return room != nil && room.SpaceID == nil && (room.Type == TypePM || room.Type == TypeGroupPM)
 }

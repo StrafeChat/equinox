@@ -14,15 +14,15 @@ func WithMessagePreviewRecovery(enabled bool) func(*repo) {
 	return func(r *repo) { r.previewRecovery = enabled }
 }
 
-// RepairSpaceMessagePreview derives a local space text room's newest surviving
+// RepairMessagePreview derives a local text/PM/group PM room's newest surviving
 // message using native clustering order. It never changes a person's read cursor.
 // A fresh row revision on EVERY successful projection, even an unchanged pointer,
 // prevents a stale repair from succeeding after another writer changed it and back.
-func RepairSpaceMessagePreview(ctx context.Context, session gocqlx.Session, roomID int64) (*int64, bool, error) {
-	return repairSpaceMessagePreview(ctx, session, roomID, 4096, nil)
+func RepairMessagePreview(ctx context.Context, session gocqlx.Session, roomID int64) (*int64, bool, error) {
+	return repairMessagePreview(ctx, session, roomID, 4096, nil)
 }
 
-func repairSpaceMessagePreview(ctx context.Context, session gocqlx.Session, roomID int64, maxRows int, afterRead func()) (*int64, bool, error) {
+func repairMessagePreview(ctx context.Context, session gocqlx.Session, roomID int64, maxRows int, afterRead func()) (*int64, bool, error) {
 	for attempt := 0; attempt < 8; attempt++ {
 		var roomType int
 		var spaceID *int64
@@ -30,13 +30,18 @@ func repairSpaceMessagePreview(ctx context.Context, session gocqlx.Session, room
 		if err := session.Session.Query("SELECT type, space_id, last_message_revision FROM rooms WHERE id = ?", roomID).WithContext(ctx).Scan(&roomType, &spaceID, &revision); err != nil {
 			return nil, false, err
 		}
-		if roomType != TypeSpaceText || spaceID == nil {
+
+		private := (roomType == TypePM || roomType == TypeGroupPM) && spaceID == nil
+		if !private && (roomType != TypeSpaceText || spaceID == nil) {
 			return nil, false, nil
 		}
-		// Mirrors keep their existing projection path; this candidate certifies local
-		// rooms only. A failed identity read cannot silently opt a mirror into repair.
-		var mirrored int64
-		err := session.Session.Query("SELECT space_id FROM federated_spaces WHERE space_id = ?", *spaceID).WithContext(ctx).Scan(&mirrored)
+		var mapped int64
+		var err error
+		if private {
+			err = session.Session.Query("SELECT room_id FROM federated_rooms WHERE room_id = ?", roomID).WithContext(ctx).Scan(&mapped)
+		} else {
+			err = session.Session.Query("SELECT space_id FROM federated_spaces WHERE space_id = ?", *spaceID).WithContext(ctx).Scan(&mapped)
+		}
 		if err == nil {
 			return nil, false, nil
 		}
@@ -50,7 +55,7 @@ func repairSpaceMessagePreview(ctx context.Context, session gocqlx.Session, room
 		if afterRead != nil {
 			afterRead()
 		}
-		applied, err := session.Session.Query("UPDATE rooms SET last_message_id = ?, last_message_revision = ?, updated_at = ? WHERE id = ? IF last_message_revision = ? AND type = ? AND space_id = ?", latest, gocql.TimeUUID(), time.Now().UTC(), roomID, revision, roomType, *spaceID).WithContext(ctx).MapScanCAS(map[string]interface{}{})
+		applied, err := session.Session.Query("UPDATE rooms SET last_message_id = ?, last_message_revision = ?, updated_at = ? WHERE id = ? IF last_message_revision = ? AND type = ? AND space_id = ?", latest, gocql.TimeUUID(), time.Now().UTC(), roomID, revision, roomType, spaceID).WithContext(ctx).MapScanCAS(map[string]interface{}{})
 		if err != nil {
 			return nil, true, err
 		}

@@ -1553,8 +1553,8 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 	lastChanged := false
 	var newLast *int64
 	previewHandled := false
-	if gatewayReceipt != nil && gatewayReceipt.repository.previewRecovery && room.Type == rooms.TypeSpaceText && room.SpaceID != nil {
-		latest, handled, err := rooms.RepairSpaceMessagePreview(ctx, gatewayReceipt.repository.session, roomID)
+	if gatewayReceipt != nil && gatewayReceipt.repository.previewRecovery && ((room.Type == rooms.TypeSpaceText && room.SpaceID != nil) || ((room.Type == rooms.TypePM || room.Type == rooms.TypeGroupPM) && room.SpaceID == nil)) {
+		latest, handled, err := rooms.RepairMessagePreview(ctx, gatewayReceipt.repository.session, roomID)
 		previewHandled = handled || err != nil
 		if err == nil && handled {
 			newLast = latest

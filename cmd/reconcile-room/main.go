@@ -44,7 +44,7 @@ func main() {
 	}
 	count, err := messages.ReconcileGatewayRoom(ctx, session, *roomID, *maxRows, func() error {
 		if cfg.Stargate.RoomPreviewRecovery {
-			if _, _, err := rooms.RepairSpaceMessagePreview(ctx, session, room.ID); err != nil {
+			if _, _, err := rooms.RepairMessagePreview(ctx, session, room.ID); err != nil {
 				return err
 			}
 		}

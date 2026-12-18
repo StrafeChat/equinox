@@ -234,6 +234,7 @@ func TestLiveGatewayPreviewFailureRetainsCompletionMarker(t *testing.T) {
 	for _, statement := range []string{
 		"CREATE TABLE rooms (id bigint PRIMARY KEY,type int,space_id bigint,last_message_id bigint,last_message_revision uuid,updated_at timestamp)",
 		"CREATE TABLE federated_spaces (space_id bigint PRIMARY KEY)",
+		"CREATE TABLE federated_rooms (room_id bigint PRIMARY KEY)",
 		"INSERT INTO rooms (id,type,space_id) VALUES (920,3,100)",
 	} {
 		if err := session.ExecStmt(statement); err != nil {

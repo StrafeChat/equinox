@@ -1109,8 +1109,13 @@ func (s *Service) ListRooms(ctx context.Context, userID int64) ([]RoomWithPartic
 		if room == nil {
 			continue
 		}
+
+		canonicalPrivate := s.cfg != nil && s.cfg.Stargate.RoomPreviewRecovery && isPrivatePreviewRoom(room) && room.LastMessageRevision != nil
+		if canonicalPrivate && !s.canAccessLoaded(ctx, userID, room, participants[i]) {
+			continue
+		}
 		rwp := RoomWithParticipants{Room: *room, ParticipantIDs: participants[i]}
-		if row.LastMessageID != nil {
+		if !canonicalPrivate && row.LastMessageID != nil {
 			rwp.LastMessageID = row.LastMessageID
 		}
 		rwp.LastReadMessageID = row.LastReadMessageID
