@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -206,22 +207,40 @@ func EnqueueMessage(ctx context.Context, rdb *redis.Client, m Message, participa
 	})
 }
 
-// EnqueueRead tells userID's devices the room was read up to messageID elsewhere, but only
-// if a message push for the room was delivered since the last time - otherwise there is
-// nothing on the phone to clear.
-func EnqueueRead(ctx context.Context, rdb *redis.Client, userID, roomID int64, roomType int, spaceID, messageID int64) {
-	if rdb == nil || !producing.Load() {
-		return
+// enqueueReadAtomically preserves the showing marker when stream insertion fails.
+// Lua prevents a process death or another producer between queueing and consuming
+// the marker. Queue first: Redis scripts do not roll back earlier writes on error.
+var enqueueReadAtomically = redis.NewScript(`
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+redis.call('XADD', KEYS[2], 'MAXLEN', '~', ARGV[1], '*', 'j', ARGV[2])
+redis.call('DEL', KEYS[1])
+return 1
+`)
+
+// EnqueueRead queues cleanup up to messageID only when a notification may be
+// showing. Queue insertion and showing-marker consumption are atomic. Retrying
+// after a lost response cannot duplicate a job unless another notification was
+// delivered meanwhile. Success means queued (or no work), not delivered.
+func EnqueueRead(ctx context.Context, rdb *redis.Client, userID, roomID int64, roomType int, spaceID, messageID int64) error {
+	if !producing.Load() {
+		return nil
 	}
-	n, err := rdb.Del(ctx, sentKey(userID, roomID)).Result()
-	noteRedis(err)
-	if err != nil || n == 0 {
-		return
+	if rdb == nil {
+		return errors.New("push read queue unavailable")
 	}
-	enqueue(ctx, rdb, &job{
+	if userID <= 0 || roomID <= 0 || messageID <= 0 {
+		return errors.New("invalid push read identifiers")
+	}
+	raw, err := json.Marshal(&job{
 		T: TypeRead, Users: []int64{userID}, Room: roomID, RoomType: roomType, Space: spaceID,
 		TS: time.Now().UnixMilli(), ReadTo: messageID,
 	})
+	if err != nil {
+		return err
+	}
+	err = enqueueReadAtomically.Run(ctx, rdb, []string{sentKey(userID, roomID), streamKey}, streamMaxLen, raw).Err()
+	noteRedis(err)
+	return err
 }
 
 // NotificationShowing reports whether a message push for the room was delivered to the
