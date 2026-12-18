@@ -28,7 +28,7 @@ func newBanChecker(d Deps) auth.BanChecker {
 
 func newInstanceService(d Deps, userRepo auth.UserRepository, sessionRepo auth.SessionRepository) *instance.Service {
 	svc := instance.NewService(d.Config, instance.NewRepository(d.Scylla))
-	roomRepo := rooms.NewRepository(d.Scylla)
+	roomRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	spaceRepo := spaces.NewRepository(d.Scylla)
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, d.Redis, d.Config)
 	if d.Federation != nil {

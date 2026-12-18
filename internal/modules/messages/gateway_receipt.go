@@ -3,6 +3,7 @@ package messages
 import (
 	"context"
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/gocql/gocql"
 )
 
@@ -31,6 +32,12 @@ func gatewayWriteRevision(ctx context.Context) gocql.UUID {
 func (r *gatewayMutationReceipt) complete(ctx context.Context, roomID, messageID int64, publishErr error) {
 	if r == nil || publishErr != nil {
 		return
+	}
+	if r.repository.previewRecovery {
+		if _, _, err := rooms.RepairSpaceMessagePreview(ctx, r.repository.session, roomID); err != nil {
+			logger.Err("messages", err, map[string]interface{}{"operation": "room_preview_completion"})
+			return
+		}
 	}
 	if _, err := clearGatewayMarker(ctx, r.repository.session, roomID, gatewayMarker{messageID, r.revision}); err != nil {
 		// The message is already committed. Do not turn a cleanup failure into an HTTP

@@ -20,7 +20,10 @@ func SetupMessagesRoutes(d Deps) {
 	if d.Config.Stargate.MessageRecovery {
 		msgRepo = messages.NewRepository(d.Scylla, messages.WithGatewayRecovery())
 	}
-	roomRepo := rooms.NewRepository(d.Scylla)
+	if d.Config.Stargate.RoomPreviewRecovery {
+		msgRepo = messages.NewRepository(d.Scylla, messages.WithGatewayRecovery(), messages.WithRoomPreviewRecovery())
+	}
+	roomRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	spaceRepo := spaces.NewRepository(d.Scylla)
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, d.Redis, d.Config)
 	msgSvc := messages.NewService(msgRepo, roomRepo, userRepo, d.Redis, d.Config, spaceSvc)

@@ -43,7 +43,7 @@ func SetupVoiceRoutes(d Deps) {
 	sessionRepo := auth.NewCachedSessionRepository(auth.NewSessionRepository(d.Scylla), d.Redis, d.Config)
 	requireAuth := middleware.RequireAuth(sessionRepo, userRepo)
 
-	roomRepo := rooms.NewRepository(d.Scylla)
+	roomRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	spaceRepo := spaces.NewRepository(d.Scylla)
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, d.Redis, d.Config)
 	onSystemEvent := newSystemMessenger(d, roomRepo, messages.NewRepository(d.Scylla))

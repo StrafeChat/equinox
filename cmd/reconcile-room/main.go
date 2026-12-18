@@ -43,6 +43,11 @@ func main() {
 		log.Fatal("room not found")
 	}
 	count, err := messages.ReconcileGatewayRoom(ctx, session, *roomID, *maxRows, func() error {
+		if cfg.Stargate.RoomPreviewRecovery {
+			if _, _, err := rooms.RepairSpaceMessagePreview(ctx, session, room.ID); err != nil {
+				return err
+			}
+		}
 		return stargate.InvalidateRoomState(ctx, rdb, stargate.InRoom(room.SpaceID, *roomID), cfg.Stargate.Region)
 	})
 	if err != nil {

@@ -119,7 +119,7 @@ func SetupDevicesRoutes(d Deps) {
 	devRepo := devices.NewRepository(d.Scylla)
 	devSvc := devices.NewService(devRepo, d.Redis, d.Config)
 
-	roomRepo := rooms.NewRepository(d.Scylla)
+	roomRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	spaceRepo := spaces.NewRepository(d.Scylla)
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, d.Redis, d.Config)
 	rel := newRelationshipChecker(d, roomRepo, spaceSvc, userRepo)

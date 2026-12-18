@@ -1552,7 +1552,16 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 	// reload (otherwise their cached last_message_id keeps a phantom unread alive).
 	lastChanged := false
 	var newLast *int64
-	if room.LastMessageID != nil && *room.LastMessageID == msgID {
+	previewHandled := false
+	if gatewayReceipt != nil && gatewayReceipt.repository.previewRecovery && room.Type == rooms.TypeSpaceText && room.SpaceID != nil {
+		latest, handled, err := rooms.RepairSpaceMessagePreview(ctx, gatewayReceipt.repository.session, roomID)
+		previewHandled = handled || err != nil
+		if err == nil && handled {
+			newLast = latest
+			lastChanged = true
+		}
+	}
+	if !previewHandled && room.LastMessageID != nil && *room.LastMessageID == msgID {
 		if prev, perr := s.repo.List(ctx, roomID, &msgID, 1); perr == nil {
 			lastChanged = true
 			if len(prev) > 0 {

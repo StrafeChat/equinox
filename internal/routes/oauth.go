@@ -25,7 +25,7 @@ func SetupOAuthRoutes(d Deps) {
 	// The `bot` and `spaces.join` scopes add members to spaces; that is the spaces
 	// service's job, wired the same way SetupSpacesRoutes wires it so the join notice
 	// lands in the system room.
-	roomRepo := rooms.NewRepository(d.Scylla)
+	roomRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	spaceSvc := spaces.NewService(spaces.NewRepository(d.Scylla), roomRepo, userRepo, d.Redis, d.Config)
 	spaceSvc.SetSystemMessenger(spaces.SystemMessenger(newSystemMessenger(d, roomRepo, messages.NewRepository(d.Scylla))))
 	if d.Federation != nil {

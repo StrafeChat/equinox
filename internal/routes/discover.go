@@ -23,7 +23,7 @@ func SetupDiscoverRoutes(d Deps) {
 
 	// Joining from Discover is a member add like any other: the join notice lands in the
 	// system room and, for a space with mirrors elsewhere, the member reaches them.
-	roomRepo := rooms.NewRepository(d.Scylla)
+	roomRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	spaceSvc := spaces.NewService(spaces.NewRepository(d.Scylla), roomRepo, userRepo, d.Redis, d.Config)
 	spaceSvc.SetSystemMessenger(spaces.SystemMessenger(newSystemMessenger(d, roomRepo, messages.NewRepository(d.Scylla))))
 	if d.Federation != nil {

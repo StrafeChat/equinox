@@ -414,7 +414,7 @@ func main() {
 	sessionRepo := auth.NewSessionRepository(scylla)
 	userRepo := auth.NewCachedUserRepository(auth.NewUserRepository(scylla), redis, cfg)
 
-	roomRepo := rooms.NewRepository(scylla)
+	roomRepo := rooms.NewRepository(scylla, rooms.WithMessagePreviewRecovery(cfg.Stargate.RoomPreviewRecovery))
 	spaceRepo := spaces.NewRepository(scylla)
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, redis, cfg)
 	roomSvc := rooms.NewService(roomRepo, userRepo, redis, cfg, nil, spaceSvc)

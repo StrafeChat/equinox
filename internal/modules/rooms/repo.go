@@ -153,11 +153,16 @@ type Repository interface {
 }
 
 type repo struct {
-	session gocqlx.Session
+	previewRecovery bool
+	session         gocqlx.Session
 }
 
-func NewRepository(session gocqlx.Session) Repository {
-	return &repo{session: session}
+func NewRepository(session gocqlx.Session, options ...func(*repo)) Repository {
+	r := &repo{session: session}
+	for _, option := range options {
+		option(r)
+	}
+	return r
 }
 
 func minMax(a, b int64) (min, max int64) {
@@ -327,6 +332,11 @@ func (r *repo) ListByUser(ctx context.Context, userID int64) ([]RoomRow, error) 
 }
 
 func (r *repo) UpdateLastMessageID(ctx context.Context, roomID int64, participants []int64, msgID int64) error {
+	if r.previewRecovery {
+		if _, handled, err := RepairSpaceMessagePreview(ctx, r.session, roomID); handled || err != nil {
+			return err
+		}
+	}
 	now := time.Now().UTC()
 	stmtRoom, namesRoom := roomsTable.Update("last_message_id", "updated_at")
 	q := r.session.Query(stmtRoom, namesRoom).WithContext(ctx)
@@ -357,6 +367,11 @@ func (r *repo) UpdateLastMessageID(ctx context.Context, roomID int64, participan
 }
 
 func (r *repo) ClearLastMessageID(ctx context.Context, roomID int64, participants []int64) error {
+	if r.previewRecovery {
+		if _, handled, err := RepairSpaceMessagePreview(ctx, r.session, roomID); handled || err != nil {
+			return err
+		}
+	}
 	now := time.Now().UTC()
 	stmtRoom, namesRoom := roomsTable.Update("last_message_id", "updated_at")
 	q := r.session.Query(stmtRoom, namesRoom).WithContext(ctx)

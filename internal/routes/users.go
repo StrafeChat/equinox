@@ -75,7 +75,7 @@ func SetupUsersRoutes(d Deps) {
 		relHandler.SetHandleResolver(relationshipResolver{d.Federation})
 	}
 
-	roomsRepo := rooms.NewRepository(d.Scylla)
+	roomsRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	usersHandler := users.NewHandler(userRepo, roomsRepo, d.Redis, d.Config)
 	if d.Federation != nil {
 		usersHandler.SetFederator(d.Federation)

@@ -51,6 +51,11 @@ func main() {
 				if room == nil {
 					return fmt.Errorf("recovery room %d no longer exists; marker retained", roomID)
 				}
+				if cfg.Stargate.RoomPreviewRecovery {
+					if _, _, err := rooms.RepairSpaceMessagePreview(ctx, session, room.ID); err != nil {
+						return err
+					}
+				}
 				return stargate.InvalidateRoomState(ctx, rdb, stargate.InRoom(room.SpaceID, roomID), cfg.Stargate.Region)
 			})
 			scanned += n

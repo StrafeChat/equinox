@@ -74,7 +74,11 @@ type Repository interface {
 type repo struct {
 	session         gocqlx.Session
 	gatewayRecovery bool
+	previewRecovery bool
 }
+
+// WithRoomPreviewRecovery gates ordinary publication completion on local room repair.
+func WithRoomPreviewRecovery() func(*repo) { return func(r *repo) { r.previewRecovery = true } }
 
 // WithGatewayRecovery enables same-row recovery markers in staging. It needs migration 066.
 func WithGatewayRecovery() func(*repo) { return func(r *repo) { r.gatewayRecovery = true } }

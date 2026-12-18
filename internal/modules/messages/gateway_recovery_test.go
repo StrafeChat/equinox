@@ -214,3 +214,38 @@ func TestGatewaySweepRejectsInvalidBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveGatewayPreviewFailureRetainsCompletionMarker(t *testing.T) {
+	r, session := liveMessages(t)
+	if err := session.ExecStmt("ALTER TABLE messages ADD gateway_dirty uuid"); err != nil {
+		t.Fatal(err)
+	}
+	r.gatewayRecovery = true
+	r.previewRecovery = true
+	ctx, receipt := beginGatewayMutation(context.Background(), r)
+	if err := r.Create(ctx, &Message{RoomID: 920, ID: 921, SenderID: 1, Plaintext: "preview recovery"}); err != nil {
+		t.Fatal(err)
+	}
+	receipt.complete(ctx, 920, 921, nil) // no rooms table: a failed repair must retain intent
+	var marker *gocql.UUID
+	if err := session.Session.Query("SELECT gateway_dirty FROM messages WHERE room_id=920 AND id=921").Scan(&marker); err != nil || marker == nil {
+		t.Fatal("failed preview repair lost marker")
+	}
+	for _, statement := range []string{
+		"CREATE TABLE rooms (id bigint PRIMARY KEY,type int,space_id bigint,last_message_id bigint,last_message_revision uuid,updated_at timestamp)",
+		"CREATE TABLE federated_spaces (space_id bigint PRIMARY KEY)",
+		"INSERT INTO rooms (id,type,space_id) VALUES (920,3,100)",
+	} {
+		if err := session.ExecStmt(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receipt.complete(ctx, 920, 921, nil)
+	if err := session.Session.Query("SELECT gateway_dirty FROM messages WHERE room_id=920 AND id=921").Scan(&marker); err != nil || marker != nil {
+		t.Fatal("successful projection did not allow exact completion")
+	}
+	var last int64
+	if err := session.Session.Query("SELECT last_message_id FROM rooms WHERE id=920").Scan(&last); err != nil || last != 921 {
+		t.Fatal("preview was not repaired")
+	}
+}
