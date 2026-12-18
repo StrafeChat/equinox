@@ -49,13 +49,13 @@ func (s Scope) Subscribing(ids ...int64) Scope {
 
 // PublishToRoom sends an event to a room's channel (stargate:space:<room>), which only the
 // room's subscribers hear - a private room's events never reach the whole space.
-func PublishToRoom(ctx context.Context, rdb *redis.Client, sc Scope, eventType string, data interface{}, region string) {
+func PublishToRoom(ctx context.Context, rdb *redis.Client, sc Scope, eventType string, data interface{}, region string) error {
 	if sc.RoomID == 0 {
 		logger.Warn("stargate", "PublishToRoom without a room: dropped %s", eventType)
-		return
+		return errors.New("gateway publication requires a room")
 	}
 	routeID := id.Format(sc.RoomID)
-	publishScoped(ctx, rdb, redisChannel("space", routeID), RedisEnvelope{SpaceID: routeID}, sc, eventType, scopedData(sc, data), region)
+	return publishScoped(ctx, rdb, redisChannel("space", routeID), RedisEnvelope{SpaceID: routeID}, sc, eventType, scopedData(sc, data), region)
 }
 
 // PublishToSpaceChannel sends an event to a space's own channel (stargate:space:<space>),

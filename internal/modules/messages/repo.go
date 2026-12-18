@@ -108,9 +108,10 @@ func (r *repo) Insert(ctx context.Context, m *Message) error {
 		stmt, names = table.New(metadata).Insert()
 	}
 	q := r.session.Query(stmt, names).WithContext(ctx)
-	q.BindStruct(m)
 	if r.gatewayRecovery {
-		q.BindStructMap(m, map[string]interface{}{"gateway_dirty": gocql.TimeUUID()})
+		q.BindStructMap(m, map[string]interface{}{"gateway_dirty": gatewayWriteRevision(ctx)})
+	} else {
+		q.BindStruct(m)
 	}
 	if err := q.ExecRelease(); err != nil {
 		return err
@@ -282,7 +283,7 @@ func (r *repo) Update(ctx context.Context, roomID, msgID int64, ciphertext, plai
 	values = append(values, now)
 	if r.gatewayRecovery {
 		cols = append(cols, "gateway_dirty")
-		values = append(values, gocql.TimeUUID())
+		values = append(values, gatewayWriteRevision(ctx))
 	}
 	values = append(values, roomID, msgID)
 	stmt, names := messagesTable.Update(cols...)
@@ -326,7 +327,7 @@ func (r *repo) SoftDelete(ctx context.Context, roomID, msgID int64) error {
 	values := []interface{}{now, "", "", nil, false, nil, "", "", ""}
 	if r.gatewayRecovery {
 		cols = append(cols, "gateway_dirty")
-		values = append(values, gocql.TimeUUID())
+		values = append(values, gatewayWriteRevision(ctx))
 	}
 	values = append(values, roomID, msgID)
 	stmt, names := messagesTable.Update(cols...)

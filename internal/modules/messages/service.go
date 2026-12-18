@@ -328,8 +328,8 @@ func (s *Service) region() string {
 
 // publishRoom sends an event on a room's channel, scoped to the room and its space: a space
 // room's (or thread's) message events carry space_id, Discord's guild_id; a PM's do not.
-func (s *Service) publishRoom(ctx context.Context, room *rooms.Room, roomID int64, eventType string, data map[string]interface{}) {
-	stargate.PublishToRoom(ctx, s.redis, s.roomScope(ctx, room, roomID), eventType, data, s.region())
+func (s *Service) publishRoom(ctx context.Context, room *rooms.Room, roomID int64, eventType string, data map[string]interface{}) error {
+	return stargate.PublishToRoom(ctx, s.redis, s.roomScope(ctx, room, roomID), eventType, data, s.region())
 }
 
 // roomScope is what an event about roomID is scoped to. A caller without the room loaded
@@ -1105,6 +1105,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		m.SetSnapshot(snap)
 		m.SetReference(fref)
 	}
+	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
 	if err := s.repo.Create(ctx, m); err != nil {
 		return nil, err
 	}
@@ -1152,7 +1153,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		if deliverToUser != 0 {
 			stargate.PublishToUserIn(ctx, s.redis, deliverToUser, s.roomScope(ctx, room, roomID), "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m), s.region())
 		} else {
-			s.publishRoom(ctx, room, roomID, "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m))
+			gatewayReceipt.complete(ctx, roomID, m.ID, s.publishRoom(ctx, room, roomID, "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m)))
 		}
 	}
 	// Role holders' badges, which their clients cannot work out from MESSAGE_CREATE alone.
@@ -1471,6 +1472,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	if stored != nil && *stored == "" && plaintext == "" && msg.Plaintext == "" && len(msg.Attachments()) == 0 {
 		return nil, ErrInvalidInput
 	}
+	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
 	updated, err := s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored)
 	if err != nil {
 		return nil, err
@@ -1479,7 +1481,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 		s.warmEmbeds(updated)
 	}
 	if s.redis != nil && s.cfg != nil && updated != nil {
-		s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, updated))
+		gatewayReceipt.complete(ctx, roomID, msgID, s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, updated)))
 	}
 	if s.federator != nil && updated != nil {
 		s.federator.AfterMessageEdited(ctx, roomID, participants, updated)
@@ -1520,6 +1522,7 @@ func (s *Service) Delete(ctx context.Context, userID, roomID, msgID int64) error
 // federation. actorID is who deleted it (0 for a webhook deleting its own).
 func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID int64, participants []int64, msg *Message, actorID int64) error {
 	msgID := msg.ID
+	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
 	if err := s.repo.SoftDelete(ctx, roomID, msgID); err != nil {
 		return err
 	}
@@ -1573,7 +1576,7 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 				payload["last_message_id"] = nil
 			}
 		}
-		s.publishRoom(ctx, room, roomID, "MESSAGE_DELETE", payload)
+		gatewayReceipt.complete(ctx, roomID, msgID, s.publishRoom(ctx, room, roomID, "MESSAGE_DELETE", payload))
 	}
 	if s.federator != nil {
 		s.federator.AfterMessageDeleted(ctx, roomID, participants, msgID)
