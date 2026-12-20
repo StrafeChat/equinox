@@ -54,7 +54,8 @@ func (s *Service) UpdateSpaceIcon(ctx context.Context, actorID, spaceID int64, i
 	return sp, nil
 }
 
-// UpdateSpaceBanner sets the space banner URL (caller uploads to Nebula first). Requires PermManageSpace or owner.
+// UpdateSpaceBanner sets the space banner URL (caller uploads to Nebula first), or removes the
+// banner when bannerURL is empty. Requires PermManageSpace or owner.
 func (s *Service) UpdateSpaceBanner(ctx context.Context, actorID, spaceID int64, bannerURL string) (*Space, error) {
 	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
 		return nil, err
@@ -68,6 +69,7 @@ func (s *Service) UpdateSpaceBanner(ctx context.Context, actorID, spaceID int64,
 	if err != nil || sp == nil {
 		return nil, ErrSpaceNotFound
 	}
+	oldBanner := sp.Banner
 	now := time.Now().UTC()
 	if err := s.repo.UpdateSpaceBanner(ctx, spaceID, bannerURL, now); err != nil {
 		return nil, err
@@ -80,6 +82,6 @@ func (s *Service) UpdateSpaceBanner(ctx context.Context, actorID, spaceID int64,
 		s.publishToSpaceChannel(ctx, stargate.InSpace(spaceID), "SPACE_UPDATE", spaceToEventPayload(sp))
 	}
 	s.fedSpaceUpdated(ctx, sp)
-	s.audit(ctx, spaceID, actorID, AuditSpaceUpdate, id.Format(spaceID), map[string]change{"banner": {New: bannerURL}}, "")
+	s.audit(ctx, spaceID, actorID, AuditSpaceUpdate, id.Format(spaceID), map[string]change{"banner": {Old: oldBanner, New: bannerURL}}, "")
 	return sp, nil
 }

@@ -147,6 +147,7 @@ func SetupSpacesRoutes(d Deps) {
 	r.Post("/:id/resync", spaceHandler.Resync)
 	r.Post("/:id/icon", perUserLimiter(10, time.Minute), spaceHandler.PostSpaceIcon)
 	r.Post("/:id/banner", perUserLimiter(10, time.Minute), spaceHandler.PostSpaceBanner)
+	r.Delete("/:id/banner", perUserLimiter(10, time.Minute), spaceHandler.DeleteSpaceBanner)
 	r.Patch("/:id", spaceHandler.PatchSpace)
 	r.Delete("/:id", spaceHandler.DeleteSpace)
 	r.Get("/:id", spaceHandler.Get)

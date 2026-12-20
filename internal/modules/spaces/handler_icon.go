@@ -156,3 +156,21 @@ func (h *Handler) PostSpaceBanner(c fiber.Ctx) error {
 	}
 	return c.JSON(spaceToJSON(space))
 }
+
+// DeleteSpaceBanner removes the space banner. DELETE /spaces/:id/banner. Same gating as
+// PostSpaceBanner; on a mirror the origin clears it.
+func (h *Handler) DeleteSpaceBanner(c fiber.Ctx) error {
+	user := auth.GetUser(c)
+	if user == nil {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+	}
+	spaceID, err := id.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid space id"})
+	}
+	space, err := h.svc.UpdateSpaceBanner(c.Context(), user.ID, spaceID, "")
+	if err != nil {
+		return spaceError(c, err, map[string]any{"space_id": spaceID})
+	}
+	return c.JSON(spaceToJSON(space))
+}

@@ -747,8 +747,9 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
+		// An empty URL removes a banner; an icon cannot be removed this way.
 		url := httpURLOnly(p.URL)
-		if url == "" {
+		if url == "" && (p.URL != "" || p.Kind != "banner") {
 			return nil, errBadParams
 		}
 		var updated *spaces.Space
