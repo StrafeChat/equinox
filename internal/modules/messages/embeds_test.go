@@ -606,9 +606,10 @@ func TestAutomodReadsEdits(t *testing.T) {
 	}
 }
 
-// A space voice room's text chat is held to the bits of writing there, as a text room is -
-// and only to those: what was never checked there (reading, a text edit) still is not.
-func TestVoiceRoomWritesAreHeldToTheirBits(t *testing.T) {
+// A space voice room's text chat is held to a text room's rules, reading included: it once
+// checked only the writing bits, and any member of the space could read a private voice
+// room's chat.
+func TestVoiceRoomChatIsHeldToTextRoomRules(t *testing.T) {
 	ctx := context.Background()
 	voice := func(deny int64) *embedWorld {
 		w := newEmbedWorld()
@@ -646,12 +647,22 @@ func TestVoiceRoomWritesAreHeldToTheirBits(t *testing.T) {
 	if _, err := w.svc.Edit(ctx, embedBot, mirrorRoom, m.ID, &EditMessageInput{Embeds: embedsIn(Embed{Title: "u"})}); !errors.Is(err, ErrEmbedForbidden) {
 		t.Errorf("an edit putting embeds on without Embed Links: %v", err)
 	}
-	w.auth.perms[embedBot] = 0
 	if _, err := w.svc.Edit(ctx, embedBot, mirrorRoom, m.ID, &EditMessageInput{Plaintext: "edited"}); err != nil {
 		t.Errorf("a text edit: %v", err)
 	}
+	w.auth.perms[embedBot] |= permissions.PermReadMessageHistory
 	if _, _, err := w.svc.ListWithReactions(ctx, embedBot, mirrorRoom, nil, 50); err != nil {
-		t.Errorf("reading: %v", err)
+		t.Errorf("reading with View Room and Read Message History: %v", err)
+	}
+	for name, deny := range map[string]int64{"View Room": permissions.PermViewRoom, "Read Message History": permissions.PermReadMessageHistory} {
+		w.auth.perms[embedBot] = permissions.AllRoom &^ deny
+		if _, _, err := w.svc.ListWithReactions(ctx, embedBot, mirrorRoom, nil, 50); !errors.Is(err, ErrForbidden) {
+			t.Errorf("reading without %s: %v, want forbidden", name, err)
+		}
+	}
+	w.auth.perms[embedBot] = 0
+	if _, err := w.svc.Edit(ctx, embedBot, mirrorRoom, m.ID, &EditMessageInput{Plaintext: "edited again"}); err == nil {
+		t.Error("a text edit with no permission in the room went through")
 	}
 }
 

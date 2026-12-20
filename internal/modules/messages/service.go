@@ -565,16 +565,15 @@ func (s *Service) DeleteFederated(ctx context.Context, roomID, msgID int64) erro
 
 // checkChannelPerms resolves effective channel permissions in a single round trip
 // and verifies every bit in need is present. No-op for PMs/group PMs. A space voice room's
-// text chat is held only to the bits of writing there (voiceWriteNeeds); its other room
-// permissions are not checked here.
+// text chat is held to exactly the rules of a text room: View Room and Read Message History
+// to read it, Send Messages to write, Manage Messages to moderate. (It used to check only the
+// writing bits, which let any member of the space read a private voice room's chat.)
 func (s *Service) checkChannelPerms(ctx context.Context, userID, roomID int64, room *rooms.Room, need ...int64) error {
 	if room.SpaceID == nil || s.spaceAuth == nil {
 		return nil
 	}
 	switch room.Type {
-	case rooms.TypeSpaceText, rooms.TypeThread:
-	case rooms.TypeSpaceVoice:
-		need = voiceWriteNeeds(need)
+	case rooms.TypeSpaceText, rooms.TypeSpaceVoice, rooms.TypeThread:
 	default:
 		return nil
 	}
@@ -607,20 +606,6 @@ func (s *Service) checkChannelPerms(ctx context.Context, userID, roomID int64, r
 		}
 	}
 	return nil
-}
-
-// voiceWriteNeeds is what of a permission list a space voice room's text chat is held to: the
-// bits that say who may write there and what (Send Messages, Attach Files, Embed Links), so a
-// deny on one of them means what it does in a text room.
-func voiceWriteNeeds(need []int64) []int64 {
-	var out []int64
-	for _, n := range need {
-		switch n {
-		case permissions.PermSendMessages, permissions.PermAttachFiles, permissions.PermEmbedLinks:
-			out = append(out, n)
-		}
-	}
-	return out
 }
 
 // threadNeeds translates a channel permission list for a thread: sending there is Send
@@ -1504,7 +1489,7 @@ func (s *Service) Delete(ctx context.Context, userID, roomID, msgID int64) error
 		return ErrMessageNotFound
 	}
 	if msg.SenderID != userID {
-		if room.SpaceID != nil && (room.Type == rooms.TypeSpaceText || room.Type == rooms.TypeThread) {
+		if room.SpaceID != nil && (room.Type == rooms.TypeSpaceText || room.Type == rooms.TypeSpaceVoice || room.Type == rooms.TypeThread) {
 			if err := s.checkChannelPerms(ctx, userID, roomID, room, permissions.PermManageMessages); err != nil {
 				return err
 			}

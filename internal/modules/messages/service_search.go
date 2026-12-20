@@ -260,7 +260,7 @@ func (s *Service) SearchSpaceMessages(ctx context.Context, userID, spaceID int64
 	var targets []int64
 	encrypted := 0
 	for _, room := range loaded {
-		if room == nil || (room.Type != rooms.TypeSpaceText && room.Type != rooms.TypeThread) {
+		if room == nil || (room.Type != rooms.TypeSpaceText && room.Type != rooms.TypeSpaceVoice && room.Type != rooms.TypeThread) {
 			continue
 		}
 		perms, err := s.spaceAuth.EffectiveChannelPermissions(ctx, userID, spaceID, room.ID)
