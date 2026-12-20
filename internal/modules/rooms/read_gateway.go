@@ -13,11 +13,18 @@ import (
 
 type readGatewayKey struct{}
 
-// ReadMutationReceipt owns only its own cursor publication marker, not the other
-// ACK effects (mention baselines or push). It never reads back a newer marker.
+// ReadMutationReceipt owns its cursor/baseline publication marker, not push jobs.
+// It never reads back a newer marker.
 type ReadMutationReceipt struct {
 	repository *repo
 	revision   gocql.UUID
+}
+
+// HandlesMentionBaseline reports whether UpdateReadState on this receipt's repository
+// already advances mention_count_baseline atomically inside the private cursor LWT
+// (and leaves it untouched on partial acknowledgements).
+func (r *ReadMutationReceipt) HandlesMentionBaseline() bool {
+	return r != nil
 }
 
 // BeginReadMutation captures a revision before a flagged private cursor write.

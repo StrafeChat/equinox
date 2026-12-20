@@ -36,7 +36,7 @@ func TestLiveRoomPreviewReadCursor(t *testing.T) {
 				fired = true
 				switch scenario {
 				case "newer-ack":
-					if err := advancePrivateReadCursor(ctx, session, 7, 1, 30, nil); err != nil {
+					if err := advancePrivateReadCursor(ctx, session, 7, 1, 30, nil, nil); err != nil {
 						t.Fatal(err)
 					}
 				case "removed", "rejoined", "same-time-rejoin":
@@ -58,7 +58,7 @@ func TestLiveRoomPreviewReadCursor(t *testing.T) {
 			if scenario == "same-ack" {
 				target = 10
 			}
-			err := advancePrivateReadCursor(ctx, session, 7, 1, target, hook)
+			err := advancePrivateReadCursor(ctx, session, 7, 1, target, nil, hook)
 			switch scenario {
 			case "newer-ack", "same-ack":
 				if !errors.Is(err, ErrReadCursorUnchanged) {

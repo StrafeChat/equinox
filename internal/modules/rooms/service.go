@@ -1359,10 +1359,15 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 		}
 		return err
 	}
-	if total, err := s.repo.GetMentionCount(ctx, userID, roomID); err == nil {
-		if err := s.repo.SetMentionCountBaseline(ctx, userID, roomID, int64(total)); err != nil {
-			// non-fatal: read cursor is already persisted; worst case the mention badge
-			// stays stale until the next successful ack clears it.
+	if !readReceipt.HandlesMentionBaseline() {
+		partialPrivateAck := s.cfg != nil && s.cfg.Stargate.RoomPreviewRecovery && isPrivatePreviewRoom(room) && room.LastMessageID != nil && messageID < *room.LastMessageID
+		if !partialPrivateAck {
+			if total, err := s.repo.GetMentionCount(ctx, userID, roomID); err == nil {
+				if err := s.repo.SetMentionCountBaseline(ctx, userID, roomID, int64(total)); err != nil {
+					// non-fatal: read cursor is already persisted; worst case the mention badge
+					// stays stale until the next successful ack clears it.
+				}
+			}
 		}
 	}
 	if s.redis != nil && s.cfg != nil {
@@ -1405,6 +1410,7 @@ func (s *Service) clearStrandedMentions(ctx context.Context, userID int64, room 
 	if int64(total) <= baseline {
 		return
 	}
+	ctx, readReceipt := BeginReadMutation(ctx, s.repo, room)
 	if err := s.repo.SetMentionCountBaseline(ctx, userID, roomID, int64(total)); err != nil {
 		return
 	}
@@ -1413,10 +1419,11 @@ func (s *Service) clearStrandedMentions(ctx context.Context, userID int64, room 
 		if region == "" {
 			region = "default"
 		}
-		stargate.PublishToUserIn(ctx, s.redis, userID, stargate.InRoom(room.SpaceID, roomID), "MESSAGE_MENTION_UPDATE", map[string]interface{}{
+		publishErr := stargate.PublishToUserIn(ctx, s.redis, userID, stargate.InRoom(room.SpaceID, roomID), "MESSAGE_MENTION_UPDATE", map[string]interface{}{
 			"room_id":       id.Format(roomID),
 			"mention_count": int64(0),
 		}, region)
+		readReceipt.Complete(ctx, userID, roomID, publishErr)
 	}
 }
 

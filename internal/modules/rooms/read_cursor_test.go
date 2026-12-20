@@ -36,7 +36,7 @@ func (r *ackCursorRepo) SetMentionCountBaseline(context.Context, int64, int64, i
 }
 
 func TestAckReadCursorNoOpDoesNotClearNewerMentions(t *testing.T) {
-	for _, scenario := range []string{"empty", "stale", "lost-race", "storage-error"} {
+	for _, scenario := range []string{"empty", "stale", "partial", "lost-race", "storage-error"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := &ackCursorRepo{room: &Room{ID: 1, Type: TypePM, LastMessageID: int64ptr(30)}, row: &RoomRow{LastReadMessageID: int64ptr(10)}}
 			target := int64(20)
@@ -46,6 +46,9 @@ func TestAckReadCursorNoOpDoesNotClearNewerMentions(t *testing.T) {
 				target = 999
 			case "stale":
 				target = 5
+			case "partial":
+				// Advancing to 20 while room.LastMessageID is 30 must not clear unread mentions from 30.
+				target = 20
 			case "lost-race":
 				r.result = ErrReadCursorUnchanged
 			case "storage-error":
@@ -62,10 +65,13 @@ func TestAckReadCursorNoOpDoesNotClearNewerMentions(t *testing.T) {
 				t.Fatal(err)
 			}
 			if r.baselineReads != 0 {
-				t.Fatal("no-op acknowledged unread mentions")
+				t.Fatal("no-op or partial ACK acknowledged unread mentions")
 			}
 			if (scenario == "empty" || scenario == "stale") && r.updates != 0 {
 				t.Fatal("no-op wrote read state")
+			}
+			if scenario == "partial" && r.updates != 1 {
+				t.Fatalf("partial ACK did not advance cursor: updates=%d", r.updates)
 			}
 		})
 	}

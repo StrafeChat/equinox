@@ -15,6 +15,7 @@ func TestLiveRoomPreviewReadGatewayRecovery(t *testing.T) {
 	for _, q := range []string{
 		"UPDATE rooms SET type=2,space_id=null WHERE id=1",
 		"CREATE TABLE rooms_by_user (user_id bigint,room_id bigint,last_read_message_id bigint,joined_at timestamp,read_membership_revision uuid,read_gateway_dirty uuid,mention_count int,mention_count_baseline bigint,muted boolean,notify_mode int,PRIMARY KEY(user_id,room_id))",
+		"CREATE TABLE room_mention_counts (user_id bigint,room_id bigint,count counter,PRIMARY KEY(user_id,room_id))",
 	} {
 		if err := session.ExecStmt(q); err != nil {
 			t.Fatal(err)
@@ -54,7 +55,7 @@ func TestLiveRoomPreviewReadGatewayRecovery(t *testing.T) {
 		if userID != 7 || roomID != 1 {
 			t.Fatal("wrong personal routing")
 		}
-		return advancePrivateReadCursor(ctx, session, 7, 1, 30, nil)
+		return advancePrivateReadCursor(ctx, session, 7, 1, 30, nil, nil)
 	})
 	if err != nil || cleared != 0 || marker() == nil {
 		t.Fatalf("concurrent ACK lost: %d %v", cleared, err)
@@ -87,7 +88,7 @@ func TestLiveRoomPreviewReadGatewayRecovery(t *testing.T) {
 	if marker() != nil {
 		t.Fatal("healthy ACK left marker")
 	}
-	if err := advancePrivateReadCursor(ctx, session, 7, 1, 50, nil); err != nil {
+	if err := advancePrivateReadCursor(ctx, session, 7, 1, 50, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, _, cleared, err = ReadGatewayRecoveryPage(ctx, session, nil, 1, 0, time.Now(), func(context.Context, int64, int64) error {

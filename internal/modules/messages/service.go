@@ -1188,10 +1188,13 @@ func (s *Service) markOwnMessageRead(ctx context.Context, userID int64, room *ro
 	// as unread indefinitely, surviving even a reload, because the mention badge is
 	// computed server-side as (room_mention_counts total - this baseline) and nothing
 	// else ever advances the baseline. UpdateReadState above only clears the
-	// (unused) legacy mention_count column, not the real baseline. Harmless no-op
-	// for PMs/rooms with zero mention history, since 0 - 0 stays 0.
-	if total, mcErr := s.rooms.GetMentionCount(ctx, userID, roomID); mcErr == nil {
-		_ = s.rooms.SetMentionCountBaseline(ctx, userID, roomID, int64(total))
+	// (unused) legacy mention_count column, not the real baseline, except under
+	// regional private-room recovery where UpdateReadState advances the baseline
+	// atomically inside the cursor LWT.
+	if !readReceipt.HandlesMentionBaseline() {
+		if total, mcErr := s.rooms.GetMentionCount(ctx, userID, roomID); mcErr == nil {
+			_ = s.rooms.SetMentionCountBaseline(ctx, userID, roomID, int64(total))
+		}
 	}
 	if s.redis != nil && s.cfg != nil {
 		publishErr := stargate.PublishToUserIn(ctx, s.redis, userID, s.roomScope(ctx, room, roomID), "MESSAGE_ACK", map[string]interface{}{
@@ -1674,8 +1677,15 @@ func (s *Service) rollbackDeletedMentionsSync(ctx context.Context, room *rooms.R
 			continue
 		}
 		baseline := int64(0)
-		if row, rerr := s.rooms.GetRoomRow(ctx, uid, room.ID); rerr == nil && row != nil && row.MentionCountBaseline != nil {
-			baseline = *row.MentionCountBaseline
+		if row, rerr := s.rooms.GetRoomRow(ctx, uid, room.ID); rerr == nil && row != nil {
+			// User already acknowledged past this message - decrementing now would erase a
+			// newer unread mention rather than the deleted one.
+			if row.LastReadMessageID != nil && *row.LastReadMessageID >= msg.ID {
+				continue
+			}
+			if row.MentionCountBaseline != nil {
+				baseline = *row.MentionCountBaseline
+			}
 		}
 		// Already acked past this mention for this user - decrementing now would push the
 		// counter under their baseline and swallow their next real mention.

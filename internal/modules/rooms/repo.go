@@ -186,7 +186,7 @@ func (r *repo) Create(ctx context.Context, room *Room, participantIDs []int64) e
 	}
 	for _, uid := range participantIDs {
 		if r.previewRecovery && isPrivatePreviewRoom(room) {
-			b.Query(insertPrivateReadRowStmt, uid, room.ID, room.LastMessageID, now, gocql.TimeUUID())
+			b.Query(insertPrivateReadRowStmt, uid, room.ID, room.LastMessageID, now, nil, gocql.TimeUUID())
 		} else {
 			b.Query(insertRoomsByUserStmt, uid, room.ID, room.LastMessageID, nil, 0, now, nil)
 		}
@@ -216,7 +216,16 @@ func (r *repo) AddParticipant(ctx context.Context, roomID, userID int64) error {
 	stmt, _ := participantsTable.Insert()
 	b.Query(stmt, roomID, userID, now)
 	if r.previewRecovery && isPrivatePreviewRoom(room) {
-		b.Query(insertPrivateReadRowStmt, userID, roomID, room.LastMessageID, now, gocql.TimeUUID())
+		total, err := r.GetMentionCount(ctx, userID, roomID)
+		if err != nil {
+			return err
+		}
+		var baseline *int64
+		if total > 0 {
+			v := int64(total)
+			baseline = &v
+		}
+		b.Query(insertPrivateReadRowStmt, userID, roomID, room.LastMessageID, now, baseline, gocql.TimeUUID())
 	} else {
 		b.Query(insertRoomsByUserStmt, userID, roomID, room.LastMessageID, nil, 0, now, nil)
 	}
@@ -425,11 +434,24 @@ func (r *repo) UpdateReadState(ctx context.Context, userID, roomID, lastReadMess
 	if r.previewRecovery {
 		var kind int
 		var spaceID *int64
-		if err := r.session.Session.Query("SELECT type,space_id FROM rooms WHERE id = ?", roomID).WithContext(ctx).Scan(&kind, &spaceID); err != nil {
+		var lastMessageID *int64
+		if err := r.session.Session.Query("SELECT type,space_id,last_message_id FROM rooms WHERE id = ?", roomID).WithContext(ctx).Scan(&kind, &spaceID, &lastMessageID); err != nil {
 			return err
 		}
 		if spaceID == nil && (kind == TypePM || kind == TypeGroupPM) {
-			err := advancePrivateReadCursor(ctx, r.session, userID, roomID, lastReadMessageID, nil)
+			var targetBaseline *int64
+			if lastMessageID == nil || lastReadMessageID >= *lastMessageID {
+				total, err := r.GetMentionCount(ctx, userID, roomID)
+				if err != nil {
+					return err
+				}
+				v := int64(total)
+				if v < 0 {
+					v = 0
+				}
+				targetBaseline = &v
+			}
+			err := advancePrivateReadCursor(ctx, r.session, userID, roomID, lastReadMessageID, targetBaseline, nil)
 			if err == nil {
 				regionalReadBarrier(roomID, lastReadMessageID)
 			}
@@ -500,6 +522,19 @@ func (r *repo) DecrementMentionCounts(ctx context.Context, roomID int64, userIDs
 }
 
 func (r *repo) SetMentionCountBaseline(ctx context.Context, userID, roomID, baseline int64) error {
+	if r.previewRecovery {
+		var kind int
+		var spaceID *int64
+		if err := r.session.Session.Query("SELECT type,space_id FROM rooms WHERE id = ?", roomID).WithContext(ctx).Scan(&kind, &spaceID); err != nil {
+			if err == gocql.ErrNotFound {
+				return ErrRoomNotFound
+			}
+			return err
+		}
+		if spaceID == nil && (kind == TypePM || kind == TypeGroupPM) {
+			return advancePrivateMentionBaseline(ctx, r.session, userID, roomID, baseline, nil)
+		}
+	}
 	stmt, names := roomsByUserTable.Update("mention_count_baseline")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
