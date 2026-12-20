@@ -366,6 +366,9 @@ type AppConfig struct {
 	// SnowflakeRange ("lo-hi", SNOWFLAKE_NODE_RANGE) lets each API replica lease its own
 	// node id from the range instead of everyone using SnowflakeNode (internal/cluster).
 	SnowflakeRange string
+	// ScyllaIDAuthority (REGIONAL_SCYLLA_ID_AUTHORITY) opts into Scylla SERIAL CAS
+	// snowflake node ownership and durable high-water reservation instead of Redis.
+	ScyllaIDAuthority bool
 	// WebURL is the browser-facing URL of the web client (e.g. https://web.strafe.chat),
 	// advertised on GET / so clients/tools can discover it. Optional.
 	WebURL string
@@ -596,8 +599,9 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		App: AppConfig{
 			Version:        buildinfo.Version(),
-			SnowflakeNode:  int64(getEnvInt("SNOWFLAKE_NODE_ID", 0)),
-			SnowflakeRange: strings.TrimSpace(getEnvString("SNOWFLAKE_NODE_RANGE", "")),
+			SnowflakeNode:     int64(getEnvInt("SNOWFLAKE_NODE_ID", 0)),
+			SnowflakeRange:    strings.TrimSpace(getEnvString("SNOWFLAKE_NODE_RANGE", "")),
+			ScyllaIDAuthority: getEnvBool("REGIONAL_SCYLLA_ID_AUTHORITY", false),
 			WebURL:         strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
 		},
 		HTTP: HTTPConfig{

@@ -105,7 +105,12 @@ func New(cfg *config.Config) (*App, error) {
 		nodes = cluster.SnowflakeNodes{Lo: lo, Hi: hi, Ranged: true}
 	}
 	leaseCtx, stopLease := context.WithCancel(context.Background())
-	releaseNode, err := cluster.InitSnowflake(leaseCtx, redis, cfg.Database.Redis.CachePrefix, nodes)
+	var releaseNode func()
+	if cfg.App.ScyllaIDAuthority {
+		releaseNode, err = cluster.InitSnowflakeScylla(leaseCtx, scylla, nodes)
+	} else {
+		releaseNode, err = cluster.InitSnowflake(leaseCtx, redis, cfg.Database.Redis.CachePrefix, nodes)
+	}
 	if err != nil {
 		stopLease()
 		return nil, err
