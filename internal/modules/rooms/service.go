@@ -1327,6 +1327,10 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 	if room.LastMessageID != nil && messageID > *room.LastMessageID {
 		messageID = *room.LastMessageID
 	}
+	// A viewport ACK can stop in older history. The counter has no per-message
+	// positions, so keep its baseline until the reader reaches the live tail;
+	// resetting it for a partial ACK loses mentions they have not seen yet.
+	caughtUp := room.LastMessageID == nil || messageID >= *room.LastMessageID
 	if row, err := s.repo.GetRoomRow(ctx, userID, roomID); err == nil && row != nil && row.LastReadMessageID != nil {
 		// ACK cursor is monotonic; ignore stale backwards ACKs - but a non-advancing ack must
 		// still be able to clear a STRANDED mention badge. A mention whose message was later
@@ -1336,17 +1340,21 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 		// the room finally clears it - this is what retires ghosts that predate the delete-time
 		// rollback.
 		if messageID <= *row.LastReadMessageID {
-			s.clearStrandedMentions(ctx, userID, room, row)
+			if messageID == *row.LastReadMessageID && caughtUp {
+				s.clearStrandedMentions(ctx, userID, room, row)
+			}
 			return nil
 		}
 	}
 	if err := s.repo.UpdateReadState(ctx, userID, roomID, messageID); err != nil {
 		return err
 	}
-	if total, err := s.repo.GetMentionCount(ctx, userID, roomID); err == nil {
-		if err := s.repo.SetMentionCountBaseline(ctx, userID, roomID, int64(total)); err != nil {
-			// non-fatal: read cursor is already persisted; worst case the mention badge
-			// stays stale until the next successful ack clears it.
+	if caughtUp {
+		if total, ok := s.mentionCountAtCursor(ctx, userID, roomID, messageID); ok {
+			if err := s.repo.SetMentionCountBaseline(ctx, userID, roomID, int64(total)); err != nil {
+				// non-fatal: read cursor is already persisted; worst case the mention badge
+				// stays stale until the next successful ack clears it.
+			}
 		}
 	}
 	if s.redis != nil && s.cfg != nil {
@@ -1370,15 +1378,32 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 	return nil
 }
 
-// clearStrandedMentions resets a user's mention baseline to the current raw total (so the
-// displayed badge becomes zero) when the total is ahead of the baseline, and tells the user's
-// other sessions. Called from a non-advancing ack: the only way displayed mentions can be > 0
-// while the room is already caught up is a mention whose message was deleted, which is always
-// safe to clear.
-func (s *Service) clearStrandedMentions(ctx context.Context, userID int64, room *Room, row *RoomRow) {
-	roomID := room.ID
+// Read the counter before rechecking the tail. A message can arrive between the
+// initial room read and the counter read; its increment must not be acknowledged
+// by an older viewport position. Increments after this snapshot stay above it.
+func (s *Service) mentionCountAtCursor(ctx context.Context, userID, roomID, messageID int64) (int, bool) {
 	total, err := s.repo.GetMentionCount(ctx, userID, roomID)
 	if err != nil {
+		return 0, false
+	}
+	latest, err := s.repo.GetByID(ctx, roomID)
+	if err != nil || latest == nil || (latest.LastMessageID != nil && *latest.LastMessageID > messageID) {
+		return 0, false
+	}
+	return total, true
+}
+
+// clearStrandedMentions resets a user's mention baseline to the current raw total (so the
+// displayed badge becomes zero) when the total is ahead of the baseline, and tells the user's
+// other sessions. Only an equal-cursor ACK at the live tail may clear these counts;
+// the counter snapshot is followed by another tail check to preserve newer mentions.
+func (s *Service) clearStrandedMentions(ctx context.Context, userID int64, room *Room, row *RoomRow) {
+	roomID := room.ID
+	if row == nil || row.LastReadMessageID == nil {
+		return
+	}
+	total, ok := s.mentionCountAtCursor(ctx, userID, roomID, *row.LastReadMessageID)
+	if !ok {
 		return
 	}
 	baseline := int64(0)

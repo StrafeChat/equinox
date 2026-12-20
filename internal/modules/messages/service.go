@@ -1645,8 +1645,19 @@ func (s *Service) rollbackDeletedMentionsSync(ctx context.Context, room *rooms.R
 			continue
 		}
 		baseline := int64(0)
-		if row, rerr := s.rooms.GetRoomRow(ctx, uid, room.ID); rerr == nil && row != nil && row.MentionCountBaseline != nil {
-			baseline = *row.MentionCountBaseline
+		row, rerr := s.rooms.GetRoomRow(ctx, uid, room.ID)
+		if rerr != nil {
+			continue // cannot safely decide whether this particular mention is unread
+		}
+		if row != nil {
+			// A positive display count may belong entirely to newer messages.
+			// Deleting a mention already behind the read cursor must not consume it.
+			if row.LastReadMessageID != nil && msg.ID <= *row.LastReadMessageID {
+				continue
+			}
+			if row.MentionCountBaseline != nil {
+				baseline = *row.MentionCountBaseline
+			}
 		}
 		// Already acked past this mention for this user - decrementing now would push the
 		// counter under their baseline and swallow their next real mention.

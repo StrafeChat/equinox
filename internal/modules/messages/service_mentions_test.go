@@ -2,6 +2,7 @@ package messages
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -56,8 +57,9 @@ func TestRoleMentionRecipients(t *testing.T) {
 // Repository method panics on the nil embedded interface.
 type fakeMentionRooms struct {
 	rooms.Repository
-	totals    map[int64]int
-	baselines map[int64]int64
+	totals      map[int64]int
+	baselines   map[int64]int64
+	readCursors map[int64]int64
 }
 
 func (f *fakeMentionRooms) GetMentionCount(_ context.Context, userID, _ int64) (int, error) {
@@ -69,7 +71,36 @@ func (f *fakeMentionRooms) GetRoomRow(_ context.Context, userID, roomID int64) (
 	if !ok {
 		return nil, nil // no rooms_by_user row yet
 	}
-	return &rooms.RoomRow{UserID: userID, RoomID: roomID, MentionCountBaseline: &b}, nil
+	row := &rooms.RoomRow{UserID: userID, RoomID: roomID, MentionCountBaseline: &b}
+	if cursor, ok := f.readCursors[userID]; ok {
+		row.LastReadMessageID = &cursor
+	}
+	return row, nil
+}
+
+func (f *fakeMentionRooms) DecrementMentionCounts(_ context.Context, _ int64, users []int64) error {
+	for _, uid := range users {
+		f.totals[uid]--
+	}
+	return nil
+}
+
+func TestDeletingReadMentionDoesNotConsumeNewerUnreadMention(t *testing.T) {
+	for _, deleted := range []int64{90, 100, 200} {
+		t.Run(fmt.Sprint(deleted), func(t *testing.T) {
+			r := &fakeMentionRooms{totals: map[int64]int{8: 2}, baselines: map[int64]int64{8: 1}, readCursors: map[int64]int64{8: 100}}
+			s := &Service{rooms: r}
+			s.rollbackDeletedMentionsSync(context.Background(), &rooms.Room{ID: 10, Type: rooms.TypePM}, []int64{7, 8}, &Message{ID: deleted, SenderID: 7, Mentions: []int64{8}})
+			row, _ := r.GetRoomRow(context.Background(), 8, 10)
+			want := 1
+			if deleted == 200 {
+				want = 0
+			}
+			if got := row.DisplayMentionCount(r.totals[8]); got != want {
+				t.Fatalf("deleting mention %d left count %d, want %d", deleted, got, want)
+			}
+		})
+	}
 }
 
 type fakeMentionAuth struct {
