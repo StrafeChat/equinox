@@ -31,7 +31,9 @@ func (f *fakeSearch) search(_ context.Context, name string) ([]igdbGame, error) 
 
 type fakeSigner struct{}
 
-func (fakeSigner) ProxyURL(src string) string { return "https://chat.example/media/v1/external/sig/" + src }
+func (fakeSigner) ProxyURL(src string) string {
+	return "https://chat.example/media/v1/external/sig/" + src
+}
 
 func TestMatchKeyAndPick(t *testing.T) {
 	if matchKey("Counter-Strike 2™") != matchKey("counter strike 2") {
@@ -342,7 +344,7 @@ func TestForPeerChecksRequester(t *testing.T) {
 	ctx := context.Background()
 	st := NewMemoryStore()
 	us := users{
-		1: {ID: 1, Relationships: []int64{50}},
+		1:  {ID: 1, Relationships: []int64{50}},
 		50: {ID: 50, HomeDomain: "b.example", RemoteID: ptr(int64(7))},
 	}
 	h := NewHistory(st, us, nil, nil, "")
@@ -365,3 +367,22 @@ func TestForPeerChecksRequester(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestIGDBClientBacksOffAfterTokenFailure(t *testing.T) {
+	var tokens atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokens.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	c := newIGDBClient("cid", "wrong")
+	c.tokenURL, c.gamesURL = srv.URL+"/token", srv.URL+"/games"
+	for i := 0; i < 3; i++ {
+		if _, err := c.search(context.Background(), "Hades"); !errors.Is(err, ErrUpstream) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if tokens.Load() != 1 {
+		t.Fatalf("token requests = %d, want 1 while backing off", tokens.Load())
+	}
+}

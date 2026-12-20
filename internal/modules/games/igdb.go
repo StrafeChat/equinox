@@ -35,6 +35,8 @@ const (
 	igdbInterval = 350 * time.Millisecond
 	// A token is renewed this long before Twitch says it expires.
 	tokenMargin = 5 * time.Minute
+	// After a failed token request, Twitch is not asked again for this long.
+	tokenRetryAfter = time.Minute
 
 	userAgent = "Strafe/1.0 (+https://strafe.chat)"
 )
@@ -91,6 +93,9 @@ type igdbClient struct {
 	mu      sync.Mutex
 	token   string
 	expires time.Time
+	// failedUntil: a token request failed (wrong credentials, Twitch down); until then
+	// lookups fail at once instead of asking Twitch again on every miss.
+	failedUntil time.Time
 
 	// pace spaces requests igdbInterval apart.
 	paceMu sync.Mutex
@@ -117,6 +122,21 @@ func (c *igdbClient) accessToken(ctx context.Context, force bool) (string, error
 	if !force && c.token != "" && time.Now().Before(c.expires) {
 		return c.token, nil
 	}
+	if time.Now().Before(c.failedUntil) {
+		return "", ErrUpstream
+	}
+	tok, err := c.fetchToken(ctx)
+	if err != nil {
+		if ctx.Err() == nil { // a caller that gave up says nothing about Twitch
+			c.failedUntil = time.Now().Add(tokenRetryAfter)
+		}
+		return "", err
+	}
+	return tok, nil
+}
+
+// fetchToken asks Twitch for an app token. Caller holds c.mu.
+func (c *igdbClient) fetchToken(ctx context.Context) (string, error) {
 	// The secret goes in the body, never the URL: net/http puts the URL in its errors.
 	form := url.Values{"client_id": {c.clientID}, "client_secret": {c.secret}, "grant_type": {"client_credentials"}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenURL, strings.NewReader(form.Encode()))
