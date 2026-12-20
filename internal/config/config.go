@@ -372,6 +372,10 @@ type AppConfig struct {
 	// ScyllaLeases (REGIONAL_SCYLLA_LEASES) opts into Scylla SERIAL CAS for periodic job
 	// claims, federation outbox leases, and federation replay nonces instead of Redis.
 	ScyllaLeases bool
+	// ScyllaAuthState (REGIONAL_SCYLLA_AUTH_STATE) opts into Scylla SERIAL CAS for
+	// single-use auth/security state (SSO state/tickets/step-up, Altcha replay guard,
+	// MFA/WebAuthn ceremonies, TOTP replay guard, and email tokens/cooldowns).
+	ScyllaAuthState bool
 	// WebURL is the browser-facing URL of the web client (e.g. https://web.strafe.chat),
 	// advertised on GET / so clients/tools can discover it. Optional.
 	WebURL string
@@ -606,6 +610,7 @@ func Load() (*Config, error) {
 			SnowflakeRange:    strings.TrimSpace(getEnvString("SNOWFLAKE_NODE_RANGE", "")),
 			ScyllaIDAuthority: getEnvBool("REGIONAL_SCYLLA_ID_AUTHORITY", false),
 			ScyllaLeases:      getEnvBool("REGIONAL_SCYLLA_LEASES", false),
+			ScyllaAuthState:   getEnvBool("REGIONAL_SCYLLA_AUTH_STATE", false),
 			WebURL:         strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
 		},
 		HTTP: HTTPConfig{

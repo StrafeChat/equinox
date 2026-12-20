@@ -96,6 +96,9 @@ func New(cfg *config.Config) (*App, error) {
 	if cfg.App.ScyllaLeases {
 		cluster.SetScyllaLeaseAuthority(scylla)
 	}
+	if cfg.App.ScyllaAuthState {
+		cluster.SetScyllaAuthStateAuthority(scylla)
+	}
 
 	// Before anything makes an id: this process's snowflake node id, leased so no other API
 	// replica makes ids with the same one (internal/cluster).

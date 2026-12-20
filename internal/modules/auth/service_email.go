@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -159,15 +160,22 @@ func validEmailToken(token string) bool {
 // one went out too recently. The claim is made before any work so that a failure can hand
 // it back (releaseCooldown) and the person is not locked out of retrying.
 func (s *service) takeCooldown(ctx context.Context, kind, id string) (bool, error) {
+	if st := s.ephemeral(); st != nil {
+		return st.ClaimOnce(ctx, authNSEmailCool, kind+":"+id, emailCooldown)
+	}
 	return s.redis.SetNX(ctx, s.emailCooldownKey(kind, id), 1, emailCooldown).Result()
 }
 
 func (s *service) releaseCooldown(ctx context.Context, kind, id string) {
+	if st := s.ephemeral(); st != nil {
+		_ = st.Del(ctx, authNSEmailCool, kind+":"+id)
+		return
+	}
 	_ = s.redis.Del(ctx, s.emailCooldownKey(kind, id)).Err()
 }
 
-// storeEmailToken issues a token resolving to u and keeps it under key(token) for ttl.
-func (s *service) storeEmailToken(ctx context.Context, key func(string) string, u *User, ttl time.Duration) (string, error) {
+// storeEmailToken issues a token resolving to u and keeps it under ns/key(token) for ttl.
+func (s *service) storeEmailToken(ctx context.Context, ns string, key func(string) string, u *User, ttl time.Duration) (string, error) {
 	token, err := newEmailToken()
 	if err != nil {
 		return "", err
@@ -176,7 +184,11 @@ func (s *service) storeEmailToken(ctx context.Context, key func(string) string, 
 	if err != nil {
 		return "", err
 	}
-	if err := s.redis.Set(ctx, key(token), payload, ttl).Err(); err != nil {
+	if st := s.ephemeral(); st != nil {
+		if err := st.Put(ctx, ns, mfaTokenHash(token), payload, ttl); err != nil {
+			return "", err
+		}
+	} else if err := s.redis.Set(ctx, key(token), payload, ttl).Err(); err != nil {
 		return "", err
 	}
 	return token, nil
@@ -192,19 +204,34 @@ func (s *service) storeEmailToken(ctx context.Context, key func(string) string, 
 // missing token and read "this link is not valid or has expired". A missing token is "invalid",
 // any other Redis failure is an error - the two must not be confused or an outage reads as
 // "link expired".
-func (s *service) redeemEmailToken(ctx context.Context, key string, invalid error, burn bool) (*User, error) {
+func (s *service) redeemEmailToken(ctx context.Context, ns, token, key string, invalid error, burn bool) (*User, error) {
 	var raw []byte
 	var err error
-	if burn {
-		raw, err = s.redis.GetDel(ctx, key).Bytes()
-	} else {
-		raw, err = s.redis.Get(ctx, key).Bytes()
-	}
-	if err != nil {
-		if errors.Is(err, redis.Nil) {
+	if st := s.ephemeral(); st != nil {
+		var ok bool
+		if burn {
+			raw, ok, err = st.Take(ctx, ns, mfaTokenHash(token))
+		} else {
+			raw, ok, err = st.Get(ctx, ns, mfaTokenHash(token))
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			return nil, invalid
 		}
-		return nil, err
+	} else {
+		if burn {
+			raw, err = s.redis.GetDel(ctx, key).Bytes()
+		} else {
+			raw, err = s.redis.Get(ctx, key).Bytes()
+		}
+		if err != nil {
+			if errors.Is(err, redis.Nil) {
+				return nil, invalid
+			}
+			return nil, err
+		}
 	}
 	var p emailToken
 	if err := json.Unmarshal(raw, &p); err != nil || p.UserID == 0 {
@@ -212,12 +239,24 @@ func (s *service) redeemEmailToken(ctx context.Context, key string, invalid erro
 	}
 	// A token issued before the account's last address change is dead, even if the
 	// account has since moved back to the address it was issued for.
-	changedAt, err := s.redis.Get(ctx, emailChangedKey(s.redisPrefix, p.UserID)).Int64()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		return nil, err
-	}
-	if err == nil && p.IssuedAt <= changedAt {
-		return nil, invalid
+	if st := s.ephemeral(); st != nil {
+		b, ok, chErr := st.Get(ctx, authNSEmailChanged, strconv.FormatInt(p.UserID, 10))
+		if chErr != nil {
+			return nil, chErr
+		}
+		if ok {
+			if changedAt, parseErr := strconv.ParseInt(string(b), 10, 64); parseErr == nil && p.IssuedAt <= changedAt {
+				return nil, invalid
+			}
+		}
+	} else {
+		changedAt, err := s.redis.Get(ctx, emailChangedKey(s.redisPrefix, p.UserID)).Int64()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return nil, err
+		}
+		if err == nil && p.IssuedAt <= changedAt {
+			return nil, invalid
+		}
 	}
 	// Uncached: GetByID may answer from a cache entry written before an address change
 	// (the cache-aside race on cachedUser), and would then accept a link for the old
@@ -273,7 +312,7 @@ func (s *service) SendVerificationEmail(ctx context.Context, u *User) error {
 	if !fresh {
 		return ErrEmailCooldown
 	}
-	token, err := s.storeEmailToken(ctx, s.emailVerifyKey, u, emailVerifyTTL)
+	token, err := s.storeEmailToken(ctx, authNSEmailVerify, s.emailVerifyKey, u, emailVerifyTTL)
 	if err != nil {
 		s.releaseCooldown(ctx, "verify", id)
 		return err
@@ -300,7 +339,7 @@ func (s *service) VerifyEmail(ctx context.Context, token string) (*User, error) 
 	// burn=false: idempotent. The link may be fetched more than once (a security scanner before
 	// the human, a double-mount, a refresh); every fetch within the TTL should succeed, not just
 	// the first. The token simply expires on its own after emailVerifyTTL.
-	u, err := s.redeemEmailToken(ctx, s.emailVerifyKey(token), ErrEmailTokenInvalid, false)
+	u, err := s.redeemEmailToken(ctx, authNSEmailVerify, token, s.emailVerifyKey(token), ErrEmailTokenInvalid, false)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +386,7 @@ func (s *service) RequestPasswordReset(ctx context.Context, email string) error 
 	} else if !ok {
 		return nil
 	}
-	token, err := s.storeEmailToken(ctx, s.passwordResetKey, u, passwordResetTTL)
+	token, err := s.storeEmailToken(ctx, authNSEmailReset, s.passwordResetKey, u, passwordResetTTL)
 	if err != nil {
 		return err
 	}
@@ -385,7 +424,7 @@ func (s *service) ResetPassword(ctx context.Context, token, password string) (*U
 	// (RequestPasswordReset looked the account up uncached); the token's existence is the
 	// proof of that here.
 	// burn=true: a reset link is a password in all but name and must work exactly once.
-	u, err := s.redeemEmailToken(ctx, s.passwordResetKey(token), ErrResetTokenInvalid, true)
+	u, err := s.redeemEmailToken(ctx, authNSEmailReset, token, s.passwordResetKey(token), ErrResetTokenInvalid, true)
 	if err != nil {
 		return nil, err
 	}

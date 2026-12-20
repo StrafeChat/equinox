@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/StrafeChat/equinox/internal/cluster"
 )
 
 // Store holds the short-lived records of a sign-in in progress: pending states (10 minutes),
@@ -53,6 +55,42 @@ func (r *redisStore) Take(ctx context.Context, key string) ([]byte, error) {
 
 func (r *redisStore) Del(ctx context.Context, key string) error {
 	return r.rdb.Del(ctx, r.prefix+key).Err()
+}
+
+const ssoAuthStateNamespace = "sso"
+
+type scyllaStore struct {
+	store *cluster.ScyllaAuthState
+}
+
+// NewScyllaStore backs SSO single-use states, tickets and step-up tokens with
+// durable Scylla SERIAL CAS (migration 072) so flows work across regions.
+func NewScyllaStore(store *cluster.ScyllaAuthState) Store {
+	return &scyllaStore{store: store}
+}
+
+func (s *scyllaStore) Put(ctx context.Context, key string, val []byte, ttl time.Duration) error {
+	return s.store.Put(ctx, ssoAuthStateNamespace, key, val, ttl)
+}
+
+func (s *scyllaStore) Get(ctx context.Context, key string) ([]byte, error) {
+	b, ok, err := s.store.Get(ctx, ssoAuthStateNamespace, key)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return b, nil
+}
+
+func (s *scyllaStore) Take(ctx context.Context, key string) ([]byte, error) {
+	b, ok, err := s.store.Take(ctx, ssoAuthStateNamespace, key)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return b, nil
+}
+
+func (s *scyllaStore) Del(ctx context.Context, key string) error {
+	return s.store.Del(ctx, ssoAuthStateNamespace, key)
 }
 
 type memEntry struct {

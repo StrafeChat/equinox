@@ -100,6 +100,8 @@ type service struct {
 
 	redis       *redis.Client
 	redisPrefix string
+	// authState optionally overrides the global Scylla auth-state authority (used in tests).
+	authState ephemeralStore
 	// mailer is nil unless the instance has SMTP_HOST configured (see config.MailConfig);
 	// with it nil every email feature reports ErrEmailDisabled and Login never asks for a
 	// verified address, whatever EMAIL_VERIFICATION says.

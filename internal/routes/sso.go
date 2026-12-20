@@ -7,6 +7,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/limiter"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/sso"
 	"github.com/StrafeChat/equinox/internal/safego"
@@ -24,7 +25,9 @@ func setupSSORoutes(d Deps, authGroup fiber.Router, svc auth.Service, h *auth.Ha
 		return
 	}
 	var store sso.Store = sso.NewMemoryStore()
-	if d.Redis != nil {
+	if authState := cluster.ScyllaAuthStateAuthority(); authState != nil {
+		store = sso.NewScyllaStore(authState)
+	} else if d.Redis != nil {
 		store = sso.NewRedisStore(d.Redis, auth.RedisKeyPrefix(d.Config))
 	}
 	s := sso.NewService(d.Config, sso.NewRepository(d.Scylla), store, userRepo, backend, nil)

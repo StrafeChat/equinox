@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/StrafeChat/equinox/internal/captcha"
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/middleware"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/instance"
@@ -62,10 +63,13 @@ func newCaptchaVerifier(d Deps) captcha.Verifier {
 		// talks to it separately at the public URL to solve the challenge.
 		return captcha.NewCap(cfg.Captcha.CapInternalURL, cfg.Captcha.SiteKey, cfg.Captcha.SecretKey)
 	case "altcha":
-		// Spent challenges are shared through Redis so a solution accepted by one API
-		// replica cannot be replayed against another; a single process falls back to memory.
+		// Spent challenges are shared across API replicas so a solution accepted by one
+		// cannot be replayed against another; Scylla SERIAL CAS when REGIONAL_SCYLLA_AUTH_STATE
+		// is enabled, otherwise Redis (or memory for a single process).
 		var guard captcha.ReplayGuard
-		if d.Redis != nil {
+		if authState := cluster.ScyllaAuthStateAuthority(); authState != nil {
+			guard = captcha.NewScyllaReplayGuard(authState)
+		} else if d.Redis != nil {
 			guard = captcha.NewRedisReplayGuard(d.Redis, cfg.Database.Redis.CachePrefix)
 		}
 		return captcha.NewAltcha(cfg.Captcha.HMACKey, guard)
