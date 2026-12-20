@@ -33,6 +33,7 @@ func SetupSpacesRoutes(d Deps) {
 		spaceSvc.SetMemberRemovedHook(ev.OnSpaceMemberRemoved)
 		spaceSvc.SetRoomRemovedHook(ev.OnSpaceRoomRemoved)
 		spaceSvc.SetRoomAccessLostHook(ev.OnRoomAccessLost)
+		spaceSvc.SetPermissionsChangedHook(ev.OnSpacePermissionsChanged)
 	}
 	// A room's webhooks stop while it is end-to-end encrypted and go when it is deleted.
 	spaceSvc.SetWebhookHooks(newWebhookHooks(d, roomRepo, spaceSvc, userRepo))

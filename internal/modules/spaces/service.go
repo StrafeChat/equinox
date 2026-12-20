@@ -61,6 +61,8 @@ type Service struct {
 	roomRemoved func(ctx context.Context, spaceID, roomID int64)
 	// accessLost: see SetRoomAccessLostHook.
 	accessLost func(ctx context.Context, spaceID, roomID int64, userIDs []int64)
+	// permsChanged: see SetPermissionsChangedHook.
+	permsChanged func(ctx context.Context, spaceID int64)
 	// webhooks: see SetWebhookHooks.
 	webhooks WebhookHooks
 	// announce is told about announcement rooms changing or going; nil without.
@@ -87,6 +89,23 @@ func (s *Service) SetRoomRemovedHook(h func(ctx context.Context, spaceID, roomID
 // as Discord does. Some of them may never have been able to see it.
 func (s *Service) SetRoomAccessLostHook(h func(ctx context.Context, spaceID, roomID int64, userIDs []int64)) {
 	s.accessLost = h
+}
+
+// SetPermissionsChangedHook is called, off the request, after anything that can change what
+// members may do in a space's rooms: a role's permissions, a member's roles, a room or section
+// override, a room's sync. The voice module uses it to apply Connect, Speak and Video to people
+// already in a call, who would otherwise keep what they joined with.
+func (s *Service) SetPermissionsChangedHook(h func(ctx context.Context, spaceID int64)) {
+	s.permsChanged = h
+}
+
+// permissionsChanged runs the permissions-changed hook, if any, off the request.
+func (s *Service) permissionsChanged(ctx context.Context, spaceID int64) {
+	if s.permsChanged == nil {
+		return
+	}
+	bg := context.WithoutCancel(ctx)
+	s.later(func() { s.permsChanged(bg, spaceID) })
 }
 
 // WebhookHooks is how the webhooks module follows the rooms its webhooks (and, later,
