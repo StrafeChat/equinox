@@ -218,24 +218,34 @@ func acquireScyllaSnowflake(ctx context.Context, session gocqlx.Session, nodes S
 	}
 	deadline := time.Now().Add(cfg.wait)
 	waited := false
+	var lastErr error
 	for {
+		lastErr = nil
 		for _, n := range candidates {
 			alloc, ok, err := tryClaimScyllaSnowflakeNode(ctx, session, n, cfg)
 			if err != nil {
-				return nil, fmt.Errorf("leasing scylla snowflake node id %d: %w", n, err)
+				lastErr = fmt.Errorf("leasing scylla snowflake node id %d: %w", n, err)
+				continue
 			}
 			if ok {
 				return alloc, nil
 			}
 		}
 		if time.Now().After(deadline) {
+			if lastErr != nil {
+				return nil, lastErr
+			}
 			if nodes.Ranged {
 				return nil, fmt.Errorf("every scylla snowflake node id in %d-%d is held by a running process: widen SNOWFLAKE_NODE_RANGE", nodes.Lo, nodes.Hi)
 			}
 			return nil, fmt.Errorf("SNOWFLAKE_NODE_ID %d is held by another running process in Scylla; give each API replica its own with SNOWFLAKE_NODE_RANGE", nodes.Fixed)
 		}
 		if !waited {
-			logger.Warn("cluster", "scylla snowflake node id(s) in use; waiting up to %s for a previous process's lease to run out", cfg.wait)
+			if lastErr != nil {
+				logger.Warn("cluster", "waiting up to %s for Scylla quorum to lease snowflake node id(s): %v", cfg.wait, lastErr)
+			} else {
+				logger.Warn("cluster", "scylla snowflake node id(s) in use; waiting up to %s for a previous process's lease to run out", cfg.wait)
+			}
 			waited = true
 		}
 		select {
