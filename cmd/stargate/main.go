@@ -21,6 +21,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/games"
+	"github.com/StrafeChat/equinox/internal/modules/media"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/relationships"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
@@ -443,6 +444,16 @@ func main() {
 	// same store the API reads, so a status change made there carries the activity.
 	activities := stargate.NewActivityStore(redis, cfg.Database.Redis.CachePrefix)
 	stargate.SetActivityStore(activities)
+	// A song's album art goes out as an address on the instance's image proxy, signed with
+	// the key the API uses (shared through Redis), so a client loads it from here and never
+	// from the music service. With the proxy off, songs go out without art.
+	artCtx, cancelArt := context.WithTimeout(context.Background(), 10*time.Second)
+	if mediaSvc, err := media.New(artCtx, cfg, redis); err != nil {
+		logger.Warn("stargate", "album art disabled: image proxy unavailable: %v", err)
+	} else if mediaSvc != nil {
+		auth.ActivityArtURL = mediaSvc.ProxyURL
+	}
+	cancelArt()
 	// Recent activity: the games accounts that turned it on played in the last 14 days.
 	stargate.SetActivityHistory(games.NewHistory(games.NewStore(scylla), userRepo, nil, nil, cfg.Database.Redis.CachePrefix))
 

@@ -85,7 +85,7 @@ func TestRedisActivityStore(t *testing.T) {
 	if eff(1) != "Factorio" {
 		t.Fatalf("effective %q, want the latest report", eff(1))
 	}
-	c, err = s.ClearConn(ctx, 1, 12)
+	c, err = s.ClearConn(ctx, 1, 12, "")
 	mustChange("clearing the latest", true, c, err)
 	if eff(1) != "Minecraft" {
 		t.Fatalf("effective %q after the clear", eff(1))
@@ -117,7 +117,7 @@ func TestRedisActivityStore(t *testing.T) {
 	}
 
 	// A remote user's relayed activity: its own key, with an expiry, newer than the rest.
-	c, err = s.SetFederated(ctx, 1, &fac, 4000)
+	c, err = s.SetFederated(ctx, 1, "playing", &fac, 4000)
 	mustChange("a newer federated entry", true, c, err)
 	if ttl := rdb.TTL(ctx, activityTestPrefix+"presence:activity:fed:1").Val(); ttl <= 0 || ttl > activityTTL {
 		t.Errorf("federated key TTL %v", ttl)
@@ -143,7 +143,7 @@ func TestRedisActivityStore(t *testing.T) {
 	if eff(1) != "Factorio" || eff(2) != "" {
 		t.Errorf("after the purge: user 1 %q, user 2 %q", eff(1), eff(2))
 	}
-	c, err = s.SetFederated(ctx, 1, nil, 0)
+	c, err = s.SetFederated(ctx, 1, "playing", nil, 0)
 	mustChange("clearing the federated entry", true, c, err)
 	if eff(1) != "" {
 		t.Errorf("after every clear %q is shown", eff(1))
@@ -151,8 +151,71 @@ func TestRedisActivityStore(t *testing.T) {
 
 	// The last connection's clear drops the user from the index.
 	_, _ = s.SetConn(ctx, 3, 31, mc, time.Now().UnixMilli())
-	_, _ = s.ClearConn(ctx, 3, 31)
+	_, _ = s.ClearConn(ctx, 3, 31, "")
 	if rdb.SIsMember(ctx, activityTestPrefix+"presence:activity:users", "3").Val() {
 		t.Error("an empty hash left its user in the index")
+	}
+}
+
+// The script keeps a game and a song apart: each type's effective entry is its own, a change
+// to either is a change, and a federated song sits beside a connection's game.
+func TestRedisActivityStoreSongs(t *testing.T) {
+	rdb := activityTestRedis(t)
+	ctx := context.Background()
+	s := NewActivityStore(rdb, activityTestPrefix)
+	game := auth.Activity{Type: "playing", Name: "Minecraft", StartedAt: 100}
+	song := auth.Activity{Type: "listening", Name: "Song", Artist: "Artist", StartedAt: 200, EndsAt: 380_200, Art: "https://i.scdn.co/image/ab"}
+	next := auth.Activity{Type: "listening", Name: "Next", StartedAt: 400}
+	check := func(what string, want bool, changed bool, err error) {
+		t.Helper()
+		if err != nil || changed != want {
+			t.Fatalf("%s: changed = %v (%v), want %v", what, changed, err, want)
+		}
+	}
+	effective := func(uid int64) []auth.Activity {
+		t.Helper()
+		got, err := s.Effective(ctx, []int64{uid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got[uid]
+	}
+
+	c, err := s.SetConn(ctx, 1, 11, game, 1000)
+	check("game", true, c, err)
+	// A song reported later must not displace the game: each type has its own winner.
+	c, err = s.SetConn(ctx, 1, 11, song, 2000)
+	check("song", true, c, err)
+	got := effective(1)
+	if len(got) != 2 || got[0] != game || got[1] != song {
+		t.Fatalf("both: %+v", got)
+	}
+	c, err = s.SetConn(ctx, 1, 11, song, 3000)
+	check("same song again", false, c, err)
+	c, err = s.SetConn(ctx, 1, 11, next, 4000)
+	check("next song", true, c, err)
+	c, err = s.ClearConn(ctx, 1, 11, "listening")
+	check("song stopped", true, c, err)
+	if got := effective(1); len(got) != 1 || got[0] != game {
+		t.Fatalf("game alone: %+v", got)
+	}
+	c, err = s.ClearConn(ctx, 1, 11, "")
+	check("socket gone", true, c, err)
+	if n, _ := rdb.Exists(ctx, activityTestPrefix+"presence:activity:1").Result(); n != 0 {
+		t.Error("the hash should be gone")
+	}
+
+	// A remote user's game and song, relayed apart.
+	c, err = s.SetFederated(ctx, 2, "listening", &song, 1000)
+	check("federated song", true, c, err)
+	c, err = s.SetFederated(ctx, 2, "playing", &game, 1000)
+	check("federated game", true, c, err)
+	c, err = s.SetFederated(ctx, 2, "playing", nil, 0)
+	check("federated game over", true, c, err)
+	if got := effective(2); len(got) != 1 || got[0].Name != "Song" {
+		t.Fatalf("federated song alone: %+v", got)
+	}
+	if _, err := s.SetFederated(ctx, 2, "playing", &song, 1000); err == nil {
+		t.Error("a song stored as a game should be refused")
 	}
 }

@@ -305,7 +305,7 @@ func TestNodesActivityEntriesFollowTheirNode(t *testing.T) {
 	if !a.rdb.SIsMember(ctx, a.key(node, "acts"), "3:31").Val() {
 		t.Fatal("a connection's entry is not listed under its node")
 	}
-	if _, err := acts.ClearConn(ctx, 3, 31); err != nil {
+	if _, err := acts.ClearConn(ctx, 3, 31, ""); err != nil {
 		t.Fatal(err)
 	}
 	if a.rdb.SCard(ctx, a.key(node, "acts")).Val() != 0 {
@@ -313,7 +313,7 @@ func TestNodesActivityEntriesFollowTheirNode(t *testing.T) {
 	}
 	// The API's store writes no connection entries and lists nothing under any node.
 	api := NewActivityStore(a.rdb, activityTestPrefix)
-	if _, err := api.SetFederated(ctx, 3, &mc, 2000); err != nil {
+	if _, err := api.SetFederated(ctx, 3, "playing", &mc, 2000); err != nil {
 		t.Fatal(err)
 	}
 	if keys := a.rdb.Keys(ctx, activityTestPrefix+"presence:node::acts").Val(); len(keys) != 0 {

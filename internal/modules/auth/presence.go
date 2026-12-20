@@ -9,6 +9,10 @@ type PublicPresence struct {
 	// Redis only, attached with WithActivities - never by ToPublicPresence, which knows
 	// nothing about it - and absent whenever the status reads offline.
 	Activities []Activity `json:"activities,omitempty"`
+	// Listening is the song they are listening to, kept beside Activities rather than in it
+	// so clients and peers from before it never take a song for a game (see
+	// ActivityTypeListening). Same rules: Redis only, absent while they read offline.
+	Listening *Activity `json:"listening,omitempty"`
 }
 
 // ToPublicPresence converts UserPresence to PublicPresence for API/WS responses.

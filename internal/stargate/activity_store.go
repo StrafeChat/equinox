@@ -18,22 +18,23 @@ import (
 // The activity store: what each user is doing right now ("Playing X"), in Redis only.
 //
 //   - <prefix>presence:activity:<user_id> is a HASH with one field per gateway connection
-//     that reported an activity (the Client's connID, never the session id: every bot
-//     connection has session 0 and browser tabs share one). Written only by the gateway,
+//     and activity type it reported (the Client's connID, never the session id: every bot
+//     connection has session 0 and browser tabs share one; a game's field is the bare id, a
+//     song's the id followed by "l" - see connField). Written only by the gateway,
 //     EXPIREd 12 h after every write as a crash net. Each entry is also listed under the
 //     gateway node that wrote it (nodes.go), so a dead node's entries are cleared when it is
 //     reaped; the whole set is emptied through the index below only when the gateway tier
 //     starts from nothing.
 //   - <prefix>presence:activity:users is the index of user ids with such a hash.
-//   - <prefix>presence:activity:fed:<user_id> is a STRING: the activity a remote user's home
-//     instance relayed (POST /federation/v1/users/presence), written by the API process,
+//   - <prefix>presence:activity:fed:<user_id> is a STRING: the game a remote user's home
+//     instance relayed, and <prefix>presence:activity:fedl:<user_id> the song (POST /federation/v1/users/presence), written by the API process,
 //     SET with a 12 h expiry and deleted on a clear. It is not in the index, so a gateway
 //     restart does not wipe remote users' activities.
 //
-// Each value is JSON {"at", "type", "name", "started_at"} with "at" (the server's receive
-// time, unix ms) first. A user's effective activity - the one every surface shows - is the
-// entry with the greatest "at" (ties: the greater field name, the federated entry being
-// field "fed"). Writes go through one Lua script that also reads the effective activity
+// Each value is JSON {"at", "type", "name", "started_at", ...} with "at" (the server's
+// receive time, unix ms) first. A user has an effective activity per type - the one every
+// surface shows: of that type's entries, the one with the greatest "at" (ties: the greater
+// field name, the federated entry being field "fed"). Writes go through one Lua script that also reads the effective activity
 // before and after, so two connections writing at once cannot both miss a change.
 
 const (
@@ -44,18 +45,39 @@ const (
 )
 
 // ActivityStore keeps the activities connections and peers report. Every method is safe
-// for concurrent use; changed reports whether the user's effective activity (type, name,
-// started_at) differs after the write.
+// for concurrent use; changed reports whether any of the user's effective activities differs
+// after the write.
 type ActivityStore interface {
-	// SetConn stores the activity one gateway connection reports.
+	// SetConn stores the activity one gateway connection reports, in that type's entry.
 	SetConn(ctx context.Context, userID, connID int64, a auth.Activity, at int64) (changed bool, err error)
-	// ClearConn removes a connection's entry (op 9 clear, or the socket gone for good).
-	ClearConn(ctx context.Context, userID, connID int64) (changed bool, err error)
-	// SetFederated stores (a != nil) or clears (a == nil) a remote user's relayed activity.
-	SetFederated(ctx context.Context, userID int64, a *auth.Activity, at int64) (changed bool, err error)
-	// Effective reads the effective activities of many users in one round trip. Users
-	// with none are absent from the map.
+	// ClearConn removes a connection's entry of one type (op 9 dropping it), or with typ ""
+	// both (the socket gone for good).
+	ClearConn(ctx context.Context, userID, connID int64, typ string) (changed bool, err error)
+	// SetFederated stores (a != nil) or clears (a == nil) a remote user's relayed activity
+	// of one type.
+	SetFederated(ctx context.Context, userID int64, typ string, a *auth.Activity, at int64) (changed bool, err error)
+	// Effective reads the effective activities of many users in one round trip, the game
+	// before the song. Users with none are absent from the map.
 	Effective(ctx context.Context, userIDs []int64) (map[int64][]auth.Activity, error)
+}
+
+// activityTypes are the types the store keeps, in the order Effective lists them.
+var activityTypes = []string{auth.ActivityTypePlaying, auth.ActivityTypeListening}
+
+// connField is a connection's field for an activity type.
+func connField(connID int64, typ string) string {
+	if typ == auth.ActivityTypeListening {
+		return id.Format(connID) + "l"
+	}
+	return id.Format(connID)
+}
+
+// fieldType is the type a connection field holds (connField's inverse).
+func fieldType(field string) string {
+	if strings.HasSuffix(field, "l") {
+		return auth.ActivityTypeListening
+	}
+	return auth.ActivityTypePlaying
 }
 
 // storedActivity is one entry's value. Field order matters: the Lua script finds "at" by
@@ -65,14 +87,21 @@ type storedActivity struct {
 	Type      string `json:"type"`
 	Name      string `json:"name"`
 	StartedAt int64  `json:"started_at"`
+	EndsAt    int64  `json:"ends_at,omitempty"`
+	Artist    string `json:"artist,omitempty"`
+	Album     string `json:"album,omitempty"`
+	Player    string `json:"player,omitempty"`
+	Art       string `json:"art,omitempty"`
 }
 
 func (v storedActivity) activity() auth.Activity {
-	return auth.Activity{Type: v.Type, Name: v.Name, StartedAt: v.StartedAt}
+	return auth.Activity{Type: v.Type, Name: v.Name, StartedAt: v.StartedAt, EndsAt: v.EndsAt,
+		Artist: v.Artist, Album: v.Album, Player: v.Player, Art: v.Art}
 }
 
 func encodeActivity(a auth.Activity, at int64) string {
-	raw, _ := json.Marshal(storedActivity{At: at, Type: a.Type, Name: a.Name, StartedAt: a.StartedAt})
+	raw, _ := json.Marshal(storedActivity{At: at, Type: a.Type, Name: a.Name, StartedAt: a.StartedAt, EndsAt: a.EndsAt,
+		Artist: a.Artist, Album: a.Album, Player: a.Player, Art: a.Art})
 	return string(raw)
 }
 
@@ -84,14 +113,15 @@ func decodeActivity(raw string) (storedActivity, bool) {
 	return v, true
 }
 
-// pickEffective is the effective-activity rule, shared by the batch read and the memory
-// store; the Lua script implements the same one.
-func pickEffective(fields map[string]string, fed string) *auth.Activity {
+// pickEffective is the effective-activity rule for one type, shared by the batch read and
+// the memory store; the Lua script implements the same one. fed is that type's federated
+// entry. A value whose own type is not typ is ignored.
+func pickEffective(fields map[string]string, fed, typ string) *auth.Activity {
 	var best *storedActivity
 	bestField := ""
 	consider := func(field, raw string) {
 		v, ok := decodeActivity(raw)
-		if !ok {
+		if !ok || v.Type != typ {
 			return
 		}
 		if best == nil || v.At > best.At || (v.At == best.At && field > bestField) {
@@ -99,7 +129,9 @@ func pickEffective(fields map[string]string, fed string) *auth.Activity {
 		}
 	}
 	for f, raw := range fields {
-		consider(f, raw)
+		if fieldType(f) == typ {
+			consider(f, raw)
+		}
 	}
 	consider(activityFedField, fed)
 	if best == nil {
@@ -109,11 +141,29 @@ func pickEffective(fields map[string]string, fed string) *auth.Activity {
 	return &a
 }
 
-func activityList(a *auth.Activity) []auth.Activity {
-	if a == nil {
-		return nil
+// effectiveAll is every type's effective activity, the game first; feds holds each type's
+// federated entry.
+func effectiveAll(fields map[string]string, feds map[string]string) []auth.Activity {
+	var out []auth.Activity
+	for _, typ := range activityTypes {
+		if a := pickEffective(fields, feds[typ], typ); a != nil {
+			out = append(out, *a)
+		}
 	}
-	return []auth.Activity{*a}
+	return out
+}
+
+// sameActivities compares two effectiveAll results.
+func sameActivities(a, b []auth.Activity) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !auth.SameActivity(&a[i], &b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // ---- Redis -----------------------------------------------------------------------------
@@ -143,6 +193,10 @@ func (s *RedisActivityStore) fedKey(userID int64) string {
 	return s.prefix + "presence:activity:fed:" + id.Format(userID)
 }
 
+func (s *RedisActivityStore) fedListenKey(userID int64) string {
+	return s.prefix + "presence:activity:fedl:" + id.Format(userID)
+}
+
 func (s *RedisActivityStore) indexKey() string {
 	return s.prefix + "presence:activity:users"
 }
@@ -152,13 +206,14 @@ func (s *RedisActivityStore) nodeActsKey(node string) string {
 	return s.prefix + "presence:node:" + node + ":acts"
 }
 
-// activityWriteScript applies one write and returns the effective entry (its raw value,
-// "" for none) before and after it.
+// activityWriteScript applies one write and returns each type's effective entry (its raw
+// value, "" for none) before and after it: game before, song before, game after, song after.
 //
-// KEYS: 1 the user's connection hash, 2 the user's federated string, 3 the index set,
-// 4 the writing node's entry set (nodes.go; untouched when ARGV 6 is empty).
-// ARGV: 1 op (hset | hdel | fset | fdel), 2 field, 3 value, 4 ttl seconds, 5 user id,
-// 6 the node entry ("user:conn") or "".
+// KEYS: 1 the user's connection hash, 2 the user's federated game, 3 the index set,
+// 4 the writing node's entry set (nodes.go; untouched when ARGV 6 is empty), 5 the user's
+// federated song.
+// ARGV: 1 op (hset | hdel | fset | fdel), 2 field (fset/fdel: "p" game, "l" song), 3 value,
+// 4 ttl seconds, 5 user id, 6 the node entry ("user:field") or "".
 var activityWriteScript = redis.NewScript(activityWriteLua)
 
 const activityWriteLua = `
@@ -168,23 +223,27 @@ local function at_of(v)
   if n then return tonumber(n) end
   return nil
 end
-local function effective()
+-- listen: whether a connection field holds a song (its id ends in "l").
+local function effective(listen, fedkey)
   local best, best_at, best_field = false, -1, ''
   local h = redis.call('HGETALL', KEYS[1])
   for i = 1, #h, 2 do
-    local a = at_of(h[i + 1])
-    if a and (a > best_at or (a == best_at and h[i] > best_field)) then
-      best, best_at, best_field = h[i + 1], a, h[i]
+    if (string.sub(h[i], -1) == 'l') == listen then
+      local a = at_of(h[i + 1])
+      if a and (a > best_at or (a == best_at and h[i] > best_field)) then
+        best, best_at, best_field = h[i + 1], a, h[i]
+      end
     end
   end
-  local f = redis.call('GET', KEYS[2])
+  local f = redis.call('GET', fedkey)
   local a = at_of(f)
   if a and (a > best_at or (a == best_at and 'fed' > best_field)) then
     best = f
   end
   return best
 end
-local before = effective()
+local before_p = effective(false, KEYS[2])
+local before_l = effective(true, KEYS[5])
 local op = ARGV[1]
 if op == 'hset' then
   redis.call('HSET', KEYS[1], ARGV[2], ARGV[3])
@@ -197,13 +256,16 @@ elseif op == 'hdel' then
   if redis.call('EXISTS', KEYS[1]) == 0 then
     redis.call('SREM', KEYS[3], ARGV[5])
   end
-elseif op == 'fset' then
-  redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[4])
-elseif op == 'fdel' then
-  redis.call('DEL', KEYS[2])
+elseif op == 'fset' or op == 'fdel' then
+  local fk = KEYS[2]
+  if ARGV[2] == 'l' then fk = KEYS[5] end
+  if op == 'fset' then
+    redis.call('SET', fk, ARGV[3], 'EX', ARGV[4])
+  else
+    redis.call('DEL', fk)
+  end
 end
-local after = effective()
-return {before or '', after or ''}
+return {before_p or '', before_l or '', effective(false, KEYS[2]) or '', effective(true, KEYS[5]) or ''}
 `
 
 func (s *RedisActivityStore) write(ctx context.Context, userID int64, op, field, value string) (bool, error) {
@@ -223,15 +285,15 @@ func (s *RedisActivityStore) writeRaw(ctx context.Context, userID int64, op, fie
 }
 
 func (s *RedisActivityStore) writeAt(ctx context.Context, userID int64, op, field, value, node, entry string) (bool, error) {
-	keys := []string{s.connKey(userID), s.fedKey(userID), s.indexKey(), s.nodeActsKey(node)}
+	keys := []string{s.connKey(userID), s.fedKey(userID), s.indexKey(), s.nodeActsKey(node), s.fedListenKey(userID)}
 	res, err := activityWriteScript.Run(ctx, s.rdb, keys, op, field, value, int64(activityTTL/time.Second), id.Format(userID), entry).StringSlice()
 	if err != nil {
 		return false, err
 	}
-	if len(res) != 2 {
+	if len(res) != 4 {
 		return false, errors.New("activity script: unexpected reply")
 	}
-	return !auth.SameActivity(effectiveOf(res[0]), effectiveOf(res[1])), nil
+	return !auth.SameActivity(effectiveOf(res[0]), effectiveOf(res[2])) || !auth.SameActivity(effectiveOf(res[1]), effectiveOf(res[3])), nil
 }
 
 func effectiveOf(raw string) *auth.Activity {
@@ -244,18 +306,36 @@ func effectiveOf(raw string) *auth.Activity {
 }
 
 func (s *RedisActivityStore) SetConn(ctx context.Context, userID, connID int64, a auth.Activity, at int64) (bool, error) {
-	return s.write(ctx, userID, "hset", id.Format(connID), encodeActivity(a, at))
+	return s.write(ctx, userID, "hset", connField(connID, a.Type), encodeActivity(a, at))
 }
 
-func (s *RedisActivityStore) ClearConn(ctx context.Context, userID, connID int64) (bool, error) {
-	return s.write(ctx, userID, "hdel", id.Format(connID), "")
-}
-
-func (s *RedisActivityStore) SetFederated(ctx context.Context, userID int64, a *auth.Activity, at int64) (bool, error) {
-	if a == nil {
-		return s.write(ctx, userID, "fdel", "", "")
+func (s *RedisActivityStore) ClearConn(ctx context.Context, userID, connID int64, typ string) (bool, error) {
+	if typ != "" {
+		return s.write(ctx, userID, "hdel", connField(connID, typ), "")
 	}
-	return s.write(ctx, userID, "fset", "", encodeActivity(*a, at))
+	changed := false
+	for _, t := range activityTypes {
+		c, err := s.write(ctx, userID, "hdel", connField(connID, t), "")
+		if err != nil {
+			return changed, err
+		}
+		changed = changed || c
+	}
+	return changed, nil
+}
+
+func (s *RedisActivityStore) SetFederated(ctx context.Context, userID int64, typ string, a *auth.Activity, at int64) (bool, error) {
+	which := "p"
+	if typ == auth.ActivityTypeListening {
+		which = "l"
+	}
+	if a == nil {
+		return s.write(ctx, userID, "fdel", which, "")
+	}
+	if a.Type != typ {
+		return false, auth.ErrInvalidActivity
+	}
+	return s.write(ctx, userID, "fset", which, encodeActivity(*a, at))
 }
 
 func (s *RedisActivityStore) Effective(ctx context.Context, userIDs []int64) (map[int64][]auth.Activity, error) {
@@ -267,8 +347,8 @@ func (s *RedisActivityStore) Effective(ctx context.Context, userIDs []int64) (ma
 		return out, errNoActivityRedis
 	}
 	type reads struct {
-		conns *redis.MapStringStringCmd
-		fed   *redis.StringCmd
+		conns    *redis.MapStringStringCmd
+		fed, fdl *redis.StringCmd
 	}
 	seen := make(map[int64]struct{}, len(userIDs))
 	ids := make([]int64, 0, len(userIDs))
@@ -281,7 +361,7 @@ func (s *RedisActivityStore) Effective(ctx context.Context, userIDs []int64) (ma
 	cmds := make([]reads, len(ids))
 	_, err := s.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
 		for i, uid := range ids {
-			cmds[i] = reads{conns: p.HGetAll(ctx, s.connKey(uid)), fed: p.Get(ctx, s.fedKey(uid))}
+			cmds[i] = reads{conns: p.HGetAll(ctx, s.connKey(uid)), fed: p.Get(ctx, s.fedKey(uid)), fdl: p.Get(ctx, s.fedListenKey(uid))}
 		}
 		return nil
 	})
@@ -291,8 +371,9 @@ func (s *RedisActivityStore) Effective(ctx context.Context, userIDs []int64) (ma
 	for i, uid := range ids {
 		fields, _ := cmds[i].conns.Result()
 		fed, _ := cmds[i].fed.Result()
-		if a := pickEffective(fields, fed); a != nil {
-			out[uid] = []auth.Activity{*a}
+		fdl, _ := cmds[i].fdl.Result()
+		if acts := effectiveAll(fields, map[string]string{auth.ActivityTypePlaying: fed, auth.ActivityTypeListening: fdl}); len(acts) > 0 {
+			out[uid] = acts
 		}
 	}
 	return out, nil
@@ -375,16 +456,17 @@ func (s *RedisActivityStore) drainNode(ctx context.Context, node string) ([]int6
 type MemoryActivityStore struct {
 	mu    sync.Mutex
 	conns map[int64]map[string]string
-	fed   map[int64]string
+	// fed is each user's federated entries by type.
+	fed   map[int64]map[string]string
 	reads int
 }
 
 func NewMemoryActivityStore() *MemoryActivityStore {
-	return &MemoryActivityStore{conns: map[int64]map[string]string{}, fed: map[int64]string{}}
+	return &MemoryActivityStore{conns: map[int64]map[string]string{}, fed: map[int64]map[string]string{}}
 }
 
-func (m *MemoryActivityStore) effectiveLocked(userID int64) *auth.Activity {
-	return pickEffective(m.conns[userID], m.fed[userID])
+func (m *MemoryActivityStore) effectiveLocked(userID int64) []auth.Activity {
+	return effectiveAll(m.conns[userID], m.fed[userID])
 }
 
 func (m *MemoryActivityStore) apply(userID int64, write func()) bool {
@@ -392,7 +474,7 @@ func (m *MemoryActivityStore) apply(userID int64, write func()) bool {
 	defer m.mu.Unlock()
 	before := m.effectiveLocked(userID)
 	write()
-	return !auth.SameActivity(before, m.effectiveLocked(userID))
+	return !sameActivities(before, m.effectiveLocked(userID))
 }
 
 func (m *MemoryActivityStore) SetConn(_ context.Context, userID, connID int64, a auth.Activity, at int64) (bool, error) {
@@ -400,26 +482,39 @@ func (m *MemoryActivityStore) SetConn(_ context.Context, userID, connID int64, a
 		if m.conns[userID] == nil {
 			m.conns[userID] = map[string]string{}
 		}
-		m.conns[userID][id.Format(connID)] = encodeActivity(a, at)
+		m.conns[userID][connField(connID, a.Type)] = encodeActivity(a, at)
 	}), nil
 }
 
-func (m *MemoryActivityStore) ClearConn(_ context.Context, userID, connID int64) (bool, error) {
+func (m *MemoryActivityStore) ClearConn(_ context.Context, userID, connID int64, typ string) (bool, error) {
 	return m.apply(userID, func() {
-		delete(m.conns[userID], id.Format(connID))
+		for _, t := range activityTypes {
+			if typ == "" || typ == t {
+				delete(m.conns[userID], connField(connID, t))
+			}
+		}
 		if len(m.conns[userID]) == 0 {
 			delete(m.conns, userID)
 		}
 	}), nil
 }
 
-func (m *MemoryActivityStore) SetFederated(_ context.Context, userID int64, a *auth.Activity, at int64) (bool, error) {
+func (m *MemoryActivityStore) SetFederated(_ context.Context, userID int64, typ string, a *auth.Activity, at int64) (bool, error) {
+	if a != nil && a.Type != typ {
+		return false, auth.ErrInvalidActivity
+	}
 	return m.apply(userID, func() {
 		if a == nil {
-			delete(m.fed, userID)
+			delete(m.fed[userID], typ)
+			if len(m.fed[userID]) == 0 {
+				delete(m.fed, userID)
+			}
 			return
 		}
-		m.fed[userID] = encodeActivity(*a, at)
+		if m.fed[userID] == nil {
+			m.fed[userID] = map[string]string{}
+		}
+		m.fed[userID][typ] = encodeActivity(*a, at)
 	}), nil
 }
 
@@ -429,8 +524,8 @@ func (m *MemoryActivityStore) Effective(_ context.Context, userIDs []int64) (map
 	m.reads++
 	out := map[int64][]auth.Activity{}
 	for _, uid := range userIDs {
-		if a := m.effectiveLocked(uid); a != nil {
-			out[uid] = []auth.Activity{*a}
+		if acts := m.effectiveLocked(uid); len(acts) > 0 {
+			out[uid] = acts
 		}
 	}
 	return out, nil
@@ -450,12 +545,11 @@ func (m *MemoryActivityStore) Conns(userID int64) int {
 	return len(m.conns[userID])
 }
 
-// HasFederated reports whether a federated entry is stored for the user.
+// HasFederated reports whether a federated entry of any type is stored for the user.
 func (m *MemoryActivityStore) HasFederated(userID int64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, ok := m.fed[userID]
-	return ok
+	return len(m.fed[userID]) > 0
 }
 
 // ---- the process-wide store ----------------------------------------------------------------

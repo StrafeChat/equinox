@@ -232,11 +232,11 @@ func (s *countingStore) SetConn(ctx context.Context, userID, connID int64, a aut
 	return s.MemoryActivityStore.SetConn(ctx, userID, connID, a, at)
 }
 
-func (s *countingStore) ClearConn(ctx context.Context, userID, connID int64) (bool, error) {
+func (s *countingStore) ClearConn(ctx context.Context, userID, connID int64, typ string) (bool, error) {
 	if err := s.write(); err != nil {
 		return false, err
 	}
-	return s.MemoryActivityStore.ClearConn(ctx, userID, connID)
+	return s.MemoryActivityStore.ClearConn(ctx, userID, connID, typ)
 }
 
 func (s *countingStore) failNext(n int) {
@@ -281,10 +281,16 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // settle waits until the connection's worker is idle with nothing pending.
 func settle(t *testing.T, c *Client) {
 	t.Helper()
-	waitFor(t, "the activity worker to go idle", func() bool {
-		c.act.mu.Lock()
-		defer c.act.mu.Unlock()
-		return !c.act.running && c.act.pending == nil && c.act.timer == nil && !c.act.keepaliveDue
+	waitFor(t, "the activity workers to go idle", func() bool {
+		for _, a := range []*clientActivity{&c.act, &c.listen} {
+			a.mu.Lock()
+			idle := !a.running && a.pending == nil && a.timer == nil && !a.keepaliveDue
+			a.mu.Unlock()
+			if !idle {
+				return false
+			}
+		}
+		return true
 	})
 }
 
@@ -356,7 +362,8 @@ func TestParseActivityFrame(t *testing.T) {
 		{name: "d is a string", raw: `{"op":9,"d":"Minecraft"}`, invalid: true},
 	}
 	for _, c := range cases {
-		act, startedNow, err := parseActivityFrame([]byte(c.raw), now)
+		p, err := parseActivityFrame([]byte(c.raw), now)
+		act, startedNow := p.playing, p.playingNow
 		if c.invalid {
 			if err == nil {
 				t.Errorf("%s: accepted as %+v", c.name, act)
@@ -541,7 +548,7 @@ func TestInvalidActivityAnswers4007(t *testing.T) {
 
 	for _, raw := range []string{
 		`{"op":9,"d":{"activities":[{"type":"playing","name":"A"},{"type":"playing","name":"B"}]}}`,
-		`{"op":9,"d":{"activities":[{"type":"listening","name":"A"}]}}`,
+		`{"op":9,"d":{"activities":[{"type":"watching","name":"A"}]}}`,
 		`{"op":9,"d":{"activities":[{"type":"playing","name":"   "}]}}`,
 		`{"op":9,"d":{"activities":[{"type":"playing","name":"` + strings.Repeat("x", 129) + `"}]}}`,
 	} {
@@ -677,7 +684,7 @@ func TestLapsedActivityClearStillPublishes(t *testing.T) {
 	c := newClient(h, nil, 1, 0)
 	c.handleActivity(frame(playing("Minecraft", 0)))
 	settle(t, c)
-	_, _ = store.ClearConn(context.Background(), 1, c.connID) // the entry expires
+	_, _ = store.ClearConn(context.Background(), 1, c.connID, "") // the entry expires
 	c.handleActivity(frame(""))
 	settle(t, c)
 	if got := n.count(1); got != 2 {
@@ -789,7 +796,7 @@ func TestActivityKeepalive(t *testing.T) {
 	}
 
 	// Redis lost the entry: the next keepalive puts it back, and says so.
-	_, _ = store.MemoryActivityStore.ClearConn(ctx, 1, c.connID)
+	_, _ = store.MemoryActivityStore.ClearConn(ctx, 1, c.connID, "")
 	waitFor(t, "the entry back", func() bool { return store.Conns(1) == 1 })
 	waitFor(t, "its publish", func() bool { return n.count(1) == 2 })
 
@@ -933,7 +940,7 @@ func TestPickEffective(t *testing.T) {
 		{"garbage is skipped", map[string]string{"11": "not json", "12": `{"at":3}`, "13": enc("C", 1)}, "", "C"},
 	}
 	for _, c := range cases {
-		got := pickEffective(c.fields, c.fed)
+		got := pickEffective(c.fields, c.fed, "playing")
 		name := ""
 		if got != nil {
 			name = got.Name
@@ -962,7 +969,7 @@ func TestMemoryStoreChangedIgnoresReportTime(t *testing.T) {
 	if changed, _ := s.SetConn(ctx, 1, 12, a, 3000); changed {
 		t.Error("a second connection reporting the same activity is a change")
 	}
-	if changed, _ := s.ClearConn(ctx, 1, 12); changed {
+	if changed, _ := s.ClearConn(ctx, 1, 12, ""); changed {
 		t.Error("clearing one of two identical reports is a change")
 	}
 	b := a
@@ -970,13 +977,13 @@ func TestMemoryStoreChangedIgnoresReportTime(t *testing.T) {
 	if changed, _ := s.SetConn(ctx, 1, 12, b, 4000); !changed {
 		t.Error("a new start is not a change")
 	}
-	if changed, _ := s.ClearConn(ctx, 1, 12); !changed {
+	if changed, _ := s.ClearConn(ctx, 1, 12, ""); !changed {
 		t.Error("going back to the older report is not a change")
 	}
-	if changed, _ := s.SetFederated(ctx, 1, &auth.Activity{Type: "playing", Name: "Remote", StartedAt: 1}, 5000); !changed {
+	if changed, _ := s.SetFederated(ctx, 1, "playing", &auth.Activity{Type: "playing", Name: "Remote", StartedAt: 1}, 5000); !changed {
 		t.Error("a newer federated entry is not a change")
 	}
-	if changed, _ := s.SetFederated(ctx, 1, nil, 0); !changed {
+	if changed, _ := s.SetFederated(ctx, 1, "playing", nil, 0); !changed {
 		t.Error("removing the effective federated entry is not a change")
 	}
 	got, _ := s.Effective(ctx, []int64{1, 2})
@@ -1113,4 +1120,153 @@ func TestSelfPresenceForReady(t *testing.T) {
 			t.Error("building READY's presence changed the user")
 		}
 	}
+}
+
+func listening(name, artist string, startedAt, endsAt int64) string {
+	raw, _ := json.Marshal(auth.Activity{Type: "listening", Name: name, Artist: artist, StartedAt: startedAt, EndsAt: endsAt})
+	return string(raw)
+}
+
+// A game and a song live side by side: each is stored, cleared and published on its own, a
+// report leaving one out clears it, and the game stays first.
+func TestGameAndSong(t *testing.T) {
+	store := &countingStore{MemoryActivityStore: NewMemoryActivityStore()}
+	useActivityStore(t, store)
+	n := &recNotifier{}
+	h := newActivityHub(t, n)
+	c := newClient(h, nil, 1, 0)
+	now := time.Now().UnixMilli()
+
+	c.handleActivity(frame(playing("Minecraft", now-60_000) + "," + listening("Song", "Artist", now-10_000, now+170_000)))
+	settle(t, c)
+	acts := ActivitiesOf(context.Background(), 1)
+	if len(acts) != 2 || acts[0].Name != "Minecraft" || acts[1].Name != "Song" || acts[1].Artist != "Artist" || acts[1].EndsAt != now+170_000 {
+		t.Fatalf("both: %+v", acts)
+	}
+	if store.Conns(1) != 2 {
+		t.Errorf("entries: %d, want one per type", store.Conns(1))
+	}
+	before := n.count(1)
+
+	// The next song: the game is untouched, the change is published.
+	c.handleActivity(frame(playing("Minecraft", now-60_000) + "," + listening("Next", "Artist", now, now+200_000)))
+	settle(t, c)
+	acts = ActivitiesOf(context.Background(), 1)
+	if len(acts) != 2 || acts[0].Name != "Minecraft" || acts[0].StartedAt != now-60_000 || acts[1].Name != "Next" {
+		t.Fatalf("next song: %+v", acts)
+	}
+	if n.count(1) <= before {
+		t.Error("a new song was not published")
+	}
+
+	// Music paused: the report carries the game alone, and the song goes.
+	c.handleActivity(frame(playing("Minecraft", now-60_000)))
+	settle(t, c)
+	acts = ActivitiesOf(context.Background(), 1)
+	if len(acts) != 1 || acts[0].Type != "playing" || store.Conns(1) != 1 {
+		t.Fatalf("song cleared: %+v (%d entries)", acts, store.Conns(1))
+	}
+
+	// Music alone, the game over.
+	c.handleActivity(frame(listening("Song", "", now, 0)))
+	settle(t, c)
+	acts = ActivitiesOf(context.Background(), 1)
+	if len(acts) != 1 || acts[0].Type != "listening" {
+		t.Fatalf("song alone: %+v", acts)
+	}
+
+	// The socket goes: both entries are cleared after the grace period.
+	c.handleActivity(frame(playing("Factorio", 0) + "," + listening("Song", "", now, 0)))
+	settle(t, c)
+	if !c.closeActivity() {
+		t.Fatal("closeActivity should report entries to clear")
+	}
+	if _, err := store.ClearConn(context.Background(), 1, c.connID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if acts := ActivitiesOf(context.Background(), 1); len(acts) != 0 {
+		t.Errorf("after the socket went: %+v", acts)
+	}
+}
+
+// A song never goes into recent activity; a game still does.
+func TestSongsAreNotRecorded(t *testing.T) {
+	useActivityStore(t, NewMemoryActivityStore())
+	rec := &recHistory{}
+	prev := currentActivityHistory()
+	SetActivityHistory(rec)
+	t.Cleanup(func() { SetActivityHistory(prev) })
+	h := newActivityHub(t, &recNotifier{})
+	c := newClient(h, nil, 1, 0)
+	c.handleActivity(frame(listening("Song", "Artist", 0, 0)))
+	settle(t, c)
+	c.handleActivity(frame(playing("Minecraft", 0) + "," + listening("Song", "Artist", 0, 0)))
+	settle(t, c)
+	c.closeActivity()
+	waitFor(t, "the game to be recorded", func() bool { return rec.has("Minecraft") })
+	if rec.has("Song") {
+		t.Error("a song was recorded in recent activity")
+	}
+}
+
+func TestMemoryStoreTypes(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryActivityStore()
+	game := auth.Activity{Type: "playing", Name: "Minecraft", StartedAt: 1}
+	song := auth.Activity{Type: "listening", Name: "Song", StartedAt: 2, Artist: "A"}
+	if c, _ := s.SetConn(ctx, 1, 11, song, 1000); !c {
+		t.Error("a first song is a change")
+	}
+	if c, _ := s.SetConn(ctx, 1, 11, game, 1000); !c {
+		t.Error("a game beside it is a change")
+	}
+	got, _ := s.Effective(ctx, []int64{1})
+	if len(got[1]) != 2 || got[1][0].Type != "playing" || got[1][1].Type != "listening" {
+		t.Fatalf("order: %+v", got[1])
+	}
+	// The same song from another connection, later: no visible change.
+	if c, _ := s.SetConn(ctx, 1, 12, song, 2000); c {
+		t.Error("the same song again is no change")
+	}
+	if c, _ := s.ClearConn(ctx, 1, 11, "listening"); c {
+		t.Error("connection 12 still has the song")
+	}
+	if c, _ := s.ClearConn(ctx, 1, 12, "listening"); !c {
+		t.Error("the last song gone is a change")
+	}
+	// A federated song beside a federated game, each on its own.
+	if c, _ := s.SetFederated(ctx, 2, "listening", &song, 1000); !c {
+		t.Error("federated song")
+	}
+	if _, err := s.SetFederated(ctx, 2, "playing", &song, 1000); err == nil {
+		t.Error("a song stored as a game should be refused")
+	}
+	if c, _ := s.SetFederated(ctx, 2, "playing", nil, 0); c {
+		t.Error("clearing a game that is not there is no change")
+	}
+	got, _ = s.Effective(ctx, []int64{2})
+	if len(got[2]) != 1 || got[2][0].Name != "Song" {
+		t.Errorf("federated: %+v", got[2])
+	}
+}
+
+// recHistory remembers the names it was told about.
+type recHistory struct {
+	mu    sync.Mutex
+	names map[string]bool
+}
+
+func (r *recHistory) Record(_ context.Context, _ int64, a auth.Activity, _ bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.names == nil {
+		r.names = map[string]bool{}
+	}
+	r.names[a.Name] = true
+}
+
+func (r *recHistory) has(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.names[name]
 }

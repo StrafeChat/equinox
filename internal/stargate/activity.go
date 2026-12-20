@@ -12,10 +12,12 @@ import (
 	"github.com/StrafeChat/equinox/internal/safego"
 )
 
-// Op 9 (ACTIVITY): a connection says what the user is doing right now, or that they
-// stopped. The read loop only parses and validates; the Redis write and the fan-out run on
-// the connection's one worker, in the order the reports arrived, so a set followed by a
-// clear can never land as a set.
+// Op 9 (ACTIVITY): a connection says what the user is doing right now - a game, a song, both
+// or neither - or that they stopped. Each report is the connection's whole state: a type it
+// leaves out is cleared. The read loop only parses and validates; each type has its own slot
+// (Client.act for the game, Client.listen for the song) whose one worker does the Redis write
+// and the fan-out in the order the reports arrived, so a set followed by a clear can never
+// land as a set.
 
 const (
 	// A desktop reports when the game changes, not on a timer; this allows a burst (a
@@ -62,8 +64,11 @@ type ActivityRelayer interface {
 	RelayActivity(ctx context.Context, userID int64)
 }
 
-// activityReport is one accepted op 9: the activity (nil clears) and when it arrived.
+// activityReport is one accepted op 9, for one type: the activity (nil clears) and when it
+// arrived.
 type activityReport struct {
+	// typ is the slot it is for; "" is the game.
+	typ string
 	act *auth.Activity
 	at  int64 // server receive time, unix ms
 	// shown: this connection had reported something before this report. A clear of it that
@@ -71,7 +76,7 @@ type activityReport struct {
 	shown bool
 }
 
-// clientActivity is one connection's op 9 state, guarded by mu.
+// clientActivity is one connection's op 9 state for one activity type, guarded by mu.
 type clientActivity struct {
 	mu sync.Mutex
 	// token bucket for applied reports
@@ -131,48 +136,83 @@ func (a *clientActivity) untilTokenLocked(now time.Time, every time.Duration) ti
 	return 10 * time.Millisecond
 }
 
+// parsedActivities is one op 9 report split by type: nil clears that type. The *Now flags
+// are true when the report gave that activity no usable start of its own (0, or a future
+// time clamped to now).
+type parsedActivities struct {
+	playing, listening       *auth.Activity
+	playingNow, listeningNow bool
+}
+
 // parseActivityFrame reads op 9's d. A missing or null d, a missing or null activities and
-// an empty list all clear. startedNow is true when the report gave no usable start of its
-// own (0, or a future time clamped to now).
-func parseActivityFrame(raw []byte, now time.Time) (act *auth.Activity, startedNow bool, err error) {
+// an empty list all clear.
+func parseActivityFrame(raw []byte, now time.Time) (parsedActivities, error) {
+	var out parsedActivities
 	var frame struct {
 		D json.RawMessage `json:"d"`
 	}
 	if err := json.Unmarshal(raw, &frame); err != nil {
-		return nil, false, auth.ErrInvalidActivity
+		return out, auth.ErrInvalidActivity
 	}
 	d := bytes.TrimSpace(frame.D)
 	if len(d) == 0 || string(d) == "null" {
-		return nil, false, nil
+		return out, nil
 	}
 	if d[0] != '{' {
-		return nil, false, auth.ErrInvalidActivity
+		return out, auth.ErrInvalidActivity
 	}
 	var p ActivityPayload
 	if err := json.Unmarshal(d, &p); err != nil {
-		return nil, false, auth.ErrInvalidActivity
+		return out, auth.ErrInvalidActivity
 	}
 	acts, err := auth.NormalizeActivities(p.Activities, now)
 	if err != nil {
-		return nil, false, err
+		return out, err
 	}
-	if len(acts) == 0 {
-		return nil, false, nil
+	// NormalizeActivities keeps the order and allows one of each type.
+	for i := range acts {
+		reported := p.Activities[i].StartedAt
+		startedNow := reported == 0 || reported > now.UnixMilli()
+		a := acts[i]
+		if a.Type == auth.ActivityTypeListening {
+			out.listening, out.listeningNow = &a, startedNow
+		} else {
+			out.playing, out.playingNow = &a, startedNow
+		}
 	}
-	reported := p.Activities[0].StartedAt
-	return &acts[0], reported == 0 || reported > now.UnixMilli(), nil
+	return out, nil
 }
 
-// handleActivity is op 9 on the read loop: validate, then hand to the worker. An invalid
-// report is answered 4007 and the socket stays open; an over-budget one is not answered.
+// handleActivity is op 9 on the read loop: validate, then hand each type to its slot. An
+// invalid report is answered 4007 and the socket stays open; an over-budget one is not
+// answered. A slot whose activity did not change does nothing.
 func (c *Client) handleActivity(raw []byte) {
 	now := time.Now()
-	act, startedNow, err := parseActivityFrame(raw, now)
+	p, err := parseActivityFrame(raw, now)
 	if err != nil {
 		c.sendError(errInvalidActivity, "invalid activity")
 		return
 	}
-	c.queueActivity(activityReport{act: act, at: now.UnixMilli()}, startedNow)
+	at := now.UnixMilli()
+	c.queueActivity(activityReport{typ: auth.ActivityTypePlaying, act: p.playing, at: at}, p.playingNow)
+	c.queueActivity(activityReport{typ: auth.ActivityTypeListening, act: p.listening, at: at}, p.listeningNow)
+}
+
+// slot is the connection's state for an activity type: the song's, or the game's for any
+// other (including "").
+func (c *Client) slot(typ string) *clientActivity {
+	if typ == auth.ActivityTypeListening {
+		return &c.listen
+	}
+	return &c.act
+}
+
+// slotType is the activity type a slot is for.
+func (c *Client) slotType(a *clientActivity) string {
+	if a == &c.listen {
+		return auth.ActivityTypeListening
+	}
+	return auth.ActivityTypePlaying
 }
 
 func (c *Client) activityRefill() time.Duration {
@@ -206,7 +246,7 @@ func (c *Client) activityKeepaliveEvery() time.Duration {
 // queueActivity puts a report in the pending slot unless it changes nothing, and starts the
 // worker when it is idle and not waiting for a token.
 func (c *Client) queueActivity(r activityReport, startedNow bool) {
-	a := &c.act
+	a := c.slot(r.typ)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
@@ -216,8 +256,8 @@ func (c *Client) queueActivity(r activityReport, startedNow bool) {
 	if a.pending != nil {
 		latest = a.pending.act
 	}
-	// The same game reported again without a start of its own keeps the one already shown:
-	// "now" would restart its clock on every repeat.
+	// The same game (or song) reported again without a start of its own keeps the one already
+	// shown: "now" would restart its clock on every repeat.
 	if startedNow && r.act != nil && latest != nil && latest.Type == r.act.Type && latest.Name == r.act.Name {
 		r.act.StartedAt = latest.StartedAt
 	}
@@ -232,35 +272,35 @@ func (c *Client) queueActivity(r activityReport, startedNow bool) {
 		return
 	}
 	a.pending = &r
-	c.kickActivityLocked()
+	c.kickActivityLocked(a)
 }
 
-// kickActivityLocked starts the worker if there is work, it is not running, and it is not
-// waiting for a token or a retry (the timer will start it). Caller holds c.act.mu.
-func (c *Client) kickActivityLocked() {
-	a := &c.act
+// kickActivityLocked starts a slot's worker if there is work, it is not running, and it is
+// not waiting for a token or a retry (the timer will start it). Caller holds a.mu.
+func (c *Client) kickActivityLocked(a *clientActivity) {
 	if a.closed || a.running || a.timer != nil || (a.pending == nil && !a.keepaliveDue) {
 		return
 	}
 	a.running = true
-	safego.Go("stargate", c.activityWorker)
+	safego.Go("stargate", func() { c.activityWorker(a) })
 }
 
-// activityTokenReady is the over-budget (or retry) timer: the worker may go on.
-func (c *Client) activityTokenReady() {
-	a := &c.act
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.timer = nil
-	c.kickActivityLocked()
+// activityTokenReady is the over-budget (or retry) timer: the slot's worker may go on.
+func (c *Client) activityTokenReady(a *clientActivity) func() {
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.timer = nil
+		c.kickActivityLocked(a)
+	}
 }
 
 // activityWorker applies this connection's work one item at a time, in order: a
 // keepalive tick, then pending reports, each report costing a token, until there is
 // nothing left, the bucket is empty or a write failed (then it arms the timer and stops),
 // or the socket is gone.
-func (c *Client) activityWorker() {
-	a := &c.act
+func (c *Client) activityWorker(a *clientActivity) {
+	typ := c.slotType(a)
 	for {
 		a.mu.Lock()
 		if a.closed {
@@ -279,7 +319,7 @@ func (c *Client) activityWorker() {
 			at := a.currentAt
 			a.mu.Unlock()
 			if keep {
-				safego.Run("stargate", func() { c.keepActivity(act, at, relay) })
+				safego.Run("stargate", func() { c.keepActivity(a, act, at, relay) })
 			}
 			continue
 		}
@@ -292,11 +332,12 @@ func (c *Client) activityWorker() {
 		every := c.activityRefill()
 		if !a.takeTokenLocked(now, every) {
 			a.running = false
-			a.timer = time.AfterFunc(a.untilTokenLocked(now, every), c.activityTokenReady)
+			a.timer = time.AfterFunc(a.untilTokenLocked(now, every), c.activityTokenReady(a))
 			a.mu.Unlock()
 			return
 		}
 		r := *a.pending
+		r.typ = typ
 		a.pending = nil
 		r.shown = r.shown || a.current != nil
 		prev := a.current
@@ -306,9 +347,12 @@ func (c *Client) activityWorker() {
 		}
 		firstTry := a.retries == 0
 		a.mu.Unlock()
-		// Recent activity follows what the connection reported, whether or not the store
-		// write lands (a retry of the same report finds prev already equal to it).
-		noteActivityChange(c.userID, prev, r.act)
+		// Recent activity follows the game the connection reported, whether or not the store
+		// write lands (a retry of the same report finds prev already equal to it). Songs are
+		// never kept.
+		if typ == auth.ActivityTypePlaying {
+			noteActivityChange(c.userID, prev, r.act)
+		}
 
 		ok := false
 		safego.Run("stargate", func() { ok = c.applyActivity(r, firstTry) })
@@ -321,7 +365,7 @@ func (c *Client) activityWorker() {
 				a.retries++
 				a.pending = &r
 				a.running = false
-				a.timer = time.AfterFunc(c.activityRetryAfter(a.retries), c.activityTokenReady)
+				a.timer = time.AfterFunc(c.activityRetryAfter(a.retries), c.activityTokenReady(a))
 				a.mu.Unlock()
 				return
 			}
@@ -329,17 +373,17 @@ func (c *Client) activityWorker() {
 			a.retries = 0
 			if r.act == nil {
 				a.dirty = false
-				c.stopKeepaliveLocked()
+				c.stopKeepaliveLocked(a)
 			} else {
-				c.startKeepaliveLocked()
+				c.startKeepaliveLocked(a)
 			}
 		}
 		a.mu.Unlock()
 	}
 }
 
-// applyActivity writes one report and, when the user's effective activity changed,
-// publishes it. Reports whether the write landed. Game names are never logged.
+// applyActivity writes one report and, when the user's effective activities changed,
+// publishes them. Reports whether the write landed. Game and song names are never logged.
 func (c *Client) applyActivity(r activityReport, logFailure bool) bool {
 	st := CurrentActivityStore()
 	if st == nil {
@@ -349,7 +393,7 @@ func (c *Client) applyActivity(r activityReport, logFailure bool) bool {
 	var changed bool
 	var err error
 	if r.act == nil {
-		changed, err = st.ClearConn(ctx, c.userID, c.connID)
+		changed, err = st.ClearConn(ctx, c.userID, c.connID, r.typ)
 	} else {
 		changed, err = st.SetConn(ctx, c.userID, c.connID, *r.act, r.at)
 	}
@@ -372,23 +416,21 @@ func (c *Client) applyActivity(r activityReport, logFailure bool) bool {
 	return true
 }
 
-// startKeepaliveLocked starts the keepalive ticks unless they are already running.
-// Caller holds c.act.mu.
-func (c *Client) startKeepaliveLocked() {
-	a := &c.act
+// startKeepaliveLocked starts a slot's keepalive ticks unless they are already running.
+// Caller holds a.mu.
+func (c *Client) startKeepaliveLocked(a *clientActivity) {
 	if a.closed || a.keepalive != nil {
 		return
 	}
 	a.keepaliveGen++
 	gen := a.keepaliveGen
 	a.keepaliveTicks = 0
-	a.keepalive = time.AfterFunc(c.activityKeepaliveEvery(), func() { c.activityKeepaliveTick(gen) })
+	a.keepalive = time.AfterFunc(c.activityKeepaliveEvery(), func() { c.activityKeepaliveTick(a, gen) })
 }
 
-// stopKeepaliveLocked stops the ticks and drops a tick's work not done yet. Caller holds
-// c.act.mu.
-func (c *Client) stopKeepaliveLocked() {
-	a := &c.act
+// stopKeepaliveLocked stops a slot's ticks and drops a tick's work not done yet. Caller
+// holds a.mu.
+func (c *Client) stopKeepaliveLocked(a *clientActivity) {
 	if a.keepalive != nil {
 		a.keepalive.Stop()
 		a.keepalive = nil
@@ -399,8 +441,7 @@ func (c *Client) stopKeepaliveLocked() {
 
 // activityKeepaliveTick hands the worker a keepalive - and every activityRelayTicks-th
 // time a relay - and arms the next tick.
-func (c *Client) activityKeepaliveTick(gen int) {
-	a := &c.act
+func (c *Client) activityKeepaliveTick(a *clientActivity, gen int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed || gen != a.keepaliveGen {
@@ -411,8 +452,8 @@ func (c *Client) activityKeepaliveTick(gen int) {
 	if a.keepaliveTicks%activityRelayTicks == 0 {
 		a.relayDue = true
 	}
-	a.keepalive = time.AfterFunc(c.activityKeepaliveEvery(), func() { c.activityKeepaliveTick(gen) })
-	c.kickActivityLocked()
+	a.keepalive = time.AfterFunc(c.activityKeepaliveEvery(), func() { c.activityKeepaliveTick(a, gen) })
+	c.kickActivityLocked(a)
 }
 
 // keepActivity is one keepalive, on the worker so it cannot overtake a report: the
@@ -420,7 +461,7 @@ func (c *Client) activityKeepaliveTick(gen int) {
 // renews the hash's expiry and puts the entry back if Redis lost it - published then, as
 // the change it is - and, when relay is set, the user's presence goes to other instances
 // again so their copy of the activity does not expire either.
-func (c *Client) keepActivity(act auth.Activity, at int64, relay bool) {
+func (c *Client) keepActivity(a *clientActivity, act auth.Activity, at int64, relay bool) {
 	st := CurrentActivityStore()
 	if st == nil {
 		return
@@ -428,7 +469,9 @@ func (c *Client) keepActivity(act auth.Activity, at int64, relay bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), activityWriteTimeout)
 	changed, err := st.SetConn(ctx, c.userID, c.connID, act, at)
 	cancel()
-	recordActivity(c.userID, act, false)
+	if a == &c.act {
+		recordActivity(c.userID, act, false)
+	}
 	if err != nil {
 		// The next tick tries again; the expiry leaves room for eleven more.
 		logger.Warn("stargate", "activity keepalive failed: user_id=%d: %v", c.userID, err)
@@ -447,14 +490,19 @@ func (c *Client) keepActivity(act auth.Activity, at int64, relay bool) {
 }
 
 // closeActivity marks the connection gone: pending work is dropped, the timers stopped,
-// and nothing is written for it again. Reports whether the store may still hold an entry
-// for it, which the hub then clears after the grace period.
+// and nothing is written for it again, for both slots. Reports whether the store may still
+// hold an entry of either for it, which the hub then clears after the grace period.
 func (c *Client) closeActivity() bool {
-	a := &c.act
+	game := c.closeSlot(&c.act)
+	song := c.closeSlot(&c.listen)
+	return game || song
+}
+
+func (c *Client) closeSlot(a *clientActivity) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.closed = true
-	if a.current != nil {
+	if a == &c.act && a.current != nil {
 		recordActivity(c.userID, *a.current, false) // played until the socket went
 	}
 	a.pending = nil
@@ -462,7 +510,7 @@ func (c *Client) closeActivity() bool {
 		a.timer.Stop()
 		a.timer = nil
 	}
-	c.stopKeepaliveLocked()
+	c.stopKeepaliveLocked(a)
 	return a.dirty
 }
 
@@ -530,7 +578,7 @@ func (h *Hub) clearConnActivity(userID, connID int64, attempt int) (changed, ok 
 		return false, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), activityWriteTimeout)
-	changed, err := st.ClearConn(ctx, userID, connID)
+	changed, err := st.ClearConn(ctx, userID, connID, "")
 	cancel()
 	if err != nil {
 		logger.Warn("stargate", "activity cleanup failed (attempt %d): user_id=%d: %v", attempt, userID, err)

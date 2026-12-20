@@ -72,8 +72,10 @@ type Client struct {
 	subTokens   int
 	subRefilled time.Time
 
-	// act is op 9's state (activity.go), shared by readPump and the connection's worker.
-	act clientActivity
+	// act and listen are op 9's state (activity.go) for the game and the song, each shared
+	// by readPump and that slot's worker.
+	act    clientActivity
+	listen clientActivity
 
 	// READY is the first frame a socket gets (docs/gateway). The socket joins its user
 	// channel before READY is read, so nothing published meanwhile is missed; events the hub

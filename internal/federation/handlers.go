@@ -1176,6 +1176,7 @@ func (h *Handler) Presence(c fiber.Ctx) error {
 	if err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid activities"})
 	}
+	song := relayedListening(body.Presence.Listening, now)
 	ctx := c.Context()
 	shadow, err := h.svc.users.GetByRemote(ctx, requester, originID)
 	if err != nil {
@@ -1199,15 +1200,27 @@ func (h *Handler) Presence(c fiber.Ctx) error {
 			return fail(c, err, map[string]any{"peer": requester, "user_id": shadow.ID})
 		}
 	}
-	// Someone who reads offline is doing nothing anyone may see; their entry goes.
+	// Someone who reads offline is doing nothing anyone may see; their entries go. A peer
+	// from before songs sends no "listening", which clears ours: that is what it means.
 	var act *auth.Activity
 	if online && len(acts) > 0 {
 		act = &acts[0]
 	}
+	if !online {
+		song = nil
+	}
 	activityChanged := false
 	if st := stargate.CurrentActivityStore(); st != nil {
-		if activityChanged, err = st.SetFederated(ctx, shadow.ID, act, now.UnixMilli()); err != nil {
-			logger.Warn("federation", "relayed activity not stored: peer=%s user_id=%d: %v", requester, shadow.ID, err)
+		for _, w := range []struct {
+			typ string
+			a   *auth.Activity
+		}{{auth.ActivityTypePlaying, act}, {auth.ActivityTypeListening, song}} {
+			changed, err := st.SetFederated(ctx, shadow.ID, w.typ, w.a, now.UnixMilli())
+			if err != nil {
+				logger.Warn("federation", "relayed activity not stored: peer=%s user_id=%d: %v", requester, shadow.ID, err)
+				continue
+			}
+			activityChanged = activityChanged || changed
 		}
 	}
 	if updated == nil {
@@ -1219,8 +1232,8 @@ func (h *Handler) Presence(c fiber.Ctx) error {
 		stargate.PublishPresenceUpdate(ctx, h.svc.redis, region, updated)
 	case activityChanged:
 		stargate.PublishActivityChange(ctx, h.svc.redis, region, updated)
-	case online && act == nil:
-		// "Playing nothing", and nothing changed here: either nothing was stored, or what
+	case online && act == nil && song == nil:
+		// "Doing nothing", and nothing changed here: either nothing was stored, or what
 		// was stored lapsed (the 12 h expiry, outlasting a home that went quiet) while local
 		// clients still show the game they were told about. The two look the same from
 		// here, so the end is published either way - cheap, because a home sends such a
@@ -1230,22 +1243,48 @@ func (h *Handler) Presence(c fiber.Ctx) error {
 	return c.SendStatus(http.StatusNoContent)
 }
 
+// maxRelayedActivities is how long a relay's activities list may be: one game. It is not
+// auth.MaxActivities (one of each type, for op 9) - a song travels in its own field - and
+// every peer since activities began holds to the same one.
+const maxRelayedActivities = 1
+
 // relayedActivities re-checks what a peer says its user is doing with the rules the
 // gateway applies to op 9 (auth.NormalizeActivity: the type, the sanitised name, the
-// clamped start). More than auth.MaxActivities is refused outright. An entry that fails
+// clamped start). More than maxRelayedActivities is refused outright. An entry that fails
 // the rules is dropped rather than failing the relay, so a newer peer's type this instance
 // does not know costs the activity, not the status that came with it.
+//
+// Activities holds games only: a song is relayed in its own field (relayedListening), and one
+// found here is dropped like any type this instance does not take in this list.
 func relayedActivities(in []auth.Activity, now time.Time) ([]auth.Activity, error) {
-	if len(in) > auth.MaxActivities {
+	if len(in) > maxRelayedActivities {
 		return nil, auth.ErrInvalidActivity
 	}
 	var out []auth.Activity
 	for _, a := range in {
+		if a.Type != auth.ActivityTypePlaying {
+			continue
+		}
 		if n, err := auth.NormalizeActivity(a, now); err == nil {
 			out = append(out, n)
 		}
 	}
 	return out, nil
+}
+
+// relayedListening re-checks a relayed song with the gateway's rules; nil when there is none
+// or it fails them (the status still applies). Art is never taken from a peer: what a home
+// relays is its own proxy's address, and it sends none (auth.WithActivitiesForPeer).
+func relayedListening(in *auth.Activity, now time.Time) *auth.Activity {
+	if in == nil || in.Type != auth.ActivityTypeListening {
+		return nil
+	}
+	n, err := auth.NormalizeActivity(*in, now)
+	if err != nil {
+		return nil
+	}
+	n.Art = ""
+	return &n
 }
 
 // Peers GET /federation/peers (client-authenticated, not S2S): instances we've talked to.
