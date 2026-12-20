@@ -20,6 +20,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/games"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/relationships"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
@@ -442,6 +443,8 @@ func main() {
 	// same store the API reads, so a status change made there carries the activity.
 	activities := stargate.NewActivityStore(redis, cfg.Database.Redis.CachePrefix)
 	stargate.SetActivityStore(activities)
+	// Recent activity: the games accounts that turned it on played in the last 14 days.
+	stargate.SetActivityHistory(games.NewHistory(games.NewStore(scylla), userRepo, nil, nil, cfg.Database.Redis.CachePrefix))
 
 	// This process's place among the gateways sharing the instance: presence, the connection
 	// cap and connection activities span all of them, and a crashed one is reaped by the rest.

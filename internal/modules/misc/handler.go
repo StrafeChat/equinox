@@ -60,6 +60,13 @@ type Features struct {
 	// Activities: the gateway takes op 9 (what the user is playing) and presence carries
 	// it. Always on; a client only reports one when its user turned sharing on.
 	Activities Feature `json:"activities"`
+	// GameDetails: GET /games/lookup answers with IGDB's details (cover, genres, year) for
+	// the games people play - on when the operator set IGDB credentials. Clients show the
+	// name alone otherwise.
+	GameDetails Feature `json:"game_details"`
+	// RecentActivity: accounts may keep the games they played in the last 14 days on their
+	// profile (/users/@me/recent-activity, opt-in). Always on in this version.
+	RecentActivity Feature `json:"recent_activity"`
 	// SSO is sign-in through the operator's own identity provider: mode off, optional (a
 	// button beside the password form) or required (the only way in).
 	SSO SSOFeature `json:"sso"`
@@ -209,6 +216,8 @@ func (h *Handler) Index(c fiber.Ctx) error {
 			Voice:            Feature{Enabled: h.cfg.Voice.Enabled},
 			Gifs:             gifsFeature(h.cfg),
 			Activities:       activitiesFeature(),
+			GameDetails:      Feature{Enabled: h.cfg.Games.IGDBEnabled()},
+			RecentActivity:   Feature{Enabled: true},
 			SSO:              ssoFeature(h.cfg),
 			DiscordTemplates: Feature{Enabled: h.cfg.Flags.DiscordTemplates},
 		},

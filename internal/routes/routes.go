@@ -20,4 +20,5 @@ func SetupRoutes(d Deps) {
 	SetupGifsRoutes(d)
 	SetupPushRoutes(d)
 	SetupConnectionsRoutes(d)
+	SetupGamesRoutes(d)
 }
