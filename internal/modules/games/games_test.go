@@ -66,7 +66,7 @@ func TestApicalypseStringDropsQuotes(t *testing.T) {
 }
 
 func TestCleanText(t *testing.T) {
-	if got := cleanText("a‮b\tc", 50, false); got != "ab c" {
+	if got := cleanText("a\u202Eb\tc", 50, false); got != "ab c" {
 		t.Fatalf("got %q", got)
 	}
 	long := strings.Repeat("word ", 200)
