@@ -312,4 +312,17 @@ func TestLiveScyllaSnowflakeUncertainReplySkipsWithoutDuplicate(t *testing.T) {
 	if nextID <= first || gotSeq != 32 {
 		t.Fatalf("expected retry after uncertain commit to skip to seq 32, got id=%d seq=%d", nextID, gotSeq)
 	}
+
+	// Advancing wall-clock time must refresh the reservation so a later ID never carries
+	// a stale millisecond from an earlier cached batch.
+	later := frozen.Add(5 * time.Second)
+	alloc.now = func() time.Time { return later }
+	laterID, err := alloc.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotMS := (laterID >> 22) + snowflakeEpoch
+	if gotMS != later.UnixMilli() {
+		t.Fatalf("later ID carried stale timestamp %d, want %d", gotMS, later.UnixMilli())
+	}
 }

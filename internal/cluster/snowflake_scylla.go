@@ -86,7 +86,8 @@ func (a *ScyllaSnowflakeAllocator) Next(ctx context.Context) (int64, error) {
 	if a.fenced {
 		return 0, ErrSnowflakeOwnershipLost
 	}
-	if a.nextSeq > a.endSeq || !a.now().UTC().Before(a.leaseUntil) {
+	nowTime := a.now().UTC()
+	if a.nextSeq > a.endSeq || nowTime.UnixMilli() > a.curMS || !nowTime.Before(a.leaseUntil) {
 		if err := a.reserveBatchLocked(ctx); err != nil {
 			return 0, err
 		}
