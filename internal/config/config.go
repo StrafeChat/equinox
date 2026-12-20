@@ -369,6 +369,9 @@ type AppConfig struct {
 	// ScyllaIDAuthority (REGIONAL_SCYLLA_ID_AUTHORITY) opts into Scylla SERIAL CAS
 	// snowflake node ownership and durable high-water reservation instead of Redis.
 	ScyllaIDAuthority bool
+	// ScyllaLeases (REGIONAL_SCYLLA_LEASES) opts into Scylla SERIAL CAS for periodic job
+	// claims, federation outbox leases, and federation replay nonces instead of Redis.
+	ScyllaLeases bool
 	// WebURL is the browser-facing URL of the web client (e.g. https://web.strafe.chat),
 	// advertised on GET / so clients/tools can discover it. Optional.
 	WebURL string
@@ -602,6 +605,7 @@ func Load() (*Config, error) {
 			SnowflakeNode:     int64(getEnvInt("SNOWFLAKE_NODE_ID", 0)),
 			SnowflakeRange:    strings.TrimSpace(getEnvString("SNOWFLAKE_NODE_RANGE", "")),
 			ScyllaIDAuthority: getEnvBool("REGIONAL_SCYLLA_ID_AUTHORITY", false),
+			ScyllaLeases:      getEnvBool("REGIONAL_SCYLLA_LEASES", false),
 			WebURL:         strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
 		},
 		HTTP: HTTPConfig{
