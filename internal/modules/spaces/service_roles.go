@@ -279,12 +279,16 @@ func (s *Service) UpdateSpaceRole(ctx context.Context, actorID, spaceID, roleID 
 	}
 	// Runs after the deferred unlock below, and off the request: working out what changed for
 	// every member in every room can take a while in a big space.
-	viewChanged := false
+	viewChanged, permsChanged := false, false
 	var snapBefore *Snapshot
 	defer func() {
 		if viewChanged {
 			bg := context.WithoutCancel(ctx)
 			s.later(func() { s.republishViewChanges(bg, spaceID, snapBefore) })
+		}
+		if permsChanged && !viewChanged {
+			// Voice bits and the like: nobody's view changed, but what they may do did.
+			s.permissionsChanged(ctx, spaceID)
 		}
 	}()
 	// Held for the whole read-modify-write, not only for a move: the role's row is written
@@ -366,6 +370,7 @@ func (s *Service) UpdateSpaceRole(ctx context.Context, actorID, spaceID, roleID 
 	updated := findRole(all, roleID)
 	s.publishSpaceEvent(ctx, spaceID, "SPACE_ROLE_UPDATE", spaceRoleEventData(updated))
 	viewChanged = roleViewChanged(before.Permissions, updated.Permissions)
+	permsChanged = before.Permissions != updated.Permissions
 	changes := map[string]change{}
 	diff(changes, "name", before.Name, updated.Name)
 	diff(changes, "permissions", before.Permissions, updated.Permissions)

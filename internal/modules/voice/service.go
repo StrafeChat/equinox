@@ -363,6 +363,88 @@ func (s *Service) OnSpaceRoomRemoved(ctx context.Context, spaceID, roomID int64)
 	}
 }
 
+// OnSpacePermissionsChanged is what the spaces module calls after anything that can change
+// someone's permissions in a space's rooms: a role's bits, a member's roles, a room or
+// section override, a room's sync. Everyone connected to one of the space's calls hosted here
+// gets their permissions applied again at once, as on Discord: losing Connect (or View Room)
+// disconnects, losing Speak suppresses the microphone, losing Video stops the camera and
+// screen share, and gaining them back lifts the same. Without this a change only took effect
+// on the next join. Only the instance hosting the call acts; a mirror hears the result.
+func (s *Service) OnSpacePermissionsChanged(ctx context.Context, spaceID int64) {
+	roomIDs, err := s.store.ActiveRooms(ctx)
+	if err != nil {
+		return
+	}
+	for _, roomID := range roomIDs {
+		room, err := s.rooms.LoadRoom(ctx, roomID)
+		if err != nil || room == nil || room.SpaceID == nil || *room.SpaceID != spaceID || s.remoteOrigin(room) != "" {
+			continue
+		}
+		states, err := s.store.RoomStates(ctx, roomID)
+		if err != nil {
+			continue
+		}
+		for i := range states {
+			s.applyPerms(ctx, room, &states[i], true)
+		}
+	}
+}
+
+// applyPerms brings one connected state in line with its user's current permissions in a
+// space room. force pushes the LiveKit grant even when nothing visible changed (after a
+// permission change, Video may have come or gone with no flag to show it); the reconciler
+// calls it unforced, so a sweep only talks to LiveKit for a state that is actually out of
+// line.
+func (s *Service) applyPerms(ctx context.Context, room *rooms.RoomWithParticipants, st *State, force bool) {
+	if room.SpaceID == nil {
+		return
+	}
+	perms, err := s.PermsFor(ctx, st.UserID, &room.Room)
+	if err != nil && !errors.Is(err, spaces.ErrNotMember) {
+		return // a read that failed says nothing about what they may do
+	}
+	if err != nil || !perms.Connect {
+		if err := s.leave(ctx, st.UserID, room.ID, true); err != nil {
+			logger.Err("voice", err, map[string]any{"user_id": st.UserID, "room_id": room.ID, "stage": "permissions changed"})
+		}
+		return
+	}
+	suppress, priority := !perms.Speak, perms.Priority
+	dropVideo := !perms.Video && (st.SelfVideo || st.SelfStream)
+	changed := suppress != st.Suppress || priority != st.Priority || dropVideo
+	if !changed && !force {
+		return
+	}
+	roomName := RoomName(room.ID)
+	if err := s.lk.SetPermission(ctx, roomName, st.Identity(), !st.Deaf, sourcesFor(perms.Speak, perms.Video, st.Mute)); err != nil {
+		logger.Warn("voice", "set permission for %s: %v", st.Identity(), err)
+	}
+	if suppress && !st.Suppress {
+		if err := s.lk.MuteSource(ctx, roomName, st.Identity(), livekit.TrackSource_MICROPHONE); err != nil {
+			logger.Warn("voice", "suppress %s: %v", st.Identity(), err)
+		}
+	}
+	if dropVideo {
+		for _, src := range []livekit.TrackSource{livekit.TrackSource_CAMERA, livekit.TrackSource_SCREEN_SHARE, livekit.TrackSource_SCREEN_SHARE_AUDIO} {
+			if err := s.lk.MuteSource(ctx, roomName, st.Identity(), src); err != nil {
+				logger.Warn("voice", "stop video for %s: %v", st.Identity(), err)
+			}
+		}
+	}
+	if !changed {
+		return
+	}
+	st.Suppress, st.Priority = suppress, priority
+	if dropVideo {
+		st.SelfVideo, st.SelfStream = false, false
+	}
+	if err := s.store.PutState(ctx, st); err != nil {
+		logger.Err("voice", err, map[string]any{"user_id": st.UserID, "room_id": room.ID, "stage": "permissions changed"})
+		return
+	}
+	s.publishState(ctx, room, st, false)
+}
+
 // OnRoomAccessLost is what the spaces module calls with members who can no longer view a room
 // after a permission change: any of them connected there is disconnected, as on Discord. A
 // room's media and its rotated keys are for the people who may be in it, and a client left
@@ -1225,6 +1307,11 @@ func (s *Service) sweepRoom(ctx context.Context, roomID int64, room *rooms.RoomW
 	for i := range states {
 		st := &states[i]
 		if _, ok := present[st.Identity()]; ok {
+			// Connected: the backstop for a permission change whose hook did not run (another
+			// process made it, or it failed). Talks to LiveKit only when the state is out of line.
+			if room != nil {
+				s.applyPerms(ctx, room, st, false)
+			}
 			continue
 		}
 		if time.Since(st.IssuedAt) < reconcileGrace {

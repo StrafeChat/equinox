@@ -183,6 +183,7 @@ func (s *Service) visibilityAffectedRooms(ctx context.Context, spaceID int64, ro
 // changes, which are infrequent admin actions, and reads the snapshot: call it after
 // invalidateSnapshot, or a room just made private still reads as public.
 func (s *Service) republishRoomVisibility(ctx context.Context, spaceID int64, roomIDs []int64) {
+	defer s.permissionsChanged(ctx, spaceID)
 	if s.redis == nil || len(roomIDs) == 0 {
 		return
 	}
@@ -221,6 +222,7 @@ func (s *Service) republishRoomVisibility(ctx context.Context, spaceID int64, ro
 // could see, and each one has the gateway re-check every subscription they hold. With no
 // before, it falls back to doing exactly that.
 func (s *Service) republishViewChanges(ctx context.Context, spaceID int64, before *Snapshot) {
+	defer s.permissionsChanged(ctx, spaceID)
 	if s.redis == nil && s.accessLost == nil && s.webhooks == nil {
 		return
 	}
@@ -298,6 +300,7 @@ func (s *Service) republishAllRooms(ctx context.Context, spaceID int64) {
 // or closed, and nothing else. The SPACE_ROOM_DELETE also ends their subscription to the
 // room, since the gateway authorizes a subscription only when it is made.
 func (s *Service) republishMemberVisibility(ctx context.Context, spaceID, userID int64, before, after []int64) {
+	defer s.permissionsChanged(ctx, spaceID)
 	if s.redis == nil {
 		return
 	}
