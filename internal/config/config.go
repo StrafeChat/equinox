@@ -31,6 +31,7 @@ type Config struct {
 	Mail       MailConfig
 	Push       PushConfig
 	Gifs       GifsConfig
+	Games      GamesConfig
 	Media      MediaProxyConfig
 	Webhooks   WebhooksConfig
 	// Connections is the profile connections (internal/modules/connections).
@@ -242,6 +243,20 @@ type GifsConfig struct {
 	GiphyAPIKey    string
 	HeypsterAPIKey string
 }
+
+// GamesConfig is the game details shown beside "Playing X" and in recent activity
+// (internal/modules/games): cover art, genres, release year and a summary from IGDB, which
+// needs a Twitch application's client credentials (https://api-docs.igdb.com). Without them
+// activities show the name alone. Only this server talks to IGDB - it sends a game's name,
+// never who is playing it - and covers reach clients through the instance's image proxy.
+// Never log the secret.
+type GamesConfig struct {
+	IGDBClientID     string
+	IGDBClientSecret string
+}
+
+// IGDBEnabled reports whether both IGDB credentials are set.
+func (g GamesConfig) IGDBEnabled() bool { return g.IGDBClientID != "" && g.IGDBClientSecret != "" }
 
 // FederationConfig makes this instance addressable by other StrafeChat instances.
 // Disabled unless FEDERATION_DOMAIN is set: then local users are `name#0001@Domain`,
@@ -653,6 +668,7 @@ func Load() (*Config, error) {
 		Captcha: loadCaptchaConfig(),
 		Voice:   loadVoiceConfig(),
 		Gifs:    loadGifsConfig(),
+		Games:   loadGamesConfig(),
 		Database: DatabaseConfig{
 			Scylla: ScyllaConfig{
 				LocalDC:  strings.TrimSpace(getEnvString("SCYLLA_LOCAL_DC", "")),
@@ -1044,6 +1060,12 @@ func loadGifsConfig() GifsConfig {
 		GiphyAPIKey:    firstNonEmpty(env("GIPHY_API_KEY"), env("STRAFE_GIPHY_API_KEY")),
 		HeypsterAPIKey: firstNonEmpty(env("HEYPSTER_API_KEY"), env("STRAFE_HEYPSTER_API_KEY")),
 	}
+}
+
+// loadGamesConfig reads IGDB_CLIENT_ID / IGDB_CLIENT_SECRET (a Twitch application's).
+func loadGamesConfig() GamesConfig {
+	env := func(k string) string { return strings.TrimSpace(getEnvString(k, "")) }
+	return GamesConfig{IGDBClientID: env("IGDB_CLIENT_ID"), IGDBClientSecret: env("IGDB_CLIENT_SECRET")}
 }
 
 func loadVoiceConfig() VoiceConfig {

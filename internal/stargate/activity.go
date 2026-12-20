@@ -299,12 +299,16 @@ func (c *Client) activityWorker() {
 		r := *a.pending
 		a.pending = nil
 		r.shown = r.shown || a.current != nil
+		prev := a.current
 		a.current, a.currentAt, a.stale = r.act, r.at, false
 		if r.act != nil {
 			a.dirty = true
 		}
 		firstTry := a.retries == 0
 		a.mu.Unlock()
+		// Recent activity follows what the connection reported, whether or not the store
+		// write lands (a retry of the same report finds prev already equal to it).
+		noteActivityChange(c.userID, prev, r.act)
 
 		ok := false
 		safego.Run("stargate", func() { ok = c.applyActivity(r, firstTry) })
@@ -424,6 +428,7 @@ func (c *Client) keepActivity(act auth.Activity, at int64, relay bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), activityWriteTimeout)
 	changed, err := st.SetConn(ctx, c.userID, c.connID, act, at)
 	cancel()
+	recordActivity(c.userID, act, false)
 	if err != nil {
 		// The next tick tries again; the expiry leaves room for eleven more.
 		logger.Warn("stargate", "activity keepalive failed: user_id=%d: %v", c.userID, err)
@@ -449,6 +454,9 @@ func (c *Client) closeActivity() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.closed = true
+	if a.current != nil {
+		recordActivity(c.userID, *a.current, false) // played until the socket went
+	}
 	a.pending = nil
 	if a.timer != nil {
 		a.timer.Stop()
