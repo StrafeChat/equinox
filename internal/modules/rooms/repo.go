@@ -438,7 +438,9 @@ func (r *repo) UpdateReadState(ctx context.Context, userID, roomID, lastReadMess
 		if err := r.session.Session.Query("SELECT type,space_id,last_message_id FROM rooms WHERE id = ?", roomID).WithContext(ctx).Scan(&kind, &spaceID, &lastMessageID); err != nil {
 			return err
 		}
-		if spaceID == nil && (kind == TypePM || kind == TypeGroupPM) {
+		private := spaceID == nil && (kind == TypePM || kind == TypeGroupPM)
+		space := isSpaceReadRoom(kind, spaceID)
+		if private || space {
 			var targetBaseline *int64
 			if lastMessageID == nil || lastReadMessageID >= *lastMessageID {
 				total, err := r.GetMentionCount(ctx, userID, roomID)
@@ -451,7 +453,12 @@ func (r *repo) UpdateReadState(ctx context.Context, userID, roomID, lastReadMess
 				}
 				targetBaseline = &v
 			}
-			err := advancePrivateReadCursor(ctx, r.session, userID, roomID, lastReadMessageID, targetBaseline, nil)
+			var err error
+			if private {
+				err = advancePrivateReadCursor(ctx, r.session, userID, roomID, lastReadMessageID, targetBaseline, nil)
+			} else {
+				err = advanceSpaceReadCursor(ctx, r.session, userID, roomID, lastReadMessageID, targetBaseline, nil)
+			}
 			if err == nil {
 				regionalReadBarrier(roomID, lastReadMessageID)
 			}
@@ -533,6 +540,9 @@ func (r *repo) SetMentionCountBaseline(ctx context.Context, userID, roomID, base
 		}
 		if spaceID == nil && (kind == TypePM || kind == TypeGroupPM) {
 			return advancePrivateMentionBaseline(ctx, r.session, userID, roomID, baseline, nil)
+		}
+		if isSpaceReadRoom(kind, spaceID) {
+			return advanceSpaceMentionBaseline(ctx, r.session, userID, roomID, baseline, nil)
 		}
 	}
 	stmt, names := roomsByUserTable.Update("mention_count_baseline")
@@ -765,4 +775,15 @@ func (r *repo) excludeMappedPrivatePreviews(ctx context.Context, rooms []*Room) 
 }
 func isPrivatePreviewRoom(room *Room) bool {
 	return room != nil && room.SpaceID == nil && (room.Type == TypePM || room.Type == TypeGroupPM)
+}
+
+func isSpaceReadRoom(kind int, spaceID *int64) bool {
+	return spaceID != nil && (kind == TypeSpaceText || kind == TypeSpaceVoice || kind == TypeThread)
+}
+
+func isRegionalReadRoom(room *Room) bool {
+	if room == nil {
+		return false
+	}
+	return isPrivatePreviewRoom(room) || isSpaceReadRoom(room.Type, room.SpaceID)
 }

@@ -21,17 +21,17 @@ type ReadMutationReceipt struct {
 }
 
 // HandlesMentionBaseline reports whether UpdateReadState on this receipt's repository
-// already advances mention_count_baseline atomically inside the private cursor LWT
+// already advances mention_count_baseline atomically inside the cursor LWT
 // (and leaves it untouched on partial acknowledgements).
 func (r *ReadMutationReceipt) HandlesMentionBaseline() bool {
 	return r != nil
 }
 
-// BeginReadMutation captures a revision before a flagged private cursor write.
+// BeginReadMutation captures a revision before a flagged private or space cursor write.
 // Unadapted direct repository writers leave conservative markers for recovery.
 func BeginReadMutation(ctx context.Context, repository Repository, room *Room) (context.Context, *ReadMutationReceipt) {
 	r, ok := repository.(*repo)
-	if !ok || !r.previewRecovery || room == nil || !isPrivatePreviewRoom(room) || room.SpaceID != nil {
+	if !ok || !r.previewRecovery || !isRegionalReadRoom(room) {
 		return ctx, nil
 	}
 	revision := gocql.TimeUUID()

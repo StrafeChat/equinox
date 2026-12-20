@@ -1329,8 +1329,8 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 	// Clamp to the room's actual last message: snowflakes encode time, so an unvalidated
 	// ack would let a client permanently suppress unread state by acking an id that
 	// doesn't exist yet.
-	// A recovered empty private room has no message a client can acknowledge.
-	if s.cfg != nil && s.cfg.Stargate.RoomPreviewRecovery && isPrivatePreviewRoom(room) && room.LastMessageID == nil {
+	// A recovered empty room has no message a client can acknowledge.
+	if s.cfg != nil && s.cfg.Stargate.RoomPreviewRecovery && isRegionalReadRoom(room) && room.LastMessageID == nil {
 		return nil
 	}
 	if room.LastMessageID != nil && messageID > *room.LastMessageID {
@@ -1360,8 +1360,8 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 		return err
 	}
 	if !readReceipt.HandlesMentionBaseline() {
-		partialPrivateAck := s.cfg != nil && s.cfg.Stargate.RoomPreviewRecovery && isPrivatePreviewRoom(room) && room.LastMessageID != nil && messageID < *room.LastMessageID
-		if !partialPrivateAck {
+		partialAck := s.cfg != nil && s.cfg.Stargate.RoomPreviewRecovery && isRegionalReadRoom(room) && room.LastMessageID != nil && messageID < *room.LastMessageID
+		if !partialAck {
 			if total, err := s.repo.GetMentionCount(ctx, userID, roomID); err == nil {
 				if err := s.repo.SetMentionCountBaseline(ctx, userID, roomID, int64(total)); err != nil {
 					// non-fatal: read cursor is already persisted; worst case the mention badge

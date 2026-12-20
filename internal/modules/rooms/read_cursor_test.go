@@ -6,7 +6,15 @@ import (
 	"testing"
 
 	"github.com/StrafeChat/equinox/internal/config"
+	"github.com/StrafeChat/equinox/internal/modules/permissions"
 )
+
+type allowSpaceChecker struct{}
+
+func (allowSpaceChecker) IsMember(context.Context, int64, int64) (bool, error) { return true, nil }
+func (allowSpaceChecker) EffectiveChannelPermissions(context.Context, int64, int64, int64) (int64, error) {
+	return permissions.PermViewRoom, nil
+}
 
 type ackCursorRepo struct {
 	Repository
@@ -72,6 +80,43 @@ func TestAckReadCursorNoOpDoesNotClearNewerMentions(t *testing.T) {
 			}
 			if scenario == "partial" && r.updates != 1 {
 				t.Fatalf("partial ACK did not advance cursor: updates=%d", r.updates)
+			}
+		})
+	}
+}
+
+func TestSpaceAckEmptyAndPartialProtectMentions(t *testing.T) {
+	spaceID := int64(42)
+	for _, scenario := range []string{"empty", "stale", "partial", "lost-race"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := &ackCursorRepo{
+				room: &Room{ID: 1, Type: TypeSpaceText, SpaceID: &spaceID, LastMessageID: int64ptr(30)},
+				row:  &RoomRow{LastReadMessageID: int64ptr(10)},
+			}
+			target := int64(20)
+			switch scenario {
+			case "empty":
+				r.room.LastMessageID = nil
+				target = 999
+			case "stale":
+				target = 5
+			case "lost-race":
+				r.result = ErrReadCursorUnchanged
+			}
+			cfg := &config.Config{}
+			cfg.Stargate.RoomPreviewRecovery = true
+			svc := NewService(r, grantUsers{}, nil, cfg, nil, allowSpaceChecker{})
+			if err := svc.Ack(context.Background(), 7, 1, target); err != nil {
+				t.Fatal(err)
+			}
+			if r.baselineReads != 0 {
+				t.Fatal("empty/stale/partial/lost-race space ACK cleared unread mentions")
+			}
+			if (scenario == "empty" || scenario == "stale") && r.updates != 0 {
+				t.Fatal("empty/stale space ACK wrote read state")
+			}
+			if scenario == "partial" && r.updates != 1 {
+				t.Fatalf("partial space ACK did not advance cursor: updates=%d", r.updates)
 			}
 		})
 	}

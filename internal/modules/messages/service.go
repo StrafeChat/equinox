@@ -388,8 +388,12 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 	_ = s.rooms.UpdateLastMessageID(ctx, roomID, lastMessageParticipants(room, participants), m.ID)
 	if senderUserID(m) != 0 {
 		// Advance the sender's own read cursor like Create does, in case the sender's
-		// shadow ever gets a rooms_by_user row read back (harmless otherwise).
-		_ = s.rooms.UpdateReadState(ctx, m.SenderID, roomID, m.ID)
+		// shadow ever gets a rooms_by_user row read back (harmless otherwise). Clear any
+		// regional gateway marker immediately because federated relay publishes no ACK.
+		rctx, readReceipt := rooms.BeginReadMutation(ctx, s.rooms, room)
+		if err := s.rooms.UpdateReadState(rctx, m.SenderID, roomID, m.ID); err == nil {
+			readReceipt.Complete(ctx, m.SenderID, roomID, nil)
+		}
 	}
 	// Role mentions count here as they do in create: the relay carries the role ids, and the
 	// members holding them are this instance's to work out.
