@@ -1110,9 +1110,10 @@ func (s *Service) ListRooms(ctx context.Context, userID int64) ([]RoomWithPartic
 			continue
 		}
 		rwp := RoomWithParticipants{Room: *room, ParticipantIDs: participants[i]}
-		if row.LastMessageID != nil {
-			rwp.LastMessageID = row.LastMessageID
-		}
+		// The room carries its current tail. Space messages deliberately do not
+		// update every rooms_by_user row, whose last_message_id may still be the
+		// message this person last read. Overwriting the tail with that old index
+		// value makes READY and GET /rooms report an unread room as caught up.
 		rwp.LastReadMessageID = row.LastReadMessageID
 		rwp.MentionCount = row.DisplayMentionCount(mentionCounts[row.RoomID])
 		rwp.Muted = row.Muted
