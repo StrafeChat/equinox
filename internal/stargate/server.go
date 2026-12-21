@@ -253,7 +253,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var channelIDs []string
 	var channelScopes map[string]Scope
 	if s.readyData != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		data, err := s.readyData.GetReadyData(ctx, user.ID)
 		cancel()
 		if err != nil {

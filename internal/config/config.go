@@ -642,11 +642,14 @@ type DatabaseConfig struct {
 
 type ScyllaConfig struct {
 	// LocalDC pins query coordinators to this datacenter. Empty preserves single-DC
-	// discovery. It never lowers QUORUM/SERIAL to local consistency levels.
-	LocalDC  string
-	Hosts    []string
-	Port     int
-	Keyspace string
+	// discovery.
+	LocalDC string
+	// Consistency sets the default non-SERIAL query consistency (default "QUORUM";
+	// supports "QUORUM", "LOCAL_QUORUM", "LOCAL_ONE"). SERIAL LWTs always stay global SERIAL.
+	Consistency string
+	Hosts       []string
+	Port        int
+	Keyspace    string
 }
 
 type RedisConfig struct {
@@ -734,10 +737,11 @@ func Load() (*Config, error) {
 		Music:   loadMusicConfig(),
 		Database: DatabaseConfig{
 			Scylla: ScyllaConfig{
-				LocalDC:  strings.TrimSpace(getEnvString("SCYLLA_LOCAL_DC", "")),
-				Hosts:    getEnvArray("SCYLLA_HOSTS", []string{"localhost"}),
-				Port:     getEnvInt("SCYLLA_PORT", 9042),
-				Keyspace: getEnvString("SCYLLA_KEYSPACE", "strafechat"),
+				LocalDC:     strings.TrimSpace(getEnvString("SCYLLA_LOCAL_DC", "")),
+				Consistency: strings.ToUpper(strings.TrimSpace(getEnvString("SCYLLA_CONSISTENCY", "QUORUM"))),
+				Hosts:       getEnvArray("SCYLLA_HOSTS", []string{"localhost"}),
+				Port:        getEnvInt("SCYLLA_PORT", 9042),
+				Keyspace:    getEnvString("SCYLLA_KEYSPACE", "strafechat"),
 			},
 			Redis: RedisConfig{
 				Addr:         getEnvStringOr("REDIS_ADDR", "REDIS_ADDRS", "localhost:6379"),

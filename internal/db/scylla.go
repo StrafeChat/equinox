@@ -21,9 +21,17 @@ func scyllaCluster(conf config.ScyllaConfig) *gocql.ClusterConfig {
 	cluster.Keyspace = conf.Keyspace
 	cluster.Port = conf.Port
 
-	// Local coordinator selection does not mean local consistency. Security state
-	// and uniqueness claims must retain their existing cross-DC quorum semantics.
-	cluster.Consistency = gocql.Quorum
+	// Default to cross-DC QUORUM unless the operator explicitly configures a local
+	// consistency (e.g. LOCAL_QUORUM for low-latency multi-DC reads/writes). LWTs
+	// always remain global SERIAL regardless of this setting.
+	switch conf.Consistency {
+	case "LOCAL_QUORUM":
+		cluster.Consistency = gocql.LocalQuorum
+	case "LOCAL_ONE":
+		cluster.Consistency = gocql.LocalOne
+	default:
+		cluster.Consistency = gocql.Quorum
+	}
 	cluster.SerialConsistency = gocql.Serial
 	cluster.Timeout = 5 * time.Second
 	cluster.ConnectTimeout = 5 * time.Second
