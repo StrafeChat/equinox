@@ -74,6 +74,8 @@ type ReadyPayload struct {
 	// Bridges is, for a bot, every bridge it drives (full objects): its BRIDGE_* feed arrives
 	// on its own channel.
 	Bridges interface{} `json:"bridges,omitempty"`
+	// Region is the gateway region serving this connection (STARGATE_REGION).
+	Region string `json:"region,omitempty"`
 }
 
 // ReadyData is what a ReadyDataProvider contributes to READY.

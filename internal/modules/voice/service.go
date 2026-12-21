@@ -420,9 +420,14 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 	if bitrate == 0 {
 		bitrate = rooms.DefaultVoiceBitrate
 	}
+	voiceRegion := s.region()
+	if route != nil && route.Region != "" {
+		voiceRegion = route.Region
+	}
 	return &JoinResult{
 		URL:      lk.PublicURL(),
 		Token:    token,
+		Region:   voiceRegion,
 		RoomName: roomName,
 		State:    st,
 		States:   states,

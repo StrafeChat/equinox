@@ -248,6 +248,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		AutomaticIdle: s.hub.idle != nil && s.hub.nodes != nil,
 		User:          readyUser,
 		SessionID:     strconv.FormatInt(sessionID, 10),
+		Region:        s.hub.region,
 	}
 	var channelIDs []string
 	var channelScopes map[string]Scope

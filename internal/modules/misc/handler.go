@@ -104,6 +104,9 @@ type Service struct {
 	// URL is where a browser reaches the service. For required services it's only advertised
 	// when configured; for optional ones it's present only while the service is enabled.
 	URL string `json:"url,omitempty"`
+	// Regions lists regional browser-facing endpoints (e.g. LiveKit SFUs by region name)
+	// when the service runs across multiple regions.
+	Regions map[string]string `json:"regions,omitempty"`
 }
 
 // Services is the instance's service map. The gateway and web client are core and carry
@@ -127,6 +130,7 @@ type Response struct {
 type Strafe struct {
 	Version  string `json:"version"`
 	Revision string `json:"revision"`
+	Region   string `json:"region,omitempty"`
 }
 
 // Federation tells clients whether this instance federates and, if so, its domain -
@@ -196,6 +200,17 @@ func services(cfg *config.Config) Services {
 	s.Voice = Service{Enabled: boolPtr(cfg.Voice.Enabled)}
 	if cfg.Voice.Enabled {
 		s.Voice.URL = cfg.Voice.PublicURL
+		if len(cfg.Voice.Regions) > 0 {
+			regions := make(map[string]string, len(cfg.Voice.Regions))
+			for name, rc := range cfg.Voice.Regions {
+				if rc.PublicURL != "" {
+					regions[name] = rc.PublicURL
+				}
+			}
+			if len(regions) > 0 {
+				s.Voice.Regions = regions
+			}
+		}
 	}
 
 	return s
@@ -214,6 +229,7 @@ func (h *Handler) Index(c fiber.Ctx) error {
 		Strafe: Strafe{
 			Version:  h.cfg.App.Version,
 			Revision: buildinfo.Commit(),
+			Region:   strings.TrimSpace(h.cfg.Stargate.Region),
 		},
 		Features: Features{
 			Captcha:          captchaFeature(h.cfg),

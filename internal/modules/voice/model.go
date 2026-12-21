@@ -192,8 +192,9 @@ type ModerateInput struct {
 
 // JoinResult is what a client needs to connect.
 type JoinResult struct {
-	URL   string `json:"url"`
-	Token string `json:"token"`
+	URL    string `json:"url"`
+	Token  string `json:"token"`
+	Region string `json:"region,omitempty"`
 	// RoomName is the LiveKit room the token is for.
 	RoomName string `json:"room_name"`
 	State    *State `json:"state"`
