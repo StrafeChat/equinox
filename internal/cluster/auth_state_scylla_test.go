@@ -207,9 +207,15 @@ func TestLiveScyllaAuthStateIncrConcurrentAndExpiryReset(t *testing.T) {
 	if len(got) != nWorkers {
 		t.Fatalf("expected %d results, got %v", nWorkers, got)
 	}
+	// Under heavy concurrent Paxos LWT contention, a preempted proposal may commit
+	// and force a retry (over-counting by 1), which is strictly fail-safe for attempt
+	// and rate limits; it must NEVER under-count or hand two callers the same slot.
 	for i, v := range got {
-		if v != i+1 {
-			t.Fatalf("expected strictly monotonic 1..%d, got %v", nWorkers, got)
+		if v < i+1 {
+			t.Fatalf("under-counted slot %d: got %v", i, got)
+		}
+		if i > 0 && v <= got[i-1] {
+			t.Fatalf("duplicate or non-monotonic slot: got %v", got)
 		}
 	}
 

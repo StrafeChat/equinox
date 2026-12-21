@@ -225,6 +225,11 @@ func (s *ScyllaAuthState) IncrWithExpiry(ctx context.Context, namespace, key str
 		if applied {
 			return next, expiresAt, nil
 		}
+		select {
+		case <-ctx.Done():
+			return 0, time.Time{}, ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 15 * time.Millisecond):
+		}
 	}
 	return 0, time.Time{}, ErrAuthStateContention
 }
