@@ -160,6 +160,13 @@ func NormalizeActivity(a Activity, now time.Time) (Activity, error) {
 	return Activity{}, ErrInvalidActivity
 }
 
+// SanitizeActivityText applies the display-text rule to a song's artist or album, at most
+// MaxActivityTextRunes runes; ok is false when nothing is left. For text found on the
+// server's side (music.Lookup's album), held to what a client's report is held to.
+func SanitizeActivityText(s string) (string, bool) {
+	return sanitizeActivityText(s, MaxActivityTextRunes)
+}
+
 // artHosts are where players' album art lives: Spotify, YouTube (Music), Apple Music and the
 // Cover Art Archive. Art elsewhere is dropped, so a client cannot make this instance's image
 // proxy fetch whatever it names on everyone's behalf.

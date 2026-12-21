@@ -22,6 +22,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/games"
 	"github.com/StrafeChat/equinox/internal/modules/media"
+	"github.com/StrafeChat/equinox/internal/modules/music"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/relationships"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
@@ -454,6 +455,16 @@ func main() {
 		auth.ActivityArtURL = mediaSvc.ProxyURL
 	}
 	cancelArt()
+	// Songs that come without art (Windows' media controls give no address for it) get the
+	// release's cover from MusicBrainz and the Cover Art Archive, asked by this process only
+	// and cached in Redis; MUSIC_ART_LOOKUP=false turns it off.
+	musicContact := cfg.App.WebURL
+	if musicContact == "" {
+		musicContact = cfg.Federation.PublicURL
+	}
+	if songArt := music.NewLookup(cfg.Music, musicContact, redis, cfg.Database.Redis.CachePrefix); songArt.Enabled() && auth.ActivityArtURL != nil {
+		stargate.SetSongArt(songArtFinder{songArt})
+	}
 	// Recent activity: the games accounts that turned it on played in the last 14 days.
 	stargate.SetActivityHistory(games.NewHistory(games.NewStore(scylla), userRepo, nil, nil, cfg.Database.Redis.CachePrefix))
 
@@ -569,4 +580,17 @@ func main() {
 
 	scylla.Close()
 	_ = redis.Close()
+}
+
+// songArtFinder hands music.Lookup's answers to the gateway in its own type.
+type songArtFinder struct{ l *music.Lookup }
+
+func (f songArtFinder) Cached(ctx context.Context, title, artist, album string) (stargate.SongArtResult, bool) {
+	r, known := f.l.Cached(ctx, title, artist, album)
+	return stargate.SongArtResult{Art: r.Art, Album: r.Album}, known
+}
+
+func (f songArtFinder) Find(ctx context.Context, title, artist, album string) (stargate.SongArtResult, error) {
+	r, err := f.l.Find(ctx, title, artist, album)
+	return stargate.SongArtResult{Art: r.Art, Album: r.Album}, err
 }
