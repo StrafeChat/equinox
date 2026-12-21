@@ -53,6 +53,7 @@ const authzTimeout = 5 * time.Second
 const presenceGrace = 10 * time.Second
 
 type HubConfig struct {
+	AutomaticIdle    *AutomaticIdleStore
 	Redis            *redis.Client
 	Region           string
 	PresenceNotifier PresenceNotifier  // optional; if set, called on connect/disconnect
@@ -72,6 +73,7 @@ func NewHubWithConfig(cfg HubConfig) *Hub {
 	}
 	h := &Hub{
 		region:            cfg.Region,
+		idle:              cfg.AutomaticIdle,
 		roomRecheckSlots:  make(chan struct{}, 32),
 		redis:             cfg.Redis,
 		presenceNotify:    cfg.PresenceNotifier,
@@ -95,6 +97,7 @@ type Hub struct {
 	roomRecheckSlots chan struct{}
 	redis            *redis.Client
 	presenceNotify   PresenceNotifier
+	idle             *AutomaticIdleStore
 	authorizer       ChannelAuthorizer
 	nodes            *NodeRegistry
 	clients          map[*Client]struct{}
@@ -623,6 +626,7 @@ func (h *Hub) registerAtEpoch(c *Client, epoch *uint64) bool {
 	_, wasPending := h.pendingOffline[c.userID]
 	delete(h.pendingOffline, c.userID) // a reconnect cancels a pending offline
 	h.regMu.Unlock()
+	c.refreshAutomaticIdle()
 	logger.Info("stargate", "client connected: user_id=%d", c.userID)
 	// OnConnect only on a genuine offline->online transition: not for a second device (the
 	// user is already online) and not for a reconnect within the grace window (they never
@@ -720,6 +724,7 @@ func (h *Hub) unregister(c *Client) {
 	if c.slotCounted {
 		h.releaseConn(userID)
 	}
+	c.closeAutomaticIdle()
 	logger.Info("stargate", "client disconnected: user_id=%d", c.userID)
 }
 

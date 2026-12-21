@@ -196,7 +196,7 @@ func PublishActivityChange(ctx context.Context, rdb *redis.Client, region string
 // SelfPresence is the user's own view of their presence (READY, GET /users/@me): their real status,
 // invisible included, with what their devices report they are doing.
 func SelfPresence(ctx context.Context, user *auth.User) auth.PublicPresence {
-	p := auth.ToPublicPresence(user.Presence, false)
+	p := auth.CurrentPublicPresence(ctx, user, false)
 	if p.Status != "offline" {
 		p = auth.WithActivities(p, ActivitiesOf(ctx, user.ID))
 	}
@@ -216,8 +216,11 @@ func connectedSelfPresence(ctx context.Context, user *auth.User) auth.PublicPres
 // and for everyone else (invisible reads as offline), each with the user's current
 // activity unless that view is offline.
 func presencePayloads(ctx context.Context, user *auth.User) (self, others map[string]interface{}) {
-	presenceSelf := auth.ToPublicPresence(user.Presence, false)
-	presenceOthers := auth.ToPublicPresence(user.Presence, true)
+	presenceSelf := auth.CurrentPublicPresence(ctx, user, false)
+	presenceOthers := presenceSelf
+	if presenceOthers.Status == "invisible" {
+		presenceOthers.Status = "offline"
+	}
 	if presenceSelf.Status != "offline" {
 		acts := ActivitiesOf(ctx, user.ID)
 		presenceSelf = auth.WithActivities(presenceSelf, acts)

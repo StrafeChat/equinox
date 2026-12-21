@@ -1224,7 +1224,7 @@ func (s *Service) AfterMessagePinned(ctx context.Context, roomID int64, particip
 // reads as offline) and, unless that reads offline, what they are doing - the activity
 // store's effective entry, which the gateway and the API share.
 func (s *Service) presenceEvent(ctx context.Context, u *auth.User) PresenceEvent {
-	p := auth.ToPublicPresence(u.Presence, true)
+	p := auth.CurrentPublicPresence(ctx, u, true)
 	if p.Status != "offline" {
 		p = auth.WithActivitiesForPeer(p, stargate.ActivitiesOf(ctx, u.ID))
 	}

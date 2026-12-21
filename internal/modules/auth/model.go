@@ -8,9 +8,11 @@ import (
 )
 
 type UserPresence struct {
-	Online       bool   `db:"online" json:"-"`
-	Status       string `db:"status" json:"status"`
-	CustomStatus string `db:"custom_status" json:"custom_status"`
+	// AutomaticIdle is read from live gateway state; never marshalled to Scylla or JSON.
+	AutomaticIdle bool   `db:"-" json:"-"`
+	Online        bool   `db:"online" json:"-"`
+	Status        string `db:"status" json:"status"`
+	CustomStatus  string `db:"custom_status" json:"custom_status"`
 }
 
 func (u UserPresence) MarshalUDT(name string, info gocql.TypeInfo) ([]byte, error) {

@@ -197,6 +197,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	client := newClient(s.hub, conn, user.ID, sessionID)
+	client.idle.idle = r.URL.Query().Get("idle") == "1"
 	client.slotCounted = counted
 	client.holdUntilReady()
 	if !s.hub.registerAtEpoch(client, &epoch) {
@@ -244,8 +245,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		readyUser["presence"] = p
 	}
 	readyPayload := ReadyPayload{
-		User:      readyUser,
-		SessionID: strconv.FormatInt(sessionID, 10),
+		AutomaticIdle: s.hub.idle != nil && s.hub.nodes != nil,
+		User:          readyUser,
+		SessionID:     strconv.FormatInt(sessionID, 10),
 	}
 	var channelIDs []string
 	var channelScopes map[string]Scope

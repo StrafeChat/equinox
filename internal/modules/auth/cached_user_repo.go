@@ -214,7 +214,7 @@ func (r *CachedUserRepository) GetByID(ctx context.Context, id int64) (*User, er
 	if err == nil {
 		var c cachedUser
 		if json.Unmarshal(val, &c) == nil {
-			return cachedToUser(&c, ""), nil
+			return withAutomaticIdle(ctx, cachedToUser(&c, "")), nil
 		}
 	}
 
@@ -286,6 +286,7 @@ func (r *CachedUserRepository) GetByIDs(ctx context.Context, ids []int64) ([]*Us
 	for i, id := range ids {
 		result[i] = byID[id]
 	}
+	refreshAutomaticIdle(ctx, result)
 	return result, nil
 }
 
@@ -301,7 +302,7 @@ func (r *CachedUserRepository) GetByUsername(ctx context.Context, username strin
 		// Trust a hit only when it is still about this name: an entry that names someone
 		// else (a stale lookup from before a rename or a deletion) is ignored and refreshed.
 		if json.Unmarshal(val, &c) == nil && usernameKey(c.Username) == usernameKey(username) {
-			return cachedToUser(&c, ""), nil
+			return withAutomaticIdle(ctx, cachedToUser(&c, "")), nil
 		}
 	}
 

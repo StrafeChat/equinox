@@ -12,6 +12,8 @@ const (
 	// OpActivity sets or clears what this connection reports the user is doing
 	// ({"activities": [{"type": "playing", "name": ..., "started_at": ...}]}; null or [] clears).
 	OpActivity = 9
+	// OpAutomaticIdle reports whether this connection has been inactive in the app.
+	OpAutomaticIdle = 10
 )
 
 // Opcodes: server -> client
@@ -57,6 +59,8 @@ type UnsubscribePayload struct {
 // Server outbound: READY (after successful auth)
 // When ReadyDataProvider is set, rooms, relationships, spaces, and space_rooms are included for initial load.
 type ReadyPayload struct {
+	// AutomaticIdle advertises op 10 support on this gateway, safe during mixed upgrades.
+	AutomaticIdle bool        `json:"automatic_idle,omitempty"`
 	User          interface{} `json:"user"`
 	SessionID     string      `json:"session_id"`
 	Rooms         interface{} `json:"rooms,omitempty"`

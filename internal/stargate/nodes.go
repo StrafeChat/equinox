@@ -53,6 +53,8 @@ const (
 
 // NodeHooks is what the registry calls back into. Every hook is optional.
 type NodeHooks struct {
+	// ConnectionsChanged recomputes automatic idle after a dead node loses its sockets.
+	ConnectionsChanged func(context.Context, int64)
 	// Local lists the users present on this node: user id -> live sockets (0 while one is
 	// in its grace period). Used to re-register after this node was reaped while alive.
 	Local func() map[int64]int
@@ -362,6 +364,15 @@ func (r *NodeRegistry) Reap(ctx context.Context, hooks NodeHooks) {
 }
 
 func (r *NodeRegistry) drain(ctx context.Context, node string, hooks NodeHooks) {
+	if hooks.ConnectionsChanged != nil {
+		if users, err := r.rdb.SMembers(ctx, r.key(node, "users")).Result(); err == nil {
+			for _, raw := range users {
+				if uid, err := id.Parse(raw); err == nil {
+					hooks.ConnectionsChanged(ctx, uid)
+				}
+			}
+		}
+	}
 	// Activities first: a user who goes offline below is announced without one anyway, and
 	// one still online elsewhere should not keep showing a game a dead socket reported.
 	if r.acts != nil {

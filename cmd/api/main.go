@@ -43,6 +43,7 @@ func main() {
 	// friends list, PATCH /users/@me's PRESENCE_UPDATE and federation, and writes remote
 	// users' relayed activities. Same Redis, same prefix as the gateway.
 	stargate.SetActivityStore(stargate.NewActivityStore(a.Redis, cfg.Database.Redis.CachePrefix))
+	auth.SetAutomaticIdleReader(stargate.NewAutomaticIdleStore(a.Redis, cfg.Database.Redis.CachePrefix).Read)
 
 	if err := a.Start(); err != nil {
 		log.Fatal(err)

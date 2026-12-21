@@ -29,6 +29,9 @@ func ToPublicPresence(p UserPresence, forOthers bool) PublicPresence {
 	} else {
 		status = p.Status
 	}
+	if status == "online" && p.AutomaticIdle {
+		status = "idle"
+	}
 	if forOthers && status == "invisible" {
 		status = "offline"
 	}

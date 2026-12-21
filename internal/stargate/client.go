@@ -76,6 +76,7 @@ type Client struct {
 	// by readPump and that slot's worker.
 	act    clientActivity
 	listen clientActivity
+	idle   clientAutomaticIdle
 
 	// READY is the first frame a socket gets (docs/gateway). The socket joins its user
 	// channel before READY is read, so nothing published meanwhile is missed; events the hub
@@ -268,6 +269,7 @@ func (c *Client) readPump(ctx context.Context) {
 	c.conn.SetReadDeadline(time.Now().Add(pongWait))
 	c.conn.SetPongHandler(func(string) error {
 		c.conn.SetReadDeadline(time.Now().Add(pongWait))
+		c.refreshAutomaticIdle()
 		return nil
 	})
 
@@ -301,6 +303,8 @@ func (c *Client) readPump(ctx context.Context) {
 			c.handleSend(msg.D)
 		case OpActivity:
 			c.handleActivity(raw)
+		case OpAutomaticIdle:
+			c.handleAutomaticIdle(msg.D)
 		default:
 			c.sendError(4001, "unknown op")
 		}

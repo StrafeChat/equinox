@@ -445,6 +445,8 @@ func main() {
 	// same store the API reads, so a status change made there carries the activity.
 	activities := stargate.NewActivityStore(redis, cfg.Database.Redis.CachePrefix)
 	stargate.SetActivityStore(activities)
+	idle := stargate.NewAutomaticIdleStore(redis, cfg.Database.Redis.CachePrefix)
+	auth.SetAutomaticIdleReader(idle.Read)
 	// A song's album art goes out as an address on the instance's image proxy, signed with
 	// the key the API uses (shared through Redis), so a client loads it from here and never
 	// from the music service. With the proxy off, songs go out without art.
@@ -482,6 +484,7 @@ func main() {
 		}})
 	}
 	hub := stargate.NewHubWithConfig(stargate.HubConfig{
+		AutomaticIdle:    idle,
 		Redis:            redis,
 		Region:           cfg.Stargate.Region,
 		PresenceNotifier: presenceNotifier,
@@ -494,10 +497,11 @@ func main() {
 	// crash) are not cleared here: its node is reaped once its heartbeat lapses, and anyone
 	// who reconnected meanwhile never shows as offline. Other gateways' users are theirs.
 	if err := nodes.Start(hubCtx, stargate.NodeHooks{
-		Local:        hub.LocalPresence,
-		WentOffline:  presenceNotifier.MarkOffline,
-		CameBack:     presenceNotifier.MarkOnline,
-		ActivityGone: presenceNotifier.ActivityChanged,
+		Local:              hub.LocalPresence,
+		ConnectionsChanged: hub.RefreshUserAutomaticIdle,
+		WentOffline:        presenceNotifier.MarkOffline,
+		CameBack:           presenceNotifier.MarkOnline,
+		ActivityGone:       presenceNotifier.ActivityChanged,
 	}); err != nil {
 		log.Fatalf("stargate: registering the gateway node: %v", err)
 	}

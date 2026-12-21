@@ -258,7 +258,7 @@ func (r *scyllaUserRepo) GetByID(ctx context.Context, id int64) (*User, error) {
 		}
 		return nil, err
 	}
-	return &u, nil
+	return withAutomaticIdle(ctx, &u), nil
 }
 
 // GetByIDs fetches multiple users by ID in a single query. Returns a slice ordered by input; nil for missing users.
@@ -292,6 +292,7 @@ func (r *scyllaUserRepo) GetByIDs(ctx context.Context, ids []int64) ([]*User, er
 	for i, id := range ids {
 		result[i] = byID[id]
 	}
+	refreshAutomaticIdle(ctx, result)
 	return result, nil
 }
 
@@ -455,7 +456,11 @@ func (r *scyllaUserRepo) UpdateProfile(ctx context.Context, userID int64, upd *P
 	}
 	stmt, names := userTable.Update("display_name", "bio", "about_me", "avatar", "banner", "accent_color", "pronouns", "birthday_opt_in", "block_bot_pms", "flags", "presence", "updated_at")
 	q := r.session.Query(stmt, names).WithContext(ctx)
-	return u, q.Bind(u.DisplayName, u.Bio, u.AboutMe, u.Avatar, u.Banner, u.AccentColor, u.Pronouns, u.BirthdayOptIn, u.BlockBotPMs, u.Flags, u.Presence, u.UpdatedAt, u.ID).ExecRelease()
+	err = q.Bind(u.DisplayName, u.Bio, u.AboutMe, u.Avatar, u.Banner, u.AccentColor, u.Pronouns, u.BirthdayOptIn, u.BlockBotPMs, u.Flags, u.Presence, u.UpdatedAt, u.ID).ExecRelease()
+	if err == nil {
+		withAutomaticIdle(ctx, u)
+	}
+	return u, err
 }
 
 func (r *scyllaUserRepo) SetTOTP(ctx context.Context, userID int64, secret string, enabled bool) error {
