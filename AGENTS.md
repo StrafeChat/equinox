@@ -268,6 +268,14 @@ Go identifiers, error strings, docs:
   outbound `/users/presence`. A change while the user reads offline to others goes to their
   own channel only (`stargate.PublishActivityChange`): no frame to friends, spaces or peers,
   which would give an invisible user away.
+  A song reported without art gets its cover from `internal/modules/music` (MusicBrainz, then
+  the Cover Art Archive; album search first, cached in Redis a month on a hit and a day on a
+  miss, never on a failure; paced to MusicBrainz's one request a second per process): the
+  song's worker fills it from the cache before the write, or writes the song bare and queues
+  it again with the cover when the background lookup lands, if the connection is still on it
+  (`stargate/song_art.go`). A slot keeps the report as sent (`clientActivity.reported`), so
+  the same song reported again is still "unchanged". The lookup sends the title, artist and
+  album only, never a user, and its log lines never name the song.
 - **Image proxy (`internal/modules/media`)**: a client is never told to load an external
   picture from its source (embed images and thumbnails, author/footer icons). The
   serializers' one helper (`messages.Service.mediaURL`) hands out this instance's CDN URL

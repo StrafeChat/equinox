@@ -32,6 +32,7 @@ type Config struct {
 	Push       PushConfig
 	Gifs       GifsConfig
 	Games      GamesConfig
+	Music      MusicConfig
 	Media      MediaProxyConfig
 	Webhooks   WebhooksConfig
 	// Connections is the profile connections (internal/modules/connections).
@@ -257,6 +258,18 @@ type GamesConfig struct {
 
 // IGDBEnabled reports whether both IGDB credentials are set.
 func (g GamesConfig) IGDBEnabled() bool { return g.IGDBClientID != "" && g.IGDBClientSecret != "" }
+
+// MusicConfig is the album art found for songs that arrive without any
+// (internal/modules/music): a player that does not give an address for its art (Spotify on
+// Windows hands over the picture itself) is looked up on MusicBrainz and the Cover Art
+// Archive, by this server only - it sends a song's title, artist and album, never who is
+// listening - and the art reaches clients through the instance's image proxy. MusicBrainzURL
+// and CoverArtURL can point at a self-hosted mirror.
+type MusicConfig struct {
+	ArtLookup      bool
+	MusicBrainzURL string
+	CoverArtURL    string
+}
 
 // FederationConfig makes this instance addressable by other StrafeChat instances.
 // Disabled unless FEDERATION_DOMAIN is set: then local users are `name#0001@Domain`,
@@ -669,6 +682,7 @@ func Load() (*Config, error) {
 		Voice:   loadVoiceConfig(),
 		Gifs:    loadGifsConfig(),
 		Games:   loadGamesConfig(),
+		Music:   loadMusicConfig(),
 		Database: DatabaseConfig{
 			Scylla: ScyllaConfig{
 				LocalDC:  strings.TrimSpace(getEnvString("SCYLLA_LOCAL_DC", "")),
@@ -1059,6 +1073,18 @@ func loadGifsConfig() GifsConfig {
 	return GifsConfig{
 		GiphyAPIKey:    firstNonEmpty(env("GIPHY_API_KEY"), env("STRAFE_GIPHY_API_KEY")),
 		HeypsterAPIKey: firstNonEmpty(env("HEYPSTER_API_KEY"), env("STRAFE_HEYPSTER_API_KEY")),
+	}
+}
+
+// loadMusicConfig reads MUSIC_ART_LOOKUP (on by default), MUSICBRAINZ_URL and COVERART_URL.
+func loadMusicConfig() MusicConfig {
+	base := func(k, def string) string {
+		return strings.TrimRight(strings.TrimSpace(getEnvString(k, def)), "/")
+	}
+	return MusicConfig{
+		ArtLookup:      getEnvBool("MUSIC_ART_LOOKUP", true),
+		MusicBrainzURL: base("MUSICBRAINZ_URL", "https://musicbrainz.org"),
+		CoverArtURL:    base("COVERART_URL", "https://coverartarchive.org"),
 	}
 }
 

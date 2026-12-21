@@ -74,6 +74,9 @@ type activityReport struct {
 	// shown: this connection had reported something before this report. A clear of it that
 	// changes nothing in the store means the entry lapsed, and is published anyway.
 	shown bool
+	// reported is the song as the connection reported it, when act is that song with a cover
+	// the server found (song_art.go); nil when act is as reported.
+	reported *auth.Activity
 }
 
 // clientActivity is one connection's op 9 state for one activity type, guarded by mu.
@@ -89,6 +92,9 @@ type clientActivity struct {
 	current   *auth.Activity
 	currentAt int64
 	stale     bool
+	// reported is current as the connection reported it, when the server filled in its cover;
+	// reports are compared with this, so the same song reported again changes nothing.
+	reported *auth.Activity
 	// retries counts the failed writes in a row, for the retry backoff.
 	retries int
 	// dirty: the store may hold an entry for this connection, so its disconnect must clear it.
@@ -252,19 +258,24 @@ func (c *Client) queueActivity(r activityReport, startedNow bool) {
 	if a.closed {
 		return
 	}
-	latest := a.current
+	latest := a.reportedLocked()
+	pendingAct := (*auth.Activity)(nil)
 	if a.pending != nil {
-		latest = a.pending.act
+		pendingAct = a.pending.act
+		if a.pending.reported != nil {
+			pendingAct = a.pending.reported
+		}
+		latest = pendingAct
 	}
 	// The same game (or song) reported again without a start of its own keeps the one already
 	// shown: "now" would restart its clock on every repeat.
 	if startedNow && r.act != nil && latest != nil && latest.Type == r.act.Type && latest.Name == r.act.Name {
 		r.act.StartedAt = latest.StartedAt
 	}
-	if a.pending != nil && auth.SameActivity(a.pending.act, r.act) {
+	if a.pending != nil && auth.SameActivity(pendingAct, r.act) {
 		return // already on its way
 	}
-	if !a.stale && auth.SameActivity(a.current, r.act) {
+	if !a.stale && auth.SameActivity(a.reportedLocked(), r.act) {
 		// What the store already holds for this connection (or is writing): an identical
 		// report publishes nothing, and one that undoes a report still waiting for a token
 		// takes that one back.
@@ -273,6 +284,14 @@ func (c *Client) queueActivity(r activityReport, startedNow bool) {
 	}
 	a.pending = &r
 	c.kickActivityLocked(a)
+}
+
+// reportedLocked is the current activity as the connection reported it. Caller holds a.mu.
+func (a *clientActivity) reportedLocked() *auth.Activity {
+	if a.reported != nil {
+		return a.reported
+	}
+	return a.current
 }
 
 // kickActivityLocked starts a slot's worker if there is work, it is not running, and it is
@@ -342,6 +361,7 @@ func (c *Client) activityWorker(a *clientActivity) {
 		r.shown = r.shown || a.current != nil
 		prev := a.current
 		a.current, a.currentAt, a.stale = r.act, r.at, false
+		a.reported = r.reported
 		if r.act != nil {
 			a.dirty = true
 		}
@@ -352,6 +372,17 @@ func (c *Client) activityWorker(a *clientActivity) {
 		// never kept.
 		if typ == auth.ActivityTypePlaying {
 			noteActivityChange(c.userID, prev, r.act)
+		}
+		// A song with no art: its cover from the lookup's cache, written with it.
+		if r.reported == nil && needsArt(&r) {
+			if filled, ok := c.fillSongArt(a, r); ok {
+				a.mu.Lock()
+				if a.current == r.act {
+					a.current, a.reported = filled, r.act
+				}
+				a.mu.Unlock()
+				r.reported, r.act = r.act, filled
+			}
 		}
 
 		ok := false
