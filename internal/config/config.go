@@ -5,7 +5,9 @@ import (
 	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/StrafeChat/equinox/internal/buildinfo"
 	netmail "net/mail"
 	neturl "net/url"
@@ -198,6 +200,18 @@ type VoiceConfig struct {
 	InternalURL string
 	APIKey      string
 	APISecret   string
+	// Regions maps region name (matching STARGATE_REGION, e.g. "dallas", "germany") to
+	// its LiveKit server config when LIVEKIT_REGIONS_JSON is configured.
+	Regions        map[string]VoiceRegionConfig
+	regionsJSONErr string
+}
+
+// VoiceRegionConfig describes one regional LiveKit SFU endpoint.
+type VoiceRegionConfig struct {
+	PublicURL   string `json:"public_url"`
+	InternalURL string `json:"internal_url"`
+	APIKey      string `json:"api_key"`
+	APISecret   string `json:"api_secret"`
 }
 
 // ConnectionsConfig is profile connections. The proof providers (domain, fediverse, Bluesky)
@@ -379,6 +393,9 @@ type AppConfig struct {
 	// ScyllaLimits (REGIONAL_SCYLLA_LIMITS) opts into Scylla SERIAL CAS for globally
 	// enforced security rate limits and cross-region gateway per-account connection caps.
 	ScyllaLimits bool
+	// ScyllaVoiceRouting (REGIONAL_SCYLLA_VOICE_ROUTING) opts into Scylla SERIAL CAS
+	// regional LiveKit room placement authority (migration 074).
+	ScyllaVoiceRouting bool
 	// WebURL is the browser-facing URL of the web client (e.g. https://web.strafe.chat),
 	// advertised on GET / so clients/tools can discover it. Optional.
 	WebURL string
@@ -615,7 +632,8 @@ func Load() (*Config, error) {
 			ScyllaIDAuthority: getEnvBool("REGIONAL_SCYLLA_ID_AUTHORITY", false),
 			ScyllaLeases:      getEnvBool("REGIONAL_SCYLLA_LEASES", false),
 			ScyllaAuthState:   getEnvBool("REGIONAL_SCYLLA_AUTH_STATE", false),
-			ScyllaLimits:      getEnvBool("REGIONAL_SCYLLA_LIMITS", false),
+			ScyllaLimits:       getEnvBool("REGIONAL_SCYLLA_LIMITS", false),
+			ScyllaVoiceRouting: getEnvBool("REGIONAL_SCYLLA_VOICE_ROUTING", false),
 			WebURL:         strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
 		},
 		HTTP: HTTPConfig{
@@ -1081,6 +1099,33 @@ func loadVoiceConfig() VoiceConfig {
 		APISecret:   env("LIVEKIT_API_SECRET"),
 	}
 	v.Enabled = v.APIKey != "" || v.APISecret != ""
+	if raw := env("LIVEKIT_REGIONS_JSON"); raw != "" {
+		var parsed map[string]VoiceRegionConfig
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+			v.regionsJSONErr = fmt.Sprintf("LIVEKIT_REGIONS_JSON: %v", err)
+		} else if len(parsed) > 0 {
+			v.Regions = make(map[string]VoiceRegionConfig, len(parsed))
+			for reg, rc := range parsed {
+				name := strings.TrimSpace(reg)
+				rc.PublicURL = strings.TrimRight(strings.TrimSpace(rc.PublicURL), "/")
+				rc.InternalURL = strings.TrimRight(strings.TrimSpace(rc.InternalURL), "/")
+				rc.APIKey = strings.TrimSpace(rc.APIKey)
+				rc.APISecret = strings.TrimSpace(rc.APISecret)
+				if rc.InternalURL == "" && rc.PublicURL != "" {
+					switch {
+					case strings.HasPrefix(rc.PublicURL, "wss://"):
+						rc.InternalURL = "https://" + strings.TrimPrefix(rc.PublicURL, "wss://")
+					case strings.HasPrefix(rc.PublicURL, "ws://"):
+						rc.InternalURL = "http://" + strings.TrimPrefix(rc.PublicURL, "ws://")
+					default:
+						rc.InternalURL = rc.PublicURL
+					}
+				}
+				v.Regions[name] = rc
+			}
+			v.Enabled = true
+		}
+	}
 	if v.InternalURL == "" && v.PublicURL != "" {
 		// ws(s):// for browsers, http(s):// for the server API - same host and port.
 		switch {
@@ -1096,8 +1141,33 @@ func loadVoiceConfig() VoiceConfig {
 }
 
 func validateVoice(v VoiceConfig) error {
+	if v.regionsJSONErr != "" {
+		return errors.New(v.regionsJSONErr)
+	}
 	if !v.Enabled {
 		return nil
+	}
+	if len(v.Regions) > 0 {
+		for reg, rc := range v.Regions {
+			if reg == "" {
+				return errors.New("LIVEKIT_REGIONS_JSON contains an empty region name")
+			}
+			if rc.PublicURL == "" || rc.APIKey == "" || rc.APISecret == "" {
+				return fmt.Errorf("LIVEKIT_REGIONS_JSON[%s] needs public_url, api_key and api_secret", reg)
+			}
+			if !strings.HasPrefix(rc.PublicURL, "ws://") && !strings.HasPrefix(rc.PublicURL, "wss://") {
+				return fmt.Errorf("LIVEKIT_REGIONS_JSON[%s].public_url must be a ws:// or wss:// URL", reg)
+			}
+			if !strings.HasPrefix(rc.InternalURL, "http://") && !strings.HasPrefix(rc.InternalURL, "https://") {
+				return fmt.Errorf("LIVEKIT_REGIONS_JSON[%s].internal_url must be an http:// or https:// URL", reg)
+			}
+			if len(rc.APISecret) < 32 {
+				return fmt.Errorf("LIVEKIT_REGIONS_JSON[%s].api_secret must be at least 32 characters", reg)
+			}
+		}
+		if v.PublicURL == "" && v.APIKey == "" && v.APISecret == "" {
+			return nil
+		}
 	}
 	if v.PublicURL == "" || v.APIKey == "" || v.APISecret == "" {
 		return errors.New("voice needs all of LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET (unset all three to run without voice)")

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/livekit/protocol/webhook"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
@@ -70,6 +72,8 @@ const (
 type Service struct {
 	store  *Store
 	lk     *LiveKit
+	pool   *LiveKitPool
+	router *cluster.ScyllaVoiceRouter
 	rooms  *rooms.Service
 	spaces *spaces.Service
 	users  auth.UserRepository
@@ -82,7 +86,97 @@ type Service struct {
 }
 
 func NewService(store *Store, lk *LiveKit, roomSvc *rooms.Service, spaceSvc *spaces.Service, users auth.UserRepository, rdb *redis.Client, cfg *config.Config, onSystemEvent rooms.OnRoomSystemEvent) *Service {
-	return &Service{store: store, lk: lk, rooms: roomSvc, spaces: spaceSvc, users: users, redis: rdb, cfg: cfg, onSystemEvent: onSystemEvent}
+	s := &Service{
+		store:         store,
+		lk:            lk,
+		router:        cluster.ScyllaVoiceRoutingAuthority(),
+		rooms:         roomSvc,
+		spaces:        spaceSvc,
+		users:         users,
+		redis:         rdb,
+		cfg:           cfg,
+		onSystemEvent: onSystemEvent,
+	}
+	if cfg != nil && cfg.Voice.Enabled {
+		s.pool = NewLiveKitPool(cfg.Voice, s.region())
+		if s.lk == nil {
+			s.lk = s.pool.Default()
+		}
+	}
+	return s
+}
+
+// SetRouter overrides the Scylla voice router (used in tests).
+func (s *Service) SetRouter(r *cluster.ScyllaVoiceRouter) { s.router = r }
+
+// SetPool overrides the regional LiveKit pool (used in tests).
+func (s *Service) SetPool(p *LiveKitPool) {
+	s.pool = p
+	if s.lk == nil && p != nil {
+		s.lk = p.Default()
+	}
+}
+
+func (s *Service) defaultLK() *LiveKit {
+	if s.pool != nil && s.pool.Default() != nil {
+		return s.pool.Default()
+	}
+	return s.lk
+}
+
+func (s *Service) lkForRegion(region string) (*LiveKit, bool) {
+	if s.pool != nil {
+		return s.pool.ForRegion(region)
+	}
+	return s.lk, s.lk != nil
+}
+
+func (s *Service) lkForRoom(ctx context.Context, roomID int64) (*LiveKit, *cluster.VoiceRoomRoute, error) {
+	if s.router != nil {
+		route, err := s.router.Get(ctx, roomID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if route != nil {
+			lk, ok := s.lkForRegion(route.Region)
+			if !ok {
+				return nil, route, ErrVoiceRegionUnavailable
+			}
+			return lk, route, nil
+		}
+	}
+	lk := s.defaultLK()
+	if lk == nil {
+		return nil, nil, ErrDisabled
+	}
+	return lk, nil, nil
+}
+
+func (s *Service) releaseRouteIfEmpty(ctx context.Context, roomID int64) {
+	if s.router == nil {
+		return
+	}
+	states, err := s.store.RoomStates(ctx, roomID)
+	if err != nil || len(states) > 0 {
+		return
+	}
+	route, err := s.router.Get(ctx, roomID)
+	if err != nil || route == nil {
+		return
+	}
+	if _, err := s.router.Release(ctx, roomID, route.Generation); err != nil {
+		logger.Warn("voice", "release voice route for room %d: %v", roomID, err)
+	}
+}
+
+func (s *Service) receiveWebhook(r *http.Request) (*livekit.WebhookEvent, error) {
+	if s.pool != nil {
+		return s.pool.ReceiveWebhook(r)
+	}
+	if s.lk == nil {
+		return nil, ErrDisabled
+	}
+	return s.lk.ReceiveWebhook(r)
 }
 
 func (s *Service) region() string {
@@ -246,12 +340,38 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 	if room.SpaceID != nil {
 		st.SpaceID = *room.SpaceID
 	}
+	lk := s.defaultLK()
+	var route *cluster.VoiceRoomRoute
+	if s.router != nil {
+		var assignErr error
+		route, _, assignErr = s.router.AssignOrGet(ctx, roomID, s.region())
+		if assignErr != nil {
+			return nil, assignErr
+		}
+		var ok bool
+		lk, ok = s.lkForRegion(route.Region)
+		if !ok {
+			if othersCount == 0 && route.Region != s.region() {
+				if nextRoute, moved, ferr := s.router.Failover(ctx, roomID, route.Generation, s.region()); ferr == nil && moved {
+					route = nextRoute
+					lk, ok = s.lkForRegion(route.Region)
+				}
+			}
+			if !ok {
+				return nil, ErrVoiceRegionUnavailable
+			}
+		}
+	}
+	if lk == nil {
+		return nil, ErrDisabled
+	}
+
 	if prev != nil {
 		// Same room again: keep what a moderator did to them and when they arrived, and
 		// drop the old LiveKit participant so there is one connection per person.
 		st.Mute, st.Deaf, st.JoinedAt = prev.Mute, prev.Deaf, prev.JoinedAt
 		st.SelfVideo, st.SelfStream = false, false
-		_ = s.lk.RemoveParticipant(ctx, RoomName(roomID), prev.Identity())
+		_ = lk.RemoveParticipant(ctx, RoomName(roomID), prev.Identity())
 	} else if room.SpaceID != nil {
 		// A server mute or deafen outlives the connection it was applied in: it is the
 		// moderator's to lift, not the member's to escape by disconnecting and rejoining
@@ -266,12 +386,27 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 	s.publishState(ctx, room, st, false)
 
 	roomName := RoomName(roomID)
-	if err := s.lk.EnsureRoom(ctx, roomName); err != nil {
-		_ = s.store.DeleteState(ctx, roomID, user.ID)
-		s.publishState(ctx, room, st, true)
-		return nil, err
+	if err := lk.EnsureRoom(ctx, roomName); err != nil {
+		recovered := false
+		if s.router != nil && route != nil && othersCount == 0 && route.Region != s.region() {
+			if localLK, ok := s.lkForRegion(s.region()); ok {
+				if nextRoute, moved, ferr := s.router.Failover(ctx, roomID, route.Generation, s.region()); ferr == nil && moved {
+					if rerr := localLK.EnsureRoom(ctx, roomName); rerr == nil {
+						lk = localLK
+						route = nextRoute
+						recovered = true
+					}
+				}
+			}
+		}
+		if !recovered {
+			_ = s.store.DeleteState(ctx, roomID, user.ID)
+			s.publishState(ctx, room, st, true)
+			s.releaseRouteIfEmpty(ctx, roomID)
+			return nil, err
+		}
 	}
-	token, err := s.lk.Token(st.Identity(), displayName(user), roomName, !st.Deaf, sourcesFor(perms.Speak, perms.Video, st.Mute))
+	token, err := lk.Token(st.Identity(), displayName(user), roomName, !st.Deaf, sourcesFor(perms.Speak, perms.Video, st.Mute))
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +421,7 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 		bitrate = rooms.DefaultVoiceBitrate
 	}
 	return &JoinResult{
-		URL:      s.lk.PublicURL(),
+		URL:      lk.PublicURL(),
 		Token:    token,
 		RoomName: roomName,
 		State:    st,
@@ -350,10 +485,11 @@ func (s *Service) OnSpaceRoomRemoved(ctx context.Context, spaceID, roomID int64)
 	}
 	room, roomErr := s.rooms.LoadRoom(ctx, roomID)
 	hostedHere := roomErr != nil || s.remoteOrigin(room) == ""
+	lk, _, lkErr := s.lkForRoom(ctx, roomID)
 	for i := range states {
 		st := &states[i]
-		if hostedHere {
-			if err := s.lk.RemoveParticipant(ctx, RoomName(roomID), st.Identity()); err != nil {
+		if hostedHere && lkErr == nil && lk != nil {
+			if err := lk.RemoveParticipant(ctx, RoomName(roomID), st.Identity()); err != nil {
 				logger.Warn("voice", "remove participant %s from %d: %v", st.Identity(), roomID, err)
 			}
 		}
@@ -361,6 +497,7 @@ func (s *Service) OnSpaceRoomRemoved(ctx context.Context, spaceID, roomID int64)
 			s.publishState(ctx, room, st, true)
 		}
 	}
+	s.releaseRouteIfEmpty(ctx, roomID)
 }
 
 // OnRoomAccessLost is what the spaces module calls with members who can no longer view a room
@@ -451,9 +588,14 @@ func (s *Service) leave(ctx context.Context, userID, roomID int64, removeFromLiv
 		return err
 	}
 	if removeFromLiveKit && origin == "" {
-		if err := s.lk.RemoveParticipant(ctx, RoomName(roomID), st.Identity()); err != nil {
-			logger.Warn("voice", "remove participant %s from %d: %v", st.Identity(), roomID, err)
+		if lk, _, lkErr := s.lkForRoom(ctx, roomID); lkErr == nil && lk != nil {
+			if err := lk.RemoveParticipant(ctx, RoomName(roomID), st.Identity()); err != nil {
+				logger.Warn("voice", "remove participant %s from %d: %v", st.Identity(), roomID, err)
+			}
 		}
+	}
+	if origin == "" {
+		s.releaseRouteIfEmpty(ctx, roomID)
 	}
 	if roomErr != nil {
 		// The room is gone (deleted); nobody is left to tell.
@@ -586,12 +728,14 @@ func (s *Service) Moderate(ctx context.Context, actor *auth.User, spaceID, targe
 		if err := s.store.SetModFlags(ctx, spaceID, targetID, st.Mute, st.Deaf); err != nil {
 			logger.Warn("voice", "persist server mute for %d: %v", targetID, err)
 		}
-		if err := s.lk.SetPermission(ctx, roomName, st.Identity(), !st.Deaf, sourcesFor(targetPerms.Speak, targetPerms.Video, st.Mute)); err != nil {
-			logger.Warn("voice", "set permission for %s: %v", st.Identity(), err)
-		}
-		if st.Mute {
-			if err := s.lk.MuteSource(ctx, roomName, st.Identity(), livekit.TrackSource_MICROPHONE); err != nil {
-				logger.Warn("voice", "server mute %s: %v", st.Identity(), err)
+		if lk, _, lkErr := s.lkForRoom(ctx, st.RoomID); lkErr == nil && lk != nil {
+			if err := lk.SetPermission(ctx, roomName, st.Identity(), !st.Deaf, sourcesFor(targetPerms.Speak, targetPerms.Video, st.Mute)); err != nil {
+				logger.Warn("voice", "set permission for %s: %v", st.Identity(), err)
+			}
+			if st.Mute {
+				if err := lk.MuteSource(ctx, roomName, st.Identity(), livekit.TrackSource_MICROPHONE); err != nil {
+					logger.Warn("voice", "server mute %s: %v", st.Identity(), err)
+				}
 			}
 		}
 		s.publishState(ctx, room, st, false)
@@ -610,8 +754,10 @@ func (s *Service) Moderate(ctx context.Context, actor *auth.User, spaceID, targe
 		if err := s.store.SetModFlags(ctx, spaceID, targetID, st.Mute, st.Deaf); err != nil {
 			logger.Warn("voice", "persist server deafen for %d: %v", targetID, err)
 		}
-		if err := s.lk.SetPermission(ctx, roomName, st.Identity(), !st.Deaf, sourcesFor(targetPerms.Speak, targetPerms.Video, st.Mute)); err != nil {
-			logger.Warn("voice", "set permission for %s: %v", st.Identity(), err)
+		if lk, _, lkErr := s.lkForRoom(ctx, st.RoomID); lkErr == nil && lk != nil {
+			if err := lk.SetPermission(ctx, roomName, st.Identity(), !st.Deaf, sourcesFor(targetPerms.Speak, targetPerms.Video, st.Mute)); err != nil {
+				logger.Warn("voice", "set permission for %s: %v", st.Identity(), err)
+			}
 		}
 		s.publishState(ctx, room, st, false)
 		s.spaces.RecordAudit(ctx, spaceID, actor.ID, spaces.AuditMemberVoiceDeafen, id.Format(targetID), map[string]spaces.AuditChange{
@@ -674,7 +820,10 @@ func (s *Service) move(ctx context.Context, st *State, from, dest *rooms.RoomWit
 		return err
 	}
 	s.publishMove(ctx, from, &old, dest)
-	_ = s.lk.RemoveParticipant(ctx, RoomName(from.ID), old.Identity())
+	if lk, _, lkErr := s.lkForRoom(ctx, from.ID); lkErr == nil && lk != nil {
+		_ = lk.RemoveParticipant(ctx, RoomName(from.ID), old.Identity())
+	}
+	s.releaseRouteIfEmpty(ctx, from.ID)
 	s.publishState(ctx, dest, st, false)
 	return nil
 }
@@ -1094,8 +1243,10 @@ func (s *Service) HandleWebhook(ctx context.Context, ev *livekit.WebhookEvent) {
 				// disconnected (or who was replaced by their own rejoin) coming back on a
 				// token that is still valid. The state is the authority - remove them.
 				logger.Info("voice", "removing participant %s without a state from room %d", ev.Participant.Identity, roomID)
-				if rerr := s.lk.RemoveParticipant(ctx, ev.Room.Name, ev.Participant.Identity); rerr != nil {
-					logger.Warn("voice", "remove ghost %s: %v", ev.Participant.Identity, rerr)
+				if lk, _, lkErr := s.lkForRoom(ctx, roomID); lkErr == nil && lk != nil {
+					if rerr := lk.RemoveParticipant(ctx, ev.Room.Name, ev.Participant.Identity); rerr != nil {
+						logger.Warn("voice", "remove ghost %s: %v", ev.Participant.Identity, rerr)
+					}
 				}
 			}
 			return
@@ -1194,7 +1345,14 @@ func (s *Service) sweepRoom(ctx context.Context, roomID int64, room *rooms.RoomW
 		// if this is a mirror the local LiveKit would report everyone gone.
 		return
 	}
-	present, err := s.lk.ListIdentities(ctx, RoomName(roomID))
+	lk, _, lkErr := s.lkForRoom(ctx, roomID)
+	if lkErr != nil || lk == nil {
+		if lkErr != nil {
+			logger.Warn("voice", "reconcile: resolve livekit for %d: %v", roomID, lkErr)
+		}
+		return
+	}
+	present, err := lk.ListIdentities(ctx, RoomName(roomID))
 	if err != nil {
 		logger.Warn("voice", "reconcile: list participants for %d: %v", roomID, err)
 		return
@@ -1211,7 +1369,7 @@ func (s *Service) sweepRoom(ctx context.Context, roomID int64, room *rooms.RoomW
 			continue
 		}
 		logger.Info("voice", "reconcile: removing ghost participant %s room=%d", ident, roomID)
-		if err := s.lk.RemoveParticipant(ctx, RoomName(roomID), ident); err != nil {
+		if err := lk.RemoveParticipant(ctx, RoomName(roomID), ident); err != nil {
 			logger.Warn("voice", "reconcile: remove ghost %s: %v", ident, err)
 		}
 	}
@@ -1220,6 +1378,7 @@ func (s *Service) sweepRoom(ctx context.Context, roomID int64, room *rooms.RoomW
 			s.maybeEndCall(ctx, room)
 		}
 		_ = s.store.UntrackRoom(ctx, roomID)
+		s.releaseRouteIfEmpty(ctx, roomID)
 		return
 	}
 	for i := range states {

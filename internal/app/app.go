@@ -102,6 +102,9 @@ func New(cfg *config.Config) (*App, error) {
 	if cfg.App.ScyllaLimits {
 		cluster.SetScyllaLimitsAuthority(scylla)
 	}
+	if cfg.App.ScyllaVoiceRouting {
+		cluster.SetScyllaVoiceRoutingAuthority(scylla)
+	}
 
 	// Before anything makes an id: this process's snowflake node id, leased so no other API
 	// replica makes ids with the same one (internal/cluster).

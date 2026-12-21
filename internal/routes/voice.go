@@ -25,7 +25,9 @@ func newVoiceEvictor(d Deps, roomSvc *rooms.Service, spaceSvc *spaces.Service, u
 		return nil
 	}
 	store := voice.NewStore(d.Redis, d.Config.Database.Redis.CachePrefix)
-	svc := voice.NewService(store, voice.NewLiveKit(d.Config.Voice), roomSvc, spaceSvc, userRepo, d.Redis, d.Config, onSystemEvent)
+	pool := voice.NewLiveKitPool(d.Config.Voice, d.Config.Stargate.Region)
+	svc := voice.NewService(store, pool.Default(), roomSvc, spaceSvc, userRepo, d.Redis, d.Config, onSystemEvent)
+	svc.SetPool(pool)
 	if d.Federation != nil {
 		svc.SetFederator(d.Federation)
 	}
@@ -53,7 +55,9 @@ func SetupVoiceRoutes(d Deps) {
 	}
 
 	store := voice.NewStore(d.Redis, d.Config.Database.Redis.CachePrefix)
-	svc := voice.NewService(store, voice.NewLiveKit(d.Config.Voice), roomSvc, spaceSvc, userRepo, d.Redis, d.Config, onSystemEvent)
+	pool := voice.NewLiveKitPool(d.Config.Voice, d.Config.Stargate.Region)
+	svc := voice.NewService(store, pool.Default(), roomSvc, spaceSvc, userRepo, d.Redis, d.Config, onSystemEvent)
+	svc.SetPool(pool)
 	h := voice.NewHandler(svc)
 	if d.Federation != nil {
 		// Calls in federated PMs/groups: the room's origin hosts them and the other
