@@ -396,6 +396,9 @@ type AppConfig struct {
 	// ScyllaVoiceRouting (REGIONAL_SCYLLA_VOICE_ROUTING) opts into Scylla SERIAL CAS
 	// regional LiveKit room placement authority (migration 074).
 	ScyllaVoiceRouting bool
+	// ScyllaEventBus (REGIONAL_SCYLLA_EVENT_BUS) opts into the durable Scylla cross-region
+	// gateway event bus (migration 075) so each region can run its own independent Redis.
+	ScyllaEventBus bool
 	// WebURL is the browser-facing URL of the web client (e.g. https://web.strafe.chat),
 	// advertised on GET / so clients/tools can discover it. Optional.
 	WebURL string
@@ -634,6 +637,7 @@ func Load() (*Config, error) {
 			ScyllaAuthState:   getEnvBool("REGIONAL_SCYLLA_AUTH_STATE", false),
 			ScyllaLimits:       getEnvBool("REGIONAL_SCYLLA_LIMITS", false),
 			ScyllaVoiceRouting: getEnvBool("REGIONAL_SCYLLA_VOICE_ROUTING", false),
+			ScyllaEventBus:     getEnvBool("REGIONAL_SCYLLA_EVENT_BUS", false),
 			WebURL:         strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
 		},
 		HTTP: HTTPConfig{

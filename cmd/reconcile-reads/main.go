@@ -9,6 +9,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/db"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
@@ -33,6 +34,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer session.Close()
+	if cfg.App.ScyllaEventBus {
+		cluster.SetScyllaEventBusAuthority(session)
+	}
 	rdb := db.NewRedis(cfg.Database.Redis)
 	defer rdb.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)

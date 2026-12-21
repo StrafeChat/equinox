@@ -8,6 +8,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 )
@@ -102,9 +103,15 @@ func PublishToUsersIn(ctx context.Context, rdb *redis.Client, userIDs []int64, s
 			subscribe = append(subscribe, id.Format(sub))
 		}
 	}
+	bus := cluster.ScyllaEventBusAuthority()
 	for start := 0; start < len(userIDs); start += publishPipelineBatch {
 		end := min(start+publishPipelineBatch, len(userIDs))
 		pipe := rdb.Pipeline()
+		type busItem struct {
+			ch  string
+			raw []byte
+		}
+		var busItems []busItem
 		for _, uid := range userIDs[start:end] {
 			routeID := id.Format(uid)
 			raw, err := json.Marshal(RedisEnvelope{
@@ -121,10 +128,20 @@ func PublishToUsersIn(ctx context.Context, rdb *redis.Client, userIDs []int64, s
 			if err != nil {
 				continue
 			}
-			pipe.Publish(ctx, redisChannel("user", routeID), raw)
+			ch := redisChannel("user", routeID)
+			pipe.Publish(ctx, ch, raw)
+			if bus != nil {
+				busItems = append(busItems, busItem{ch: ch, raw: raw})
+			}
 		}
 		if _, err := pipe.Exec(ctx); err != nil {
 			logger.Err("stargate", err, map[string]any{"event": eventType, "batch": end - start})
+			continue
+		}
+		for _, item := range busItems {
+			if _, err := bus.Publish(ctx, item.ch, item.raw, region); err != nil {
+				logger.Err("stargate", err, map[string]any{"channel": item.ch, "event": eventType, "bus": "scylla"})
+			}
 		}
 	}
 }
@@ -163,6 +180,12 @@ func publishScoped(ctx context.Context, rdb *redis.Client, ch string, env RedisE
 	if err := rdb.Publish(ctx, ch, raw).Err(); err != nil {
 		logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType})
 		return err
+	}
+	if bus := cluster.ScyllaEventBusAuthority(); bus != nil {
+		if _, err := bus.Publish(ctx, ch, raw, env.Region); err != nil {
+			logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType, "bus": "scylla"})
+			return err
+		}
 	}
 	return nil
 }

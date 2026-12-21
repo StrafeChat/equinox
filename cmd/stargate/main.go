@@ -462,6 +462,11 @@ func main() {
 		cluster.SetScyllaLimitsAuthority(scylla)
 		connCap = cluster.ScyllaConnCapAuthority()
 	}
+	var eventBus *cluster.ScyllaEventBus
+	if cfg.App.ScyllaEventBus {
+		cluster.SetScyllaEventBusAuthority(scylla)
+		eventBus = cluster.ScyllaEventBusAuthority()
+	}
 	hub := stargate.NewHubWithConfig(stargate.HubConfig{
 		Redis:            redis,
 		Region:           cfg.Stargate.Region,
@@ -470,6 +475,7 @@ func main() {
 		Nodes:            nodes,
 		ConnCap:          connCap,
 		MaxConnsPerUser:  cfg.Stargate.MaxConnsPerUser,
+		EventBus:         eventBus,
 	})
 	hubCtx, hubCancel := context.WithCancel(context.Background())
 	defer hubCancel()
