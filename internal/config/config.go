@@ -397,6 +397,9 @@ type AppConfig struct {
 	// WebURL is the browser-facing URL of the web client (e.g. https://web.strafe.chat),
 	// advertised on GET / so clients/tools can discover it. Optional.
 	WebURL string
+	// CommunityInviteURL is this instance's official community invite, advertised to clients.
+	// Empty hides the home-page community action.
+	CommunityInviteURL string
 }
 
 type HTTPConfig struct {
@@ -621,10 +624,11 @@ type RedisConfig struct {
 func Load() (*Config, error) {
 	cfg := &Config{
 		App: AppConfig{
-			Version:        buildinfo.Version(),
-			SnowflakeNode:  int64(getEnvInt("SNOWFLAKE_NODE_ID", 0)),
-			SnowflakeRange: strings.TrimSpace(getEnvString("SNOWFLAKE_NODE_RANGE", "")),
-			WebURL:         strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
+			CommunityInviteURL: strings.TrimSpace(getEnvString("COMMUNITY_INVITE_URL", "")),
+			Version:            buildinfo.Version(),
+			SnowflakeNode:      int64(getEnvInt("SNOWFLAKE_NODE_ID", 0)),
+			SnowflakeRange:     strings.TrimSpace(getEnvString("SNOWFLAKE_NODE_RANGE", "")),
+			WebURL:             strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
 		},
 		HTTP: HTTPConfig{
 			Port:           getEnvString("PORT", "4000"),
@@ -829,6 +833,9 @@ func validate(cfg *Config) error {
 		return err
 	}
 	if err := validateMediaProxy(cfg.Media); err != nil {
+		return err
+	}
+	if err := validateCommunityInviteURL(cfg.App.CommunityInviteURL); err != nil {
 		return err
 	}
 	if err := validateSSO(cfg.SSO, cfg.App.WebURL); err != nil {
@@ -1207,4 +1214,16 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// Community links are public navigation, never executable URLs or credential-bearing ones.
+func validateCommunityInviteURL(value string) error {
+	if value == "" {
+		return nil
+	}
+	u, err := neturl.Parse(value)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
+		return errors.New("COMMUNITY_INVITE_URL must be an absolute http(s) URL without credentials")
+	}
+	return nil
 }

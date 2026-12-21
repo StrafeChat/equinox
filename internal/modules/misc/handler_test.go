@@ -178,3 +178,32 @@ func TestActivitiesFeature(t *testing.T) {
 		t.Errorf("features.activities = %s", got)
 	}
 }
+
+func TestIndexCommunityInvite(t *testing.T) {
+	for _, invite := range []string{"", "https://chat.example/invite/community"} {
+		cfg := &config.Config{}
+		cfg.App.CommunityInviteURL = invite
+		app := fiber.New()
+		app.Get("/", NewHandler(cfg).Index)
+		resp, err := app.Test(httptest.NewRequest("GET", "/", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		raw, present := body["community_invite_url"]
+		if invite == "" {
+			if present {
+				t.Fatal("unconfigured instance advertised a community")
+			}
+		} else {
+			var got string
+			if err := json.Unmarshal(raw, &got); err != nil || got != invite {
+				t.Fatalf("community invite = %q, want %q", got, invite)
+			}
+		}
+	}
+}

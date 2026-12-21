@@ -117,10 +117,11 @@ type Services struct {
 }
 
 type Response struct {
-	Strafe     Strafe     `json:"strafe"`
-	Features   Features   `json:"features"`
-	Services   Services   `json:"services"`
-	Federation Federation `json:"federation"`
+	CommunityInviteURL string     `json:"community_invite_url,omitempty"`
+	Strafe             Strafe     `json:"strafe"`
+	Features           Features   `json:"features"`
+	Services           Services   `json:"services"`
+	Federation         Federation `json:"federation"`
 }
 
 type Strafe struct {
@@ -209,6 +210,7 @@ func activitiesFeature() Feature {
 
 func (h *Handler) Index(c fiber.Ctx) error {
 	return c.JSON(Response{
+		CommunityInviteURL: h.cfg.App.CommunityInviteURL,
 		Strafe: Strafe{
 			Version:  h.cfg.App.Version,
 			Revision: buildinfo.Commit(),
