@@ -23,6 +23,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/mail"
 	"github.com/StrafeChat/equinox/internal/middleware"
+	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/media"
 	"github.com/StrafeChat/equinox/internal/routes"
 )
@@ -143,6 +144,10 @@ func (a *App) register() error {
 	if err != nil {
 		logger.Warn("media", "image proxy disabled: %v", err)
 		mediaSvc = nil
+	}
+	// A song's album art reaches clients only through the proxy; with it off they get none.
+	if mediaSvc != nil {
+		auth.ActivityArtURL = mediaSvc.ProxyURL
 	}
 
 	var fed *federation.Service

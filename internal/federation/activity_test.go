@@ -83,7 +83,7 @@ func TestMemberWireCarriesNoActivities(t *testing.T) {
 	shadow := shadowUser(5, 50, "b.example")
 	shadow.Presence = auth.UserPresence{Online: true, Status: "online"}
 	_, _ = store.SetConn(ctx, local.ID, 40, playingNow("Minecraft"), time.Now().UnixMilli())
-	_, _ = store.SetFederated(ctx, shadow.ID, &auth.Activity{Type: "playing", Name: "Factorio", StartedAt: 1}, time.Now().UnixMilli())
+	_, _ = store.SetFederated(ctx, shadow.ID, "playing", &auth.Activity{Type: "playing", Name: "Factorio", StartedAt: 1}, time.Now().UnixMilli())
 
 	for _, u := range []*auth.User{local, shadow} {
 		row := &spaces.SpaceMember{SpaceID: 100, UserID: u.ID, JoinedAt: time.Now()}
@@ -168,7 +168,7 @@ func TestApplyRelayedPresenceIgnoresActivities(t *testing.T) {
 	users := &presenceUsers{byID: map[int64]*auth.User{5: shadow}}
 	s := &Service{fcfg: config.FederationConfig{Domain: "a.example"}, users: users}
 	home := auth.Activity{Type: "playing", Name: "Factorio", StartedAt: 1}
-	_, _ = store.SetFederated(ctx, 5, &home, time.Now().UnixMilli())
+	_, _ = store.SetFederated(ctx, 5, "playing", &home, time.Now().UnixMilli())
 
 	other := []auth.Activity{playingNow("Injected")}
 	if s.applyRelayedPresence(ctx, shadow, auth.PublicPresence{Status: "online", Activities: other}) {
@@ -360,7 +360,7 @@ func TestPresenceRelayClearAfterLapse(t *testing.T) {
 	}
 
 	relay(`{"status":"online","activities":[{"type":"playing","name":"Minecraft"}]}`)
-	_, _ = store.SetFederated(ctx, 5, nil, 0) // the entry expires here
+	_, _ = store.SetFederated(ctx, 5, "playing", nil, 0) // the entry expires here
 	published := rec.count()
 	relay(`{"status":"online"}`)
 	if rec.count() == published {
@@ -381,4 +381,63 @@ func TestPresenceRelayClearAfterLapse(t *testing.T) {
 func jsonNum(v int64) string {
 	raw, _ := json.Marshal(v)
 	return string(raw)
+}
+
+// A song arrives in its own field and is stored beside the game, without art; a song in the
+// activities list is not taken for a game; and a relay without one clears it.
+func TestPresenceRelayListening(t *testing.T) {
+	useActivities(t)
+	shadow := shadowUser(5, 50, "b.example")
+	shadow.Presence = auth.UserPresence{Online: true, Status: "online"}
+	shadow.Relationships = []int64{1}
+	users := &presenceUsers{byID: map[int64]*auth.User{5: shadow}}
+	app, rec := presenceApp(t, users)
+	now := time.Now().UnixMilli()
+	relay := func(presence string) int {
+		return postPresence(t, app, `{"user":"@50:b.example","presence":`+presence+`}`)
+	}
+	song := `{"type":"listening","name":"Song","artist":"Artist","started_at":` + jsonNum(now-10_000) + `,"ends_at":` + jsonNum(now+170_000) + `,"art":"https://i.scdn.co/image/ab"}`
+	if code := relay(`{"status":"online","activities":[{"type":"playing","name":"Minecraft"}],"listening":` + song + `}`); code != http.StatusNoContent {
+		t.Fatalf("relay: %d", code)
+	}
+	acts := stargate.ActivitiesOf(context.Background(), 5)
+	if len(acts) != 2 || acts[0].Name != "Minecraft" || acts[1].Name != "Song" || acts[1].Artist != "Artist" || acts[1].EndsAt != now+170_000 {
+		t.Fatalf("stored %+v", acts)
+	}
+	if acts[1].Art != "" {
+		t.Errorf("art taken from a peer: %q", acts[1].Art)
+	}
+	published := rec.count()
+
+	// A song put in activities is not a game; the listening field went missing, so the
+	// song goes too.
+	if code := relay(`{"status":"online","activities":[` + song + `]}`); code != http.StatusNoContent {
+		t.Fatalf("relay: %d", code)
+	}
+	if acts := stargate.ActivitiesOf(context.Background(), 5); len(acts) != 0 {
+		t.Errorf("after a relay with no game and no listening field: %+v", acts)
+	}
+	if rec.count() == published {
+		t.Error("the end of the song and game was not published")
+	}
+
+	// A bad song costs the song, not the status.
+	if code := relay(`{"status":"online","listening":{"type":"listening","name":"   "}}`); code != http.StatusNoContent {
+		t.Errorf("a bad song refused the relay: %d", code)
+	}
+}
+
+// What goes to a peer carries the song in its own field and never the art.
+func TestPresenceEventCarriesListeningWithoutArt(t *testing.T) {
+	ctx := context.Background()
+	store := useActivities(t)
+	prev := auth.ActivityArtURL
+	auth.ActivityArtURL = func(src string) string { return "https://a.example/media/x" }
+	t.Cleanup(func() { auth.ActivityArtURL = prev })
+	_, _ = store.SetConn(ctx, 7, 70, auth.Activity{Type: "listening", Name: "Song", StartedAt: 1, Art: "https://i.scdn.co/image/ab"}, time.Now().UnixMilli())
+	s := &Service{fcfg: config.FederationConfig{Domain: "a.example"}}
+	ev := s.presenceEvent(ctx, &auth.User{ID: 7, Presence: auth.UserPresence{Online: true, Status: "online"}})
+	if len(ev.Presence.Activities) != 0 || ev.Presence.Listening == nil || ev.Presence.Listening.Name != "Song" || ev.Presence.Listening.Art != "" {
+		t.Fatalf("relayed %+v / %+v", ev.Presence.Activities, ev.Presence.Listening)
+	}
 }

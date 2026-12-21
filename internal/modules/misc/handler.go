@@ -60,6 +60,10 @@ type Features struct {
 	// Activities: the gateway takes op 9 (what the user is playing) and presence carries
 	// it. Always on; a client only reports one when its user turned sharing on.
 	Activities Feature `json:"activities"`
+	// Listening: op 9 also takes a "listening" activity (a song) beside the game, and
+	// presence carries it as "listening". A client sends one only when this is on - an
+	// instance from before it refuses the whole report, game included.
+	Listening Feature `json:"listening"`
 	// GameDetails: GET /games/lookup answers with IGDB's details (cover, genres, year) for
 	// the games people play - on when the operator set IGDB credentials. Clients show the
 	// name alone otherwise.
@@ -216,6 +220,7 @@ func (h *Handler) Index(c fiber.Ctx) error {
 			Voice:            Feature{Enabled: h.cfg.Voice.Enabled},
 			Gifs:             gifsFeature(h.cfg),
 			Activities:       activitiesFeature(),
+			Listening:        Feature{Enabled: true},
 			GameDetails:      Feature{Enabled: h.cfg.Games.IGDBEnabled()},
 			RecentActivity:   Feature{Enabled: true},
 			SSO:              ssoFeature(h.cfg),

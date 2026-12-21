@@ -1226,7 +1226,7 @@ func (s *Service) AfterMessagePinned(ctx context.Context, roomID int64, particip
 func (s *Service) presenceEvent(ctx context.Context, u *auth.User) PresenceEvent {
 	p := auth.ToPublicPresence(u.Presence, true)
 	if p.Status != "offline" {
-		p = auth.WithActivities(p, stargate.ActivitiesOf(ctx, u.ID))
+		p = auth.WithActivitiesForPeer(p, stargate.ActivitiesOf(ctx, u.ID))
 	}
 	return PresenceEvent{User: s.LocalFID(u.ID), Presence: p}
 }

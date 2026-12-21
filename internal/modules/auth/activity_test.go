@@ -94,8 +94,9 @@ func TestNormalizeActivities(t *testing.T) {
 		t.Errorf("empty list: %+v, %v", got, err)
 	}
 	invalid := map[string][]Activity{
-		"two activities":   {ok, ok},
-		"unknown type":     {{Type: "listening", Name: "Radio"}},
+		"two games":        {ok, ok},
+		"three":            {ok, {Type: "listening", Name: "Song"}, {Type: "watching", Name: "TV"}},
+		"unknown type":     {{Type: "watching", Name: "Radio"}},
 		"empty type":       {{Name: "Minecraft"}},
 		"type case":        {{Type: "Playing", Name: "Minecraft"}},
 		"blank name":       {{Type: "playing", Name: " ​ "}},
@@ -183,5 +184,98 @@ func TestSameActivity(t *testing.T) {
 		if SameActivity(a, c) {
 			t.Errorf("%+v equals %+v", a, c)
 		}
+	}
+}
+
+// A song keeps its own fields; a game never does. What fails a song's optional fields is
+// dropped, not refused.
+func TestNormalizeListening(t *testing.T) {
+	now := time.UnixMilli(1_761_000_000_000)
+	start := now.UnixMilli() - 60_000
+	got, err := NormalizeActivities([]Activity{
+		{Type: "playing", Name: "Minecraft", Artist: "x", Art: "https://i.scdn.co/image/ab"},
+		{Type: "listening", Name: " Song\u202e ", Artist: "Artist", Album: "Album", Player: "Spotify",
+			StartedAt: start, EndsAt: start + 200_000, Art: "https://i.scdn.co/image/ab67616d"},
+	}, now)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("game and song: %+v, %v", got, err)
+	}
+	if g := got[0]; g.Artist != "" || g.Art != "" || g.EndsAt != 0 {
+		t.Errorf("a game kept a song's fields: %+v", g)
+	}
+	want := Activity{Type: "listening", Name: "Song", Artist: "Artist", Album: "Album", Player: "Spotify",
+		StartedAt: start, EndsAt: start + 200_000, Art: "https://i.scdn.co/image/ab67616d"}
+	if got[1] != want {
+		t.Errorf("song: %+v\nwant %+v", got[1], want)
+	}
+
+	dropped, err := NormalizeActivity(Activity{Type: "listening", Name: "Song", StartedAt: start,
+		EndsAt: start - 1, Artist: strings.Repeat("a", MaxActivityTextRunes+1), Player: strings.Repeat("p", MaxActivityPlayerRunes+1),
+		Art: "https://evil.example/a.png"}, now)
+	if err != nil || dropped.EndsAt != 0 || dropped.Artist != "" || dropped.Player != "" || dropped.Art != "" {
+		t.Errorf("bad optional fields should be dropped: %+v, %v", dropped, err)
+	}
+	long, _ := NormalizeActivity(Activity{Type: "listening", Name: "Stream", StartedAt: start, EndsAt: start + MaxTrackLength.Milliseconds() + 1}, now)
+	if long.EndsAt != 0 {
+		t.Errorf("an end past MaxTrackLength should be dropped: %+v", long)
+	}
+	// A start clamped to now (a fast clock) keeps the song's length.
+	fast, _ := NormalizeActivity(Activity{Type: "listening", Name: "Song", StartedAt: now.UnixMilli() + 5_000, EndsAt: now.UnixMilli() + 185_000}, now)
+	if fast.StartedAt != now.UnixMilli() || fast.EndsAt != now.UnixMilli()+180_000 {
+		t.Errorf("clamped start: %+v", fast)
+	}
+	if _, err := NormalizeActivities([]Activity{{Type: "listening", Name: "A"}, {Type: "listening", Name: "B"}}, now); err != ErrInvalidActivity {
+		t.Errorf("two songs: %v", err)
+	}
+}
+
+func TestArtHostAllowed(t *testing.T) {
+	for _, u := range []string{
+		"https://i.scdn.co/image/ab67616d0000b273",
+		"https://image-cdn-ak.spotifycdn.com/image/x",
+		"https://is1-ssl.mzstatic.com/image/thumb/a.jpg",
+		"https://i.ytimg.com/vi/x/hqdefault.jpg",
+		"https://lh3.googleusercontent.com/abc=w544",
+		"https://coverartarchive.org/release/x/front",
+	} {
+		if !ArtHostAllowed(u) {
+			t.Errorf("%s should be allowed", u)
+		}
+	}
+	for _, u := range []string{
+		"", "http://i.scdn.co/image/x", "https://evil.example/x", "https://i.scdn.co.evil.example/x",
+		"https://user@i.scdn.co/x", "https://i.scdn.co:8443/x", "https://i.scdn.co/x#f", "file:///home/me/art.png",
+		"https://mzstatic.com/x", "https://i.scdn.co/" + strings.Repeat("a", 600),
+	} {
+		if ArtHostAllowed(u) {
+			t.Errorf("%q should be refused", u)
+		}
+	}
+}
+
+// A song goes in Listening, with its art through the proxy for clients and none for peers;
+// games stay in Activities. Offline shows neither.
+func TestWithActivitiesListening(t *testing.T) {
+	prev := ActivityArtURL
+	defer func() { ActivityArtURL = prev }()
+	ActivityArtURL = func(src string) string { return "https://us.example/media/" + src[len(src)-2:] }
+	acts := []Activity{{Type: "playing", Name: "Minecraft"}, {Type: "listening", Name: "Song", Art: "https://i.scdn.co/image/ab"}}
+	pub := WithActivities(PublicPresence{Status: "online"}, acts)
+	if len(pub.Activities) != 1 || pub.Activities[0].Name != "Minecraft" || pub.Listening == nil || pub.Listening.Art != "https://us.example/media/ab" {
+		t.Fatalf("client view: %+v / %+v", pub.Activities, pub.Listening)
+	}
+	if acts[1].Art != "https://i.scdn.co/image/ab" {
+		t.Error("WithActivities changed its input")
+	}
+	peer := WithActivitiesForPeer(PublicPresence{Status: "online"}, acts)
+	if peer.Listening == nil || peer.Listening.Art != "" {
+		t.Errorf("peer view must carry no art: %+v", peer.Listening)
+	}
+	ActivityArtURL = nil
+	if p := WithActivities(PublicPresence{Status: "online"}, acts); p.Listening.Art != "" {
+		t.Errorf("no signer, no art: %+v", p.Listening)
+	}
+	if off := WithActivities(PublicPresence{Status: "offline"}, acts); off.Activities != nil || off.Listening != nil {
+		t.Errorf("offline: %+v", off)
 	}
 }
