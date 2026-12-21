@@ -108,7 +108,7 @@ func NewWithExistingKey(cfg *config.Config, session gocqlx.Session, rdb *redis.C
 
 func newService(cfg *config.Config, session gocqlx.Session, rdb *redis.Client, signer *Signer) *Service {
 	users := auth.NewCachedUserRepository(auth.NewUserRepository(session), rdb, cfg)
-	roomRepo := rooms.NewRepository(session)
+	roomRepo := rooms.NewRepository(session, rooms.WithMessagePreviewRecovery(cfg.Stargate.RoomPreviewRecovery))
 	spaceSvc := spaces.NewService(spaces.NewRepository(session), roomRepo, users, rdb, cfg)
 	roomSvc := rooms.NewService(roomRepo, users, rdb, cfg, nil, spaceSvc)
 	msgRepo := messages.NewRepository(session)

@@ -20,7 +20,7 @@ func SetupFederationRoutes(d Deps) {
 	// Inbound key queries and claims are gated per requesting user exactly like the
 	// client-facing ones (routes/devices.go): a shared room, or friends who do not block.
 	keyUsers := auth.NewCachedUserRepository(auth.NewUserRepository(d.Scylla), d.Redis, d.Config)
-	keyRooms := rooms.NewRepository(d.Scylla)
+	keyRooms := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	keySpaces := spaces.NewService(spaces.NewRepository(d.Scylla), keyRooms, keyUsers, d.Redis, d.Config)
 	keyGate := newRelationshipChecker(d, keyRooms, keySpaces, keyUsers)
 	h := federation.NewHandler(d.Federation).WithKeyGate(keyGate)

@@ -60,6 +60,7 @@ type fakeMentionRooms struct {
 	totals      map[int64]int
 	baselines   map[int64]int64
 	readCursors map[int64]int64
+	decremented []int64
 }
 
 func (f *fakeMentionRooms) GetMentionCount(_ context.Context, userID, _ int64) (int, error) {
@@ -67,19 +68,24 @@ func (f *fakeMentionRooms) GetMentionCount(_ context.Context, userID, _ int64) (
 }
 
 func (f *fakeMentionRooms) GetRoomRow(_ context.Context, userID, roomID int64) (*rooms.RoomRow, error) {
-	b, ok := f.baselines[userID]
-	if !ok {
+	b, hasB := f.baselines[userID]
+	c, hasC := f.readCursors[userID]
+	if !hasB && !hasC {
 		return nil, nil // no rooms_by_user row yet
 	}
-	row := &rooms.RoomRow{UserID: userID, RoomID: roomID, MentionCountBaseline: &b}
-	if cursor, ok := f.readCursors[userID]; ok {
-		row.LastReadMessageID = &cursor
+	row := &rooms.RoomRow{UserID: userID, RoomID: roomID}
+	if hasB {
+		row.MentionCountBaseline = &b
+	}
+	if hasC {
+		row.LastReadMessageID = &c
 	}
 	return row, nil
 }
 
-func (f *fakeMentionRooms) DecrementMentionCounts(_ context.Context, _ int64, users []int64) error {
-	for _, uid := range users {
+func (f *fakeMentionRooms) DecrementMentionCounts(_ context.Context, _ int64, userIDs []int64) error {
+	f.decremented = append(f.decremented, userIDs...)
+	for _, uid := range userIDs {
 		f.totals[uid]--
 	}
 	return nil
@@ -173,4 +179,27 @@ func keys(m map[int64]map[string]interface{}) []int64 {
 		out = append(out, k)
 	}
 	return out
+}
+
+// Deleting an already-read message must not decrement the mention counter for a user who
+// has a newer unread mention (total > baseline, but LastReadMessageID >= deleted msg.ID).
+func TestRollbackDeletedMentionsSkipsAlreadyReadMessage(t *testing.T) {
+	fr := &fakeMentionRooms{
+		totals:      map[int64]int{2: 2, 3: 2, 4: 1},
+		baselines:   map[int64]int64{2: 1, 3: 1, 4: 1},
+		readCursors: map[int64]int64{2: 100, 3: 50, 4: 50},
+	}
+	s := &Service{rooms: fr}
+	room := &rooms.Room{ID: 10, Type: rooms.TypeGroupPM}
+	// User 2 already read msg 100 (their remaining unread mention is from a newer message).
+	// User 3 has not read msg 100 (cursor 50 < 100, total 2 > baseline 1) -> must decrement.
+	// User 4 has total == baseline -> must skip.
+	s.rollbackDeletedMentionsSync(context.Background(), room, []int64{1, 2, 3, 4}, &Message{
+		ID:       100,
+		SenderID: 1,
+		Mentions: []int64{2, 3, 4},
+	})
+	if want := []int64{3}; !reflect.DeepEqual(fr.decremented, want) {
+		t.Fatalf("decremented = %v, want %v", fr.decremented, want)
+	}
 }

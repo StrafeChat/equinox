@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/db"
 	"github.com/StrafeChat/equinox/internal/federation"
@@ -417,7 +418,7 @@ func main() {
 	sessionRepo := auth.NewSessionRepository(scylla)
 	userRepo := auth.NewCachedUserRepository(auth.NewUserRepository(scylla), redis, cfg)
 
-	roomRepo := rooms.NewRepository(scylla)
+	roomRepo := rooms.NewRepository(scylla, rooms.WithMessagePreviewRecovery(cfg.Stargate.RoomPreviewRecovery))
 	spaceRepo := spaces.NewRepository(scylla)
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, redis, cfg)
 	roomSvc := rooms.NewService(roomRepo, userRepo, redis, cfg, nil, spaceSvc)
@@ -483,6 +484,16 @@ func main() {
 			return federation.NewWithExistingKey(cfg, scylla, redis)
 		}})
 	}
+	var connCap *cluster.ScyllaConnCap
+	if cfg.App.ScyllaLimits {
+		cluster.SetScyllaLimitsAuthority(scylla)
+		connCap = cluster.ScyllaConnCapAuthority()
+	}
+	var eventBus *cluster.ScyllaEventBus
+	if cfg.App.ScyllaEventBus {
+		cluster.SetScyllaEventBusAuthority(scylla)
+		eventBus = cluster.ScyllaEventBusAuthority()
+	}
 	hub := stargate.NewHubWithConfig(stargate.HubConfig{
 		AutomaticIdle:    idle,
 		Redis:            redis,
@@ -490,9 +501,13 @@ func main() {
 		PresenceNotifier: presenceNotifier,
 		Authorizer:       &roomChannelAuthorizer{roomSvc: roomSvc, spaceSvc: spaceSvc},
 		Nodes:            nodes,
+		ConnCap:          connCap,
+		MaxConnsPerUser:  cfg.Stargate.MaxConnsPerUser,
+		EventBus:         eventBus,
 	})
 	hubCtx, hubCancel := context.WithCancel(context.Background())
 	defer hubCancel()
+	hub.StartConnCapRenewal(hubCtx)
 	// Register before the first socket can join. A previous process's users (a restart or a
 	// crash) are not cleared here: its node is reaped once its heartbeat lapses, and anyone
 	// who reconnected meanwhile never shows as offline. Other gateways' users are theirs.

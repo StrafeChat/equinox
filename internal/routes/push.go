@@ -41,7 +41,7 @@ func SetupPushRoutes(d Deps) {
 		return
 	}
 
-	roomRepo, spaceRepo := rooms.NewRepository(d.Scylla), spaces.NewRepository(d.Scylla)
+	roomRepo, spaceRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery)), spaces.NewRepository(d.Scylla)
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, d.Redis, d.Config)
 	dir := pushdir.New(userRepo, sessionRepo, roomRepo, spaceRepo, spaceSvc)
 	svc := push.NewService(repo, dir, d.Redis, d.Config.Push, vapid)

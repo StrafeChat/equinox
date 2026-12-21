@@ -679,14 +679,21 @@ func (s *Service) markPreJoinHistoryRead(ctx context.Context, spaceID, userID in
 		if room.Type != rooms.TypeSpaceText && room.Type != rooms.TypeSpaceVoice {
 			continue
 		}
-		_ = s.roomRepo.UpdateReadState(ctx, userID, room.ID, *room.LastMessageID)
-		// Also snapshot the mention baseline (mirrors AckAll): without this, a member who
-		// left while holding an unread mention and then rejoins (or was kicked and
-		// re-invited) keeps that stale positive count forever - room_mention_counts is
-		// never decremented (see SetMentionCountBaseline's own doc comment), so nothing
-		// else would ever clear it for them.
-		if total, err := s.roomRepo.GetMentionCount(ctx, userID, room.ID); err == nil {
-			_ = s.roomRepo.SetMentionCountBaseline(ctx, userID, room.ID, int64(total))
+		rctx, readReceipt := rooms.BeginReadMutation(ctx, s.roomRepo, room)
+		if err := s.roomRepo.UpdateReadState(rctx, userID, room.ID, *room.LastMessageID); err == nil {
+			// Also snapshot the mention baseline (mirrors AckAll): without this, a member who
+			// left while holding an unread mention and then rejoins (or was kicked and
+			// re-invited) keeps that stale positive count forever - room_mention_counts is
+			// never decremented (see SetMentionCountBaseline's own doc comment), so nothing
+			// else would ever clear it for them.
+			if !readReceipt.HandlesMentionBaseline() {
+				if total, err := s.roomRepo.GetMentionCount(ctx, userID, room.ID); err == nil {
+					_ = s.roomRepo.SetMentionCountBaseline(ctx, userID, room.ID, int64(total))
+				}
+			}
+			// Join-time seeding precedes the member's space subscription, so clear the
+			// gateway marker immediately rather than triggering a spurious reload.
+			readReceipt.Complete(ctx, userID, room.ID, nil)
 		}
 	}
 }
@@ -738,9 +745,14 @@ func (s *Service) AckAll(ctx context.Context, actorID, spaceID int64) error {
 		if room.Type != rooms.TypeSpaceText && room.Type != rooms.TypeSpaceVoice {
 			continue
 		}
-		_ = s.roomRepo.UpdateReadState(ctx, actorID, room.ID, *room.LastMessageID)
-		if total, err := s.roomRepo.GetMentionCount(ctx, actorID, room.ID); err == nil {
-			_ = s.roomRepo.SetMentionCountBaseline(ctx, actorID, room.ID, int64(total))
+		rctx, readReceipt := rooms.BeginReadMutation(ctx, s.roomRepo, room)
+		if err := s.roomRepo.UpdateReadState(rctx, actorID, room.ID, *room.LastMessageID); err != nil {
+			continue
+		}
+		if !readReceipt.HandlesMentionBaseline() {
+			if total, err := s.roomRepo.GetMentionCount(ctx, actorID, room.ID); err == nil {
+				_ = s.roomRepo.SetMentionCountBaseline(ctx, actorID, room.ID, int64(total))
+			}
 		}
 		if s.redis != nil && s.cfg != nil {
 			payload := map[string]interface{}{
@@ -748,7 +760,8 @@ func (s *Service) AckAll(ctx context.Context, actorID, spaceID int64) error {
 				"message_id":           id.Format(*room.LastMessageID),
 				"last_read_message_id": id.Format(*room.LastMessageID),
 			}
-			stargate.PublishToUserIn(ctx, s.redis, actorID, stargate.InSpace(spaceID).About(room.ID), "MESSAGE_ACK", payload, s.stargateRegion())
+			publishErr := stargate.PublishToUserIn(ctx, s.redis, actorID, stargate.InSpace(spaceID).About(room.ID), "MESSAGE_ACK", payload, s.stargateRegion())
+			readReceipt.Complete(ctx, actorID, room.ID, publishErr)
 		}
 		// Clear the room's notification on the user's phones too (only when one was pushed).
 		push.EnqueueRead(ctx, s.redis, actorID, room.ID, room.Type, spaceID, *room.LastMessageID)

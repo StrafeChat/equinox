@@ -18,7 +18,7 @@ func SetupSpacesRoutes(d Deps) {
 	requireAuth := middleware.RequireAuth(sessionRepo, userRepo)
 
 	spaceRepo := spaces.NewRepository(d.Scylla)
-	roomRepo := rooms.NewRepository(d.Scylla)
+	roomRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, d.Redis, d.Config)
 	// Join/leave notices in a space's system room go through the same path as group
 	// "X added Y" messages.

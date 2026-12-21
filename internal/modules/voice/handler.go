@@ -245,7 +245,7 @@ func (h *Handler) Webhook(c fiber.Ctx) error {
 	if err := fasthttpadaptor.ConvertRequest(c.RequestCtx(), &req, true); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "bad request"})
 	}
-	ev, err := h.svc.lk.ReceiveWebhook(&req)
+	ev, err := h.svc.receiveWebhook(&req)
 	if err != nil {
 		logger.Warn("voice", "rejected webhook: %v", err)
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "invalid signature"})

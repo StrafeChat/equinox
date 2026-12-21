@@ -3,10 +3,12 @@ package stargate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 )
@@ -48,13 +50,13 @@ func (s Scope) Subscribing(ids ...int64) Scope {
 
 // PublishToRoom sends an event to a room's channel (stargate:space:<room>), which only the
 // room's subscribers hear - a private room's events never reach the whole space.
-func PublishToRoom(ctx context.Context, rdb *redis.Client, sc Scope, eventType string, data interface{}, region string) {
+func PublishToRoom(ctx context.Context, rdb *redis.Client, sc Scope, eventType string, data interface{}, region string) error {
 	if sc.RoomID == 0 {
 		logger.Warn("stargate", "PublishToRoom without a room: dropped %s", eventType)
-		return
+		return errors.New("gateway publication requires a room")
 	}
 	routeID := id.Format(sc.RoomID)
-	publishScoped(ctx, rdb, redisChannel("space", routeID), RedisEnvelope{SpaceID: routeID}, sc, eventType, scopedData(sc, data), region)
+	return publishScoped(ctx, rdb, redisChannel("space", routeID), RedisEnvelope{SpaceID: routeID}, sc, eventType, scopedData(sc, data), region)
 }
 
 // PublishToSpaceChannel sends an event to a space's own channel (stargate:space:<space>),
@@ -72,8 +74,8 @@ func PublishToSpaceChannel(ctx context.Context, rdb *redis.Client, sc Scope, eve
 // PublishToUserIn sends an event about a space or room to a user's own channel. Events about
 // the account alone (relationships, devices, sessions, the user's own presence) stay on
 // PublishToUser: they belong to no space.
-func PublishToUserIn(ctx context.Context, rdb *redis.Client, userID int64, sc Scope, eventType string, data interface{}, region string) {
-	publishToUserScoped(ctx, rdb, userID, sc, eventType, scopedData(sc, data), region)
+func PublishToUserIn(ctx context.Context, rdb *redis.Client, userID int64, sc Scope, eventType string, data interface{}, region string) error {
+	return publishToUserScoped(ctx, rdb, userID, sc, eventType, scopedData(sc, data), region)
 }
 
 // PublishToUsersIn is PublishToUserIn for several users, pipelined in chunks so large
@@ -101,9 +103,15 @@ func PublishToUsersIn(ctx context.Context, rdb *redis.Client, userIDs []int64, s
 			subscribe = append(subscribe, id.Format(sub))
 		}
 	}
+	bus := cluster.ScyllaEventBusAuthority()
 	for start := 0; start < len(userIDs); start += publishPipelineBatch {
 		end := min(start+publishPipelineBatch, len(userIDs))
 		pipe := rdb.Pipeline()
+		type busItem struct {
+			ch  string
+			raw []byte
+		}
+		var busItems []busItem
 		for _, uid := range userIDs[start:end] {
 			routeID := id.Format(uid)
 			raw, err := json.Marshal(RedisEnvelope{
@@ -120,24 +128,34 @@ func PublishToUsersIn(ctx context.Context, rdb *redis.Client, userIDs []int64, s
 			if err != nil {
 				continue
 			}
-			pipe.Publish(ctx, redisChannel("user", routeID), raw)
+			ch := redisChannel("user", routeID)
+			pipe.Publish(ctx, ch, raw)
+			if bus != nil {
+				busItems = append(busItems, busItem{ch: ch, raw: raw})
+			}
 		}
 		if _, err := pipe.Exec(ctx); err != nil {
 			logger.Err("stargate", err, map[string]any{"event": eventType, "batch": end - start})
+			continue
+		}
+		for _, item := range busItems {
+			if _, err := bus.Publish(ctx, item.ch, item.raw, region); err != nil {
+				logger.Err("stargate", err, map[string]any{"channel": item.ch, "event": eventType, "bus": "scylla"})
+			}
 		}
 	}
 }
 
-func publishToUserScoped(ctx context.Context, rdb *redis.Client, userID int64, sc Scope, eventType string, data interface{}, region string) {
+func publishToUserScoped(ctx context.Context, rdb *redis.Client, userID int64, sc Scope, eventType string, data interface{}, region string) error {
 	routeID := id.Format(userID)
-	publishScoped(ctx, rdb, redisChannel("user", routeID), RedisEnvelope{UserID: routeID}, sc, eventType, data, region)
+	return publishScoped(ctx, rdb, redisChannel("user", routeID), RedisEnvelope{UserID: routeID}, sc, eventType, data, region)
 }
 
 // publishScoped completes env, which names the routing channel, with the scope and the
 // (already scoped) payload, and publishes it on ch.
-func publishScoped(ctx context.Context, rdb *redis.Client, ch string, env RedisEnvelope, sc Scope, eventType string, data interface{}, region string) {
+func publishScoped(ctx context.Context, rdb *redis.Client, ch string, env RedisEnvelope, sc Scope, eventType string, data interface{}, region string) error {
 	if rdb == nil {
-		return
+		return errors.New("gateway publisher unavailable")
 	}
 	env.Type = eventType
 	env.From = 0 // server-originated
@@ -157,11 +175,19 @@ func publishScoped(ctx context.Context, rdb *redis.Client, ch string, env RedisE
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {
-		return
+		return err
 	}
 	if err := rdb.Publish(ctx, ch, raw).Err(); err != nil {
 		logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType})
+		return err
 	}
+	if bus := cluster.ScyllaEventBusAuthority(); bus != nil {
+		if _, err := bus.Publish(ctx, ch, raw, env.Region); err != nil {
+			logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType, "bus": "scylla"})
+			return err
+		}
+	}
+	return nil
 }
 
 // scopedData gives a map payload the scope's room_id and space_id (an event about a room

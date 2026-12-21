@@ -94,6 +94,21 @@ func New(cfg *config.Config) (*App, error) {
 	}
 
 	redis := db.NewRedis(cfg.Database.Redis)
+	if cfg.App.ScyllaLeases {
+		cluster.SetScyllaLeaseAuthority(scylla)
+	}
+	if cfg.App.ScyllaAuthState {
+		cluster.SetScyllaAuthStateAuthority(scylla)
+	}
+	if cfg.App.ScyllaLimits {
+		cluster.SetScyllaLimitsAuthority(scylla)
+	}
+	if cfg.App.ScyllaVoiceRouting {
+		cluster.SetScyllaVoiceRoutingAuthority(scylla)
+	}
+	if cfg.App.ScyllaEventBus {
+		cluster.SetScyllaEventBusAuthority(scylla)
+	}
 
 	// Before anything makes an id: this process's snowflake node id, leased so no other API
 	// replica makes ids with the same one (internal/cluster).
@@ -106,7 +121,12 @@ func New(cfg *config.Config) (*App, error) {
 		nodes = cluster.SnowflakeNodes{Lo: lo, Hi: hi, Ranged: true}
 	}
 	leaseCtx, stopLease := context.WithCancel(context.Background())
-	releaseNode, err := cluster.InitSnowflake(leaseCtx, redis, cfg.Database.Redis.CachePrefix, nodes)
+	var releaseNode func()
+	if cfg.App.ScyllaIDAuthority {
+		releaseNode, err = cluster.InitSnowflakeScylla(leaseCtx, scylla, nodes)
+	} else {
+		releaseNode, err = cluster.InitSnowflake(leaseCtx, redis, cfg.Database.Redis.CachePrefix, nodes)
+	}
 	if err != nil {
 		stopLease()
 		return nil, err

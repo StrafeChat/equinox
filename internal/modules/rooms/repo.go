@@ -153,11 +153,16 @@ type Repository interface {
 }
 
 type repo struct {
-	session gocqlx.Session
+	previewRecovery bool
+	session         gocqlx.Session
 }
 
-func NewRepository(session gocqlx.Session) Repository {
-	return &repo{session: session}
+func NewRepository(session gocqlx.Session, options ...func(*repo)) Repository {
+	r := &repo{session: session}
+	for _, option := range options {
+		option(r)
+	}
+	return r
 }
 
 func minMax(a, b int64) (min, max int64) {
@@ -180,7 +185,11 @@ func (r *repo) Create(ctx context.Context, room *Room, participantIDs []int64) e
 		b.Query(stmt, room.ID, uid, now)
 	}
 	for _, uid := range participantIDs {
-		b.Query(insertRoomsByUserStmt, uid, room.ID, room.LastMessageID, nil, 0, now, nil)
+		if r.previewRecovery && isPrivatePreviewRoom(room) {
+			b.Query(insertPrivateReadRowStmt, uid, room.ID, room.LastMessageID, now, nil, gocql.TimeUUID())
+		} else {
+			b.Query(insertRoomsByUserStmt, uid, room.ID, room.LastMessageID, nil, 0, now, nil)
+		}
 	}
 	if room.Type == TypePM {
 		if len(participantIDs) == 2 {
@@ -206,7 +215,20 @@ func (r *repo) AddParticipant(ctx context.Context, roomID, userID int64) error {
 	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
 	stmt, _ := participantsTable.Insert()
 	b.Query(stmt, roomID, userID, now)
-	b.Query(insertRoomsByUserStmt, userID, roomID, room.LastMessageID, nil, 0, now, nil)
+	if r.previewRecovery && isPrivatePreviewRoom(room) {
+		total, err := r.GetMentionCount(ctx, userID, roomID)
+		if err != nil {
+			return err
+		}
+		var baseline *int64
+		if total > 0 {
+			v := int64(total)
+			baseline = &v
+		}
+		b.Query(insertPrivateReadRowStmt, userID, roomID, room.LastMessageID, now, baseline, gocql.TimeUUID())
+	} else {
+		b.Query(insertRoomsByUserStmt, userID, roomID, room.LastMessageID, nil, 0, now, nil)
+	}
 	return r.session.ExecuteBatch(b)
 }
 
@@ -222,12 +244,18 @@ func (r *repo) RemoveParticipant(ctx context.Context, roomID, userID int64) erro
 func (r *repo) GetByID(ctx context.Context, id int64) (*Room, error) {
 	var room Room
 	stmt, names := roomsTable.Get()
+	if r.previewRecovery {
+		stmt = "SELECT " + strings.Join(r.roomColumns(), ", ") + " FROM rooms WHERE id = ?"
+	}
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	if err := q.Bind(id).Get(&room); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
 		}
+		return nil, err
+	}
+	if err := r.excludeMappedPrivatePreviews(ctx, []*Room{&room}); err != nil {
 		return nil, err
 	}
 	return &room, nil
@@ -245,7 +273,7 @@ func (r *repo) GetByIDs(ctx context.Context, ids []int64) ([]*Room, error) {
 			unique = append(unique, rid)
 		}
 	}
-	stmt := "SELECT " + strings.Join(roomsTable.Metadata().Columns, ", ") + " FROM rooms WHERE id IN ?"
+	stmt := "SELECT " + strings.Join(r.roomColumns(), ", ") + " FROM rooms WHERE id IN ?"
 	var rows []Room
 	for _, chunk := range db.Chunks(unique) {
 		var part []Room
@@ -253,6 +281,13 @@ func (r *repo) GetByIDs(ctx context.Context, ids []int64) ([]*Room, error) {
 			return nil, err
 		}
 		rows = append(rows, part...)
+	}
+	rowPointers := make([]*Room, len(rows))
+	for i := range rows {
+		rowPointers[i] = &rows[i]
+	}
+	if err := r.excludeMappedPrivatePreviews(ctx, rowPointers); err != nil {
+		return nil, err
 	}
 	byID := make(map[int64]*Room, len(rows))
 	for i := range rows {
@@ -327,6 +362,11 @@ func (r *repo) ListByUser(ctx context.Context, userID int64) ([]RoomRow, error) 
 }
 
 func (r *repo) UpdateLastMessageID(ctx context.Context, roomID int64, participants []int64, msgID int64) error {
+	if r.previewRecovery {
+		if _, handled, err := RepairMessagePreview(ctx, r.session, roomID); handled || err != nil {
+			return err
+		}
+	}
 	now := time.Now().UTC()
 	stmtRoom, namesRoom := roomsTable.Update("last_message_id", "updated_at")
 	q := r.session.Query(stmtRoom, namesRoom).WithContext(ctx)
@@ -357,6 +397,11 @@ func (r *repo) UpdateLastMessageID(ctx context.Context, roomID int64, participan
 }
 
 func (r *repo) ClearLastMessageID(ctx context.Context, roomID int64, participants []int64) error {
+	if r.previewRecovery {
+		if _, handled, err := RepairMessagePreview(ctx, r.session, roomID); handled || err != nil {
+			return err
+		}
+	}
 	now := time.Now().UTC()
 	stmtRoom, namesRoom := roomsTable.Update("last_message_id", "updated_at")
 	q := r.session.Query(stmtRoom, namesRoom).WithContext(ctx)
@@ -386,6 +431,40 @@ func (r *repo) ClearLastMessageID(ctx context.Context, roomID int64, participant
 }
 
 func (r *repo) UpdateReadState(ctx context.Context, userID, roomID, lastReadMessageID int64) error {
+	if r.previewRecovery {
+		var kind int
+		var spaceID *int64
+		var lastMessageID *int64
+		if err := r.session.Session.Query("SELECT type,space_id,last_message_id FROM rooms WHERE id = ?", roomID).WithContext(ctx).Scan(&kind, &spaceID, &lastMessageID); err != nil {
+			return err
+		}
+		private := spaceID == nil && (kind == TypePM || kind == TypeGroupPM)
+		space := isSpaceReadRoom(kind, spaceID)
+		if private || space {
+			var targetBaseline *int64
+			if lastMessageID == nil || lastReadMessageID >= *lastMessageID {
+				total, err := r.GetMentionCount(ctx, userID, roomID)
+				if err != nil {
+					return err
+				}
+				v := int64(total)
+				if v < 0 {
+					v = 0
+				}
+				targetBaseline = &v
+			}
+			var err error
+			if private {
+				err = advancePrivateReadCursor(ctx, r.session, userID, roomID, lastReadMessageID, targetBaseline, nil)
+			} else {
+				err = advanceSpaceReadCursor(ctx, r.session, userID, roomID, lastReadMessageID, targetBaseline, nil)
+			}
+			if err == nil {
+				regionalReadBarrier(roomID, lastReadMessageID)
+			}
+			return err
+		}
+	}
 	stmt, names := roomsByUserTable.Update("last_read_message_id", "mention_count")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
@@ -450,6 +529,22 @@ func (r *repo) DecrementMentionCounts(ctx context.Context, roomID int64, userIDs
 }
 
 func (r *repo) SetMentionCountBaseline(ctx context.Context, userID, roomID, baseline int64) error {
+	if r.previewRecovery {
+		var kind int
+		var spaceID *int64
+		if err := r.session.Session.Query("SELECT type,space_id FROM rooms WHERE id = ?", roomID).WithContext(ctx).Scan(&kind, &spaceID); err != nil {
+			if err == gocql.ErrNotFound {
+				return ErrRoomNotFound
+			}
+			return err
+		}
+		if spaceID == nil && (kind == TypePM || kind == TypeGroupPM) {
+			return advancePrivateMentionBaseline(ctx, r.session, userID, roomID, baseline, nil)
+		}
+		if isSpaceReadRoom(kind, spaceID) {
+			return advanceSpaceMentionBaseline(ctx, r.session, userID, roomID, baseline, nil)
+		}
+	}
 	stmt, names := roomsByUserTable.Update("mention_count_baseline")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
@@ -643,4 +738,52 @@ func (r *repo) DeleteSpaceRoom(ctx context.Context, spaceID, roomID int64) error
 	b.Query("DELETE FROM space_room_role_overrides WHERE space_id = ? AND room_id = ?", spaceID, roomID)
 	b.Query("DELETE FROM space_room_user_overrides WHERE space_id = ? AND room_id = ?", spaceID, roomID)
 	return r.session.ExecuteBatch(b)
+}
+
+func (r *repo) roomColumns() []string {
+	columns := roomsTable.Metadata().Columns
+	if !r.previewRecovery {
+		return columns
+	}
+	return append(append([]string(nil), columns...), "last_message_revision")
+}
+
+// A room that starts federating must not retain a local-only projection stamp in
+// sidebar reads. Keep mapped private rooms on their existing preview path.
+func (r *repo) excludeMappedPrivatePreviews(ctx context.Context, rooms []*Room) error {
+	if !r.previewRecovery {
+		return nil
+	}
+	candidates := map[int64]*Room{}
+	var ids []int64
+	for _, room := range rooms {
+		if isPrivatePreviewRoom(room) && room.LastMessageRevision != nil {
+			candidates[room.ID] = room
+			ids = append(ids, room.ID)
+		}
+	}
+	for _, chunk := range db.Chunks(ids) {
+		var mapped []int64
+		if err := r.session.Query("SELECT room_id FROM federated_rooms WHERE room_id IN ?", nil).WithContext(ctx).Bind(chunk).SelectRelease(&mapped); err != nil {
+			return err
+		}
+		for _, id := range mapped {
+			candidates[id].LastMessageRevision = nil
+		}
+	}
+	return nil
+}
+func isPrivatePreviewRoom(room *Room) bool {
+	return room != nil && room.SpaceID == nil && (room.Type == TypePM || room.Type == TypeGroupPM)
+}
+
+func isSpaceReadRoom(kind int, spaceID *int64) bool {
+	return spaceID != nil && (kind == TypeSpaceText || kind == TypeSpaceVoice || kind == TypeThread)
+}
+
+func isRegionalReadRoom(room *Room) bool {
+	if room == nil {
+		return false
+	}
+	return isPrivatePreviewRoom(room) || isSpaceReadRoom(room.Type, room.SpaceID)
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/logger"
 )
@@ -199,6 +200,12 @@ func applyEmailChange(ctx context.Context, d EmailChangeDeps, userID int64, oldE
 		return false, err
 	}
 
+	if st := cluster.ScyllaAuthStateAuthority(); st != nil {
+		ts := []byte(strconv.FormatInt(time.Now().UnixMilli(), 10))
+		if err := st.Put(ctx, authNSEmailChanged, strconv.FormatInt(userID, 10), ts, emailChangedMarkerTTL); err != nil {
+			logger.Err("auth", err, map[string]any{"stage": "email_change_marker_scylla", "user_id": userID})
+		}
+	}
 	if d.Redis != nil {
 		pendingKey := emailChangePendingKey(d.Prefix, userID)
 		var tokenKey string

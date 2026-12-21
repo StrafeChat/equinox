@@ -12,15 +12,19 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/scylladb/gocqlx/v3"
 )
 
 // Claim reports whether this process should run the round of the named periodic job: the
 // first process to ask in a round gets it, the rest skip it. every is the job's interval;
 // the claim lapses a little before the next round, so a process that died mid-run never
-// keeps the job from the others for more than one round. A configured Redis that cannot
-// answer skips the round: a dependency outage must not run it on every replica. With
-// no Redis client, the single-process helper runs every round.
+// keeps the job from the others for more than one round. A configured Redis or Scylla
+// authority that cannot answer skips the round: a dependency outage must not run it on
+// every replica. With no Redis or Scylla authority, the single-process helper runs every round.
 func Claim(ctx context.Context, rdb *redis.Client, prefix, job string, every time.Duration) bool {
+	if s := scyllaLeaseSession.Load(); s != nil {
+		return scyllaClaim(ctx, *s, "job:"+job, every, func() time.Time { return time.Now().UTC() })
+	}
 	if rdb == nil {
 		return true
 	}
@@ -42,18 +46,35 @@ func Claim(ctx context.Context, rdb *redis.Client, prefix, job string, every tim
 // things: Renew, which succeeds only if the lease stayed ours without a gap, and HeldUntil,
 // the local clock's conservative bound on when Redis will let it go.
 type Lease struct {
-	rdb   *redis.Client
-	key   string
-	ttl   time.Duration
-	token string
+	rdb    *redis.Client
+	scylla *gocqlx.Session
+	key    string
+	ttl    time.Duration
+	token  string
+	now    func() time.Time
 
-	mu    sync.Mutex
-	until time.Time // zero unless the last Acquire or Renew succeeded
+	mu         sync.Mutex
+	generation int64
+	until      time.Time // zero unless the last Acquire or Renew succeeded
 }
 
 // NewLease names a lease; nothing is taken until Acquire.
 func NewLease(rdb *redis.Client, prefix, name string, ttl time.Duration) *Lease {
+	if s := scyllaLeaseSession.Load(); s != nil {
+		return NewScyllaLease(*s, name, ttl)
+	}
 	return &Lease{rdb: rdb, key: prefix + "cluster:lease:" + name, ttl: ttl, token: token()}
+}
+
+// Generation returns the strictly monotonic fencing generation for a Scylla-backed lease
+// (0 for Redis/single-process leases).
+func (l *Lease) Generation() int64 {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.generation
 }
 
 // KEYS: 1 lease. ARGV: 1 token, 2 ttl ms. Takes a free lease or renews our own.
@@ -86,6 +107,9 @@ return 0
 // Acquire takes the lease, or renews it when this process holds it already. Without Redis
 // it always succeeds. An error leaves the caller to decide; it holds nothing it knows of.
 func (l *Lease) Acquire(ctx context.Context) (bool, error) {
+	if l != nil && l.scylla != nil {
+		return l.acquireScylla(ctx)
+	}
 	return l.run(ctx, leaseAcquireScript)
 }
 
@@ -94,6 +118,9 @@ func (l *Lease) Acquire(ctx context.Context) (bool, error) {
 // the holder learned while it held the lease may be stale by now, and it must start over
 // from Acquire. Without Redis it always succeeds.
 func (l *Lease) Renew(ctx context.Context) (bool, error) {
+	if l != nil && l.scylla != nil {
+		return l.renewScylla(ctx)
+	}
 	return l.run(ctx, leaseRenewScript)
 }
 
@@ -136,6 +163,10 @@ func (l *Lease) HeldUntil() time.Time {
 // Release gives the lease up if this process holds it.
 func (l *Lease) Release(ctx context.Context) {
 	if l == nil {
+		return
+	}
+	if l.scylla != nil {
+		l.releaseScylla(ctx)
 		return
 	}
 	l.mu.Lock()

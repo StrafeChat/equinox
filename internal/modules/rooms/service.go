@@ -1109,11 +1109,18 @@ func (s *Service) ListRooms(ctx context.Context, userID int64) ([]RoomWithPartic
 		if room == nil {
 			continue
 		}
+
+		canonicalPrivate := s.cfg != nil && s.cfg.Stargate.RoomPreviewRecovery && isPrivatePreviewRoom(room) && room.LastMessageRevision != nil
+		if canonicalPrivate && !s.canAccessLoaded(ctx, userID, room, participants[i]) {
+			continue
+		}
 		rwp := RoomWithParticipants{Room: *room, ParticipantIDs: participants[i]}
-		// The room carries its current tail. Space messages deliberately do not
-		// update every rooms_by_user row, whose last_message_id may still be the
-		// message this person last read. Overwriting the tail with that old index
-		// value makes READY and GET /rooms report an unread room as caught up.
+		// Space rooms carry their tail on the room itself (space messages do not
+		// update every rooms_by_user row). Legacy private rooms fall back to the
+		// per-user index until RoomPreviewRecovery stamps LastMessageRevision.
+		if isPrivatePreviewRoom(room) && !canonicalPrivate && row.LastMessageID != nil {
+			rwp.LastMessageID = row.LastMessageID
+		}
 		rwp.LastReadMessageID = row.LastReadMessageID
 		rwp.MentionCount = row.DisplayMentionCount(mentionCounts[row.RoomID])
 		rwp.Muted = row.Muted
@@ -1325,6 +1332,10 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 	// Clamp to the room's actual last message: snowflakes encode time, so an unvalidated
 	// ack would let a client permanently suppress unread state by acking an id that
 	// doesn't exist yet.
+	// A recovered empty room has no message a client can acknowledge.
+	if s.cfg != nil && s.cfg.Stargate.RoomPreviewRecovery && isRegionalReadRoom(room) && room.LastMessageID == nil {
+		return nil
+	}
 	if room.LastMessageID != nil && messageID > *room.LastMessageID {
 		messageID = *room.LastMessageID
 	}
@@ -1347,10 +1358,14 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 			return nil
 		}
 	}
+	ctx, readReceipt := BeginReadMutation(ctx, s.repo, room)
 	if err := s.repo.UpdateReadState(ctx, userID, roomID, messageID); err != nil {
+		if errors.Is(err, ErrReadCursorUnchanged) {
+			return nil
+		}
 		return err
 	}
-	if caughtUp {
+	if !readReceipt.HandlesMentionBaseline() && caughtUp {
 		if total, ok := s.mentionCountAtCursor(ctx, userID, roomID, messageID); ok {
 			if err := s.repo.SetMentionCountBaseline(ctx, userID, roomID, int64(total)); err != nil {
 				// non-fatal: read cursor is already persisted; worst case the mention badge
@@ -1368,7 +1383,8 @@ func (s *Service) Ack(ctx context.Context, userID, roomID, messageID int64) erro
 			"message_id":           id.Format(messageID),
 			"last_read_message_id": id.Format(messageID),
 		}
-		stargate.PublishToUserIn(ctx, s.redis, userID, stargate.InRoom(room.SpaceID, roomID), "MESSAGE_ACK", payload, region)
+		publishErr := stargate.PublishToUserIn(ctx, s.redis, userID, stargate.InRoom(room.SpaceID, roomID), "MESSAGE_ACK", payload, region)
+		readReceipt.Complete(ctx, userID, roomID, publishErr)
 	}
 	// Read on one device: clear what a closed app is still showing on the others.
 	var spaceID int64
@@ -1414,6 +1430,7 @@ func (s *Service) clearStrandedMentions(ctx context.Context, userID int64, room 
 	if int64(total) <= baseline {
 		return
 	}
+	ctx, readReceipt := BeginReadMutation(ctx, s.repo, room)
 	if err := s.repo.SetMentionCountBaseline(ctx, userID, roomID, int64(total)); err != nil {
 		return
 	}
@@ -1422,10 +1439,11 @@ func (s *Service) clearStrandedMentions(ctx context.Context, userID int64, room 
 		if region == "" {
 			region = "default"
 		}
-		stargate.PublishToUserIn(ctx, s.redis, userID, stargate.InRoom(room.SpaceID, roomID), "MESSAGE_MENTION_UPDATE", map[string]interface{}{
+		publishErr := stargate.PublishToUserIn(ctx, s.redis, userID, stargate.InRoom(room.SpaceID, roomID), "MESSAGE_MENTION_UPDATE", map[string]interface{}{
 			"room_id":       id.Format(roomID),
 			"mention_count": int64(0),
 		}, region)
+		readReceipt.Complete(ctx, userID, roomID, publishErr)
 	}
 }
 

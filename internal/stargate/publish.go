@@ -7,6 +7,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/logger"
 )
 
@@ -30,9 +31,15 @@ func PublishToUsers(ctx context.Context, rdb *redis.Client, userIDs []int64, eve
 		return
 	}
 	region = defaultRegion(region)
+	bus := cluster.ScyllaEventBusAuthority()
 	for start := 0; start < len(userIDs); start += publishPipelineBatch {
 		end := min(start+publishPipelineBatch, len(userIDs))
 		pipe := rdb.Pipeline()
+		type busItem struct {
+			ch  string
+			raw []byte
+		}
+		var busItems []busItem
 		for _, uid := range userIDs[start:end] {
 			uidStr := strconv.FormatInt(uid, 10)
 			raw, err := json.Marshal(RedisEnvelope{
@@ -45,10 +52,20 @@ func PublishToUsers(ctx context.Context, rdb *redis.Client, userIDs []int64, eve
 			if err != nil {
 				continue
 			}
-			pipe.Publish(ctx, redisChannel("user", uidStr), raw)
+			ch := redisChannel("user", uidStr)
+			pipe.Publish(ctx, ch, raw)
+			if bus != nil {
+				busItems = append(busItems, busItem{ch: ch, raw: raw})
+			}
 		}
 		if _, err := pipe.Exec(ctx); err != nil {
 			logger.Err("stargate", err, map[string]any{"event": eventType, "batch": end - start})
+			continue
+		}
+		for _, item := range busItems {
+			if _, err := bus.Publish(ctx, item.ch, item.raw, region); err != nil {
+				logger.Err("stargate", err, map[string]any{"channel": item.ch, "event": eventType, "bus": "scylla"})
+			}
 		}
 	}
 }
@@ -71,6 +88,12 @@ func PublishToSpace(ctx context.Context, redis *redis.Client, roomID int64, even
 	ch := redisChannel("space", strconv.FormatInt(roomID, 10))
 	if err := redis.Publish(ctx, ch, raw).Err(); err != nil {
 		logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType})
+		return
+	}
+	if bus := cluster.ScyllaEventBusAuthority(); bus != nil {
+		if _, err := bus.Publish(ctx, ch, raw, region); err != nil {
+			logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType, "bus": "scylla"})
+		}
 	}
 }
 
@@ -92,5 +115,11 @@ func PublishToUser(ctx context.Context, redis *redis.Client, userID int64, event
 	ch := redisChannel("user", strconv.FormatInt(userID, 10))
 	if err := redis.Publish(ctx, ch, raw).Err(); err != nil {
 		logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType})
+		return
+	}
+	if bus := cluster.ScyllaEventBusAuthority(); bus != nil {
+		if _, err := bus.Publish(ctx, ch, raw, region); err != nil {
+			logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType, "bus": "scylla"})
+		}
 	}
 }

@@ -5,7 +5,9 @@ import (
 	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/StrafeChat/equinox/internal/buildinfo"
 	netmail "net/mail"
 	neturl "net/url"
@@ -200,6 +202,18 @@ type VoiceConfig struct {
 	InternalURL string
 	APIKey      string
 	APISecret   string
+	// Regions maps region name (matching STARGATE_REGION, e.g. "dallas", "germany") to
+	// its LiveKit server config when LIVEKIT_REGIONS_JSON is configured.
+	Regions        map[string]VoiceRegionConfig
+	regionsJSONErr string
+}
+
+// VoiceRegionConfig describes one regional LiveKit SFU endpoint.
+type VoiceRegionConfig struct {
+	PublicURL   string `json:"public_url"`
+	InternalURL string `json:"internal_url"`
+	APIKey      string `json:"api_key"`
+	APISecret   string `json:"api_secret"`
 }
 
 // ConnectionsConfig is profile connections. The proof providers (domain, fediverse, Bluesky)
@@ -394,6 +408,25 @@ type AppConfig struct {
 	// SnowflakeRange ("lo-hi", SNOWFLAKE_NODE_RANGE) lets each API replica lease its own
 	// node id from the range instead of everyone using SnowflakeNode (internal/cluster).
 	SnowflakeRange string
+	// ScyllaIDAuthority (REGIONAL_SCYLLA_ID_AUTHORITY) opts into Scylla SERIAL CAS
+	// snowflake node ownership and durable high-water reservation instead of Redis.
+	ScyllaIDAuthority bool
+	// ScyllaLeases (REGIONAL_SCYLLA_LEASES) opts into Scylla SERIAL CAS for periodic job
+	// claims, federation outbox leases, and federation replay nonces instead of Redis.
+	ScyllaLeases bool
+	// ScyllaAuthState (REGIONAL_SCYLLA_AUTH_STATE) opts into Scylla SERIAL CAS for
+	// single-use auth/security state (SSO state/tickets/step-up, Altcha replay guard,
+	// MFA/WebAuthn ceremonies, TOTP replay guard, and email tokens/cooldowns).
+	ScyllaAuthState bool
+	// ScyllaLimits (REGIONAL_SCYLLA_LIMITS) opts into Scylla SERIAL CAS for globally
+	// enforced security rate limits and cross-region gateway per-account connection caps.
+	ScyllaLimits bool
+	// ScyllaVoiceRouting (REGIONAL_SCYLLA_VOICE_ROUTING) opts into Scylla SERIAL CAS
+	// regional LiveKit room placement authority (migration 074).
+	ScyllaVoiceRouting bool
+	// ScyllaEventBus (REGIONAL_SCYLLA_EVENT_BUS) opts into the durable Scylla cross-region
+	// gateway event bus (migration 075) so each region can run its own independent Redis.
+	ScyllaEventBus bool
 	// WebURL is the browser-facing URL of the web client (e.g. https://web.strafe.chat),
 	// advertised on GET / so clients/tools can discover it. Optional.
 	WebURL string
@@ -414,9 +447,11 @@ type HTTPConfig struct {
 }
 
 type StargateConfig struct {
-	RecheckRooms bool   // opt-in periodic room access reconciliation for staging
-	Port         string // WebSocket server port (e.g. 4001)
-	Region       string // instance region for multi-region (e.g. "us-east", "eu-west")
+	RoomPreviewRecovery bool   // staging room previews and private read-cursor CAS
+	MessageRecovery     bool   // staging-only same-row message invalidation markers
+	RecheckRooms        bool   // opt-in periodic room access reconciliation for staging
+	Port                string // WebSocket server port (e.g. 4001)
+	Region              string // instance region for multi-region (e.g. "us-east", "eu-west")
 	// PublicURL is the browser-facing gateway URL advertised on GET / (e.g.
 	// wss://chat.example.com/gateway/events). Optional; when empty the / route falls back
 	// to Federation.GatewayURL. The gateway itself always runs - this only affects what is
@@ -425,6 +460,7 @@ type StargateConfig struct {
 	AllowedOrigins  []string // allowed origins for CheckOrigin (e.g. https://web.strafe.chat)
 	ReadBufferSize  int      // bytes (default 4096)
 	WriteBufferSize int      // bytes (default 4096)
+	MaxConnsPerUser int      // per-account simultaneous gateway socket cap (default 25)
 }
 
 type SessionConfig struct {
@@ -628,6 +664,12 @@ func Load() (*Config, error) {
 			Version:            buildinfo.Version(),
 			SnowflakeNode:      int64(getEnvInt("SNOWFLAKE_NODE_ID", 0)),
 			SnowflakeRange:     strings.TrimSpace(getEnvString("SNOWFLAKE_NODE_RANGE", "")),
+			ScyllaIDAuthority:  getEnvBool("REGIONAL_SCYLLA_ID_AUTHORITY", false),
+			ScyllaLeases:       getEnvBool("REGIONAL_SCYLLA_LEASES", false),
+			ScyllaAuthState:    getEnvBool("REGIONAL_SCYLLA_AUTH_STATE", false),
+			ScyllaLimits:       getEnvBool("REGIONAL_SCYLLA_LIMITS", false),
+			ScyllaVoiceRouting: getEnvBool("REGIONAL_SCYLLA_VOICE_ROUTING", false),
+			ScyllaEventBus:     getEnvBool("REGIONAL_SCYLLA_EVENT_BUS", false),
 			WebURL:             strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
 		},
 		HTTP: HTTPConfig{
@@ -641,13 +683,16 @@ func Load() (*Config, error) {
 			TokenBytes: getEnvInt("SESSION_TOKEN_BYTES", 32),
 		},
 		Stargate: StargateConfig{
-			RecheckRooms:    getEnvBool("STARGATE_RECHECK_ROOMS", false),
-			Port:            getEnvString("STARGATE_PORT", "4001"),
-			Region:          getEnvString("STARGATE_REGION", "default"),
-			PublicURL:       strings.TrimRight(strings.TrimSpace(getEnvString("STARGATE_PUBLIC_URL", "")), "/"),
-			AllowedOrigins:  getEnvArray("STARGATE_ALLOWED_ORIGINS", nil),
-			ReadBufferSize:  getEnvInt("STARGATE_READ_BUFFER", 4096),
-			WriteBufferSize: getEnvInt("STARGATE_WRITE_BUFFER", 4096),
+			RoomPreviewRecovery: getEnvBool("REGIONAL_ROOM_PREVIEW_RECOVERY", false),
+			MessageRecovery:     getEnvBool("REGIONAL_MESSAGE_RECOVERY", false),
+			RecheckRooms:        getEnvBool("STARGATE_RECHECK_ROOMS", false),
+			Port:                getEnvString("STARGATE_PORT", "4001"),
+			Region:              getEnvString("STARGATE_REGION", "default"),
+			PublicURL:           strings.TrimRight(strings.TrimSpace(getEnvString("STARGATE_PUBLIC_URL", "")), "/"),
+			AllowedOrigins:      getEnvArray("STARGATE_ALLOWED_ORIGINS", nil),
+			ReadBufferSize:      getEnvInt("STARGATE_READ_BUFFER", 4096),
+			WriteBufferSize:     getEnvInt("STARGATE_WRITE_BUFFER", 4096),
+			MaxConnsPerUser:     max(1, getEnvInt("STARGATE_MAX_CONNS_PER_USER", 25)),
 		},
 		Nebula: NebulaConfig{
 			BaseURL:            getEnvString("NEBULA_BASE_URL", ""),
@@ -780,6 +825,9 @@ func parseStaticPeers(raw string) map[string]string {
 }
 
 func validate(cfg *Config) error {
+	if cfg.Stargate.RoomPreviewRecovery && !cfg.Stargate.MessageRecovery {
+		return errors.New("REGIONAL_ROOM_PREVIEW_RECOVERY requires REGIONAL_MESSAGE_RECOVERY")
+	}
 	if cfg.Federation.Enabled {
 		if cfg.Federation.PublicURL == "" {
 			return errors.New("FEDERATION_PUBLIC_URL is required when FEDERATION_DOMAIN is set")
@@ -1110,6 +1158,33 @@ func loadVoiceConfig() VoiceConfig {
 		APISecret:   env("LIVEKIT_API_SECRET"),
 	}
 	v.Enabled = v.APIKey != "" || v.APISecret != ""
+	if raw := env("LIVEKIT_REGIONS_JSON"); raw != "" {
+		var parsed map[string]VoiceRegionConfig
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+			v.regionsJSONErr = fmt.Sprintf("LIVEKIT_REGIONS_JSON: %v", err)
+		} else if len(parsed) > 0 {
+			v.Regions = make(map[string]VoiceRegionConfig, len(parsed))
+			for reg, rc := range parsed {
+				name := strings.TrimSpace(reg)
+				rc.PublicURL = strings.TrimRight(strings.TrimSpace(rc.PublicURL), "/")
+				rc.InternalURL = strings.TrimRight(strings.TrimSpace(rc.InternalURL), "/")
+				rc.APIKey = strings.TrimSpace(rc.APIKey)
+				rc.APISecret = strings.TrimSpace(rc.APISecret)
+				if rc.InternalURL == "" && rc.PublicURL != "" {
+					switch {
+					case strings.HasPrefix(rc.PublicURL, "wss://"):
+						rc.InternalURL = "https://" + strings.TrimPrefix(rc.PublicURL, "wss://")
+					case strings.HasPrefix(rc.PublicURL, "ws://"):
+						rc.InternalURL = "http://" + strings.TrimPrefix(rc.PublicURL, "ws://")
+					default:
+						rc.InternalURL = rc.PublicURL
+					}
+				}
+				v.Regions[name] = rc
+			}
+			v.Enabled = true
+		}
+	}
 	if v.InternalURL == "" && v.PublicURL != "" {
 		// ws(s):// for browsers, http(s):// for the server API - same host and port.
 		switch {
@@ -1125,8 +1200,33 @@ func loadVoiceConfig() VoiceConfig {
 }
 
 func validateVoice(v VoiceConfig) error {
+	if v.regionsJSONErr != "" {
+		return errors.New(v.regionsJSONErr)
+	}
 	if !v.Enabled {
 		return nil
+	}
+	if len(v.Regions) > 0 {
+		for reg, rc := range v.Regions {
+			if reg == "" {
+				return errors.New("LIVEKIT_REGIONS_JSON contains an empty region name")
+			}
+			if rc.PublicURL == "" || rc.APIKey == "" || rc.APISecret == "" {
+				return fmt.Errorf("LIVEKIT_REGIONS_JSON[%s] needs public_url, api_key and api_secret", reg)
+			}
+			if !strings.HasPrefix(rc.PublicURL, "ws://") && !strings.HasPrefix(rc.PublicURL, "wss://") {
+				return fmt.Errorf("LIVEKIT_REGIONS_JSON[%s].public_url must be a ws:// or wss:// URL", reg)
+			}
+			if !strings.HasPrefix(rc.InternalURL, "http://") && !strings.HasPrefix(rc.InternalURL, "https://") {
+				return fmt.Errorf("LIVEKIT_REGIONS_JSON[%s].internal_url must be an http:// or https:// URL", reg)
+			}
+			if len(rc.APISecret) < 32 {
+				return fmt.Errorf("LIVEKIT_REGIONS_JSON[%s].api_secret must be at least 32 characters", reg)
+			}
+		}
+		if v.PublicURL == "" && v.APIKey == "" && v.APISecret == "" {
+			return nil
+		}
 	}
 	if v.PublicURL == "" || v.APIKey == "" || v.APISecret == "" {
 		return errors.New("voice needs all of LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET (unset all three to run without voice)")

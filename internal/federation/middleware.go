@@ -9,6 +9,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/logger"
 )
 
@@ -74,10 +75,16 @@ func (s *Service) RequireInstance() fiber.Handler {
 		if !ok {
 			return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "invalid federation signature"})
 		}
-		if s.redis == nil {
-			return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "replay protection unavailable"})
+		var set bool
+		var rerr error
+		if scyllaAuth := cluster.ScyllaLeaseAuthority(); scyllaAuth != nil {
+			set, rerr = cluster.ClaimFederationNonce(ctx, *scyllaAuth, domain, nonce, 2*MaxClockSkewSeconds*time.Second)
+		} else {
+			if s.redis == nil {
+				return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "replay protection unavailable"})
+			}
+			set, rerr = s.redis.SetNX(ctx, "fed:nonce:"+domain+":"+nonce, "1", 2*MaxClockSkewSeconds*time.Second).Result()
 		}
-		set, rerr := s.redis.SetNX(ctx, "fed:nonce:"+domain+":"+nonce, "1", 2*MaxClockSkewSeconds*time.Second).Result()
 		if rerr != nil {
 			logger.Err("federation", rerr, map[string]any{"peer": domain, "stage": "nonce"})
 			return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "replay protection unavailable"})

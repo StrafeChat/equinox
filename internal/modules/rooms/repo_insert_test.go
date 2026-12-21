@@ -24,6 +24,10 @@ func TestInsertRoomsByUserArityMatchesCallers(t *testing.T) {
 			t.Errorf("statement is missing column %q: %s", col, insertRoomsByUserStmt)
 		}
 	}
+	const wantPrivateValues = 6 // user_id, room_id, last_message_id, joined_at, mention_count_baseline, read_membership_revision
+	if got := strings.Count(insertPrivateReadRowStmt, "?"); got != wantPrivateValues {
+		t.Fatalf("private read statement has %d bind markers, callers pass %d: %s", got, wantPrivateValues, insertPrivateReadRowStmt)
+	}
 }
 
 // Create and CreateSpaceRoom bind the rooms row positionally too; the voice columns

@@ -9,8 +9,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gocql/gocql"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/safego"
 )
@@ -61,6 +63,16 @@ type HubConfig struct {
 	// Nodes is the gateway node registry (nodes.go), when several gateways may share the
 	// instance; it makes the per-account connection cap span all of them. Optional.
 	Nodes *NodeRegistry
+	// ConnCap is the opt-in Scylla SERIAL per-account connection cap (REGIONAL_SCYLLA_LIMITS=true).
+	// When set, it enforces maxConnectionsPerUser globally across regions and fails closed
+	// on Scylla errors rather than falling back to Redis or local-only counts.
+	ConnCap *cluster.ScyllaConnCap
+	// MaxConnsPerUser overrides maxConnectionsPerUser when > 0.
+	MaxConnsPerUser int
+	// EventBus is the opt-in Scylla cross-region event bus (REGIONAL_SCYLLA_EVENT_BUS=true).
+	// When set, the gateway tails remote-region events from Scylla so each region can run
+	// its own independent Redis without losing cross-region delivery or invalidations.
+	EventBus *cluster.ScyllaEventBus
 }
 
 func NewHub(redis *redis.Client, region string) *Hub {
@@ -79,6 +91,11 @@ func NewHubWithConfig(cfg HubConfig) *Hub {
 		presenceNotify:    cfg.PresenceNotifier,
 		authorizer:        cfg.Authorizer,
 		nodes:             cfg.Nodes,
+		connCap:           cfg.ConnCap,
+		maxConnsPerUser:   cfg.MaxConnsPerUser,
+		localNodeID:       newNodeID(),
+		eventBus:          cfg.EventBus,
+		busHealthy:        true,
 		clients:           make(map[*Client]struct{}),
 		byUser:            make(map[int64]map[*Client]struct{}),
 		subs:              make(map[string]map[*Client]struct{}),
@@ -100,6 +117,11 @@ type Hub struct {
 	idle             *AutomaticIdleStore
 	authorizer       ChannelAuthorizer
 	nodes            *NodeRegistry
+	connCap          *cluster.ScyllaConnCap
+	maxConnsPerUser  int
+	localNodeID      string
+	eventBus         *cluster.ScyllaEventBus
+	busHealthy       bool
 	clients          map[*Client]struct{}
 	byUser           map[int64]map[*Client]struct{}  // userID -> live sockets (O(1) lookups)
 	subs             map[string]map[*Client]struct{} // channel -> clients
@@ -183,10 +205,13 @@ func (h *Hub) checkSubscribeScope(ctx context.Context, userID int64, typ, id str
 
 func (h *Hub) Run(ctx context.Context) {
 	safego.Go("stargate", func() { h.redisReceiver(ctx) })
+	if h.eventBus != nil {
+		safego.Go("stargate-eventbus", func() { h.eventBusReceiver(ctx) })
+	}
 }
 
-// Ready reports whether the gateway has a confirmed, uninterrupted event subscription.
-// It is not a claim that the database or the node registry is healthy.
+// Ready reports whether the gateway has a confirmed, uninterrupted event subscription
+// (and, when REGIONAL_SCYLLA_EVENT_BUS is enabled, a healthy Scylla event-bus tail).
 func (h *Hub) Ready() bool {
 	_, ready := h.admissionEpoch()
 	return ready
@@ -195,7 +220,7 @@ func (h *Hub) Ready() bool {
 func (h *Hub) admissionEpoch() (uint64, bool) {
 	h.regMu.RLock()
 	defer h.regMu.RUnlock()
-	return h.eventEpoch, h.eventReady
+	return h.eventEpoch, h.eventReady && h.busHealthy
 }
 
 func (h *Hub) subscriptionConfirmed() {
@@ -240,6 +265,108 @@ func (h *Hub) redisReceiver(ctx context.Context) {
 		case <-time.After(backoff):
 		}
 		backoff = min(backoff*2, 2*time.Second)
+	}
+}
+
+const (
+	eventBusPollInterval = 100 * time.Millisecond
+	eventBusFenceAfter   = 5 * time.Second
+)
+
+// fenceEventBus drops active connections and refuses new admissions when the Scylla
+// cross-region event bus is unavailable, without disturbing redisReceiver's eventReady flag.
+func (h *Hub) fenceEventBus() {
+	h.regMu.Lock()
+	h.busHealthy = false
+	h.eventEpoch++
+	targets := make([]*Client, 0, len(h.clients))
+	for c := range h.clients {
+		targets = append(targets, c)
+	}
+	h.regMu.Unlock()
+	for _, c := range targets {
+		_ = c.conn.Close()
+	}
+	if len(targets) > 0 {
+		logger.Info("stargate", "scylla event bus fence closed %d active connection(s)", len(targets))
+	}
+}
+
+func (h *Hub) eventBusReceiver(ctx context.Context) {
+	start := time.Now().UTC()
+	startBucket := cluster.EventBusBucket(start)
+	startUUID := gocql.MinTimeUUID(start)
+	cursors := map[int64]gocql.UUID{
+		startBucket - 1: startUUID,
+		startBucket:     startUUID,
+	}
+	var failSince time.Time
+	fenced := false
+
+	ticker := time.NewTicker(eventBusPollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		now := time.Now().UTC()
+		curBucket := cluster.EventBusBucket(now)
+		for b := range cursors {
+			if b < curBucket-1 {
+				delete(cursors, b)
+			}
+		}
+
+		var pollErr error
+		for _, b := range []int64{curBucket - 1, curBucket} {
+			pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			events, err := h.eventBus.Poll(pctx, b, cursors[b])
+			cancel()
+			if err != nil {
+				pollErr = err
+				break
+			}
+			for _, ev := range events {
+				cursors[b] = ev.EventID
+				if ev.OriginRegion == h.region {
+					continue
+				}
+				h.handleRedisMessage(&redis.Message{
+					Channel: ev.Channel,
+					Payload: string(ev.Payload),
+				})
+			}
+		}
+
+		if pollErr != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if failSince.IsZero() {
+				failSince = now
+			}
+			if !fenced && now.Sub(failSince) >= eventBusFenceAfter {
+				fenced = true
+				h.fenceEventBus()
+				logger.Warn("stargate", "scylla event bus unhealthy for %s (%v); fenced gateway", now.Sub(failSince).Round(time.Millisecond), pollErr)
+			}
+			continue
+		}
+
+		failSince = time.Time{}
+		if fenced {
+			fenced = false
+			resetUUID := gocql.MinTimeUUID(now)
+			cursors[curBucket-1] = resetUUID
+			cursors[curBucket] = resetUUID
+			h.regMu.Lock()
+			h.busHealthy = true
+			h.regMu.Unlock()
+			logger.Info("stargate", "scylla event bus recovered; resumed readiness")
+		}
 	}
 }
 
@@ -318,6 +445,25 @@ func (h *Hub) handleRedisMessage(msg *redis.Message) {
 	} else if env.UserID != "" {
 		channel = redisChannel("user", env.UserID)
 	} else {
+		return
+	}
+
+	// Internal recovery control is never a client event or a client-granted scope.
+	if env.Type == roomStateInvalidate {
+		roomRoute := env.UserID == "" && env.SpaceID != "" && env.ScopeRoomID == env.SpaceID
+		userRoute := env.UserID != "" && env.SpaceID == ""
+		if env.From != 0 || !env.Scoped || env.ScopeRoomID == "" || (!roomRoute && !userRoute) || len(env.Subscribe) != 0 || msg.Channel != channel {
+			return
+		}
+		h.subMu.RLock()
+		var affected []*Client
+		for c := range h.subs[channel] {
+			affected = append(affected, c)
+		}
+		h.subMu.RUnlock()
+		for _, c := range affected {
+			c.conn.Close()
+		}
 		return
 	}
 
@@ -526,28 +672,89 @@ func (h *Hub) authorizeHeld(userID int64, all bool, grants map[string]struct{}) 
 	}
 }
 
-// acquireConn takes one of the account's maxConnectionsPerUser sockets, across every gateway
-// when there is a registry. counted says a slot was taken in Redis, which the client gives
-// back when it goes; a registry that cannot be reached falls back to this gateway's count.
-func (h *Hub) acquireConn(ctx context.Context, userID int64) (ok, counted bool) {
+func (h *Hub) maxConns() int {
+	if h.maxConnsPerUser > 0 {
+		return h.maxConnsPerUser
+	}
+	return maxConnectionsPerUser
+}
+
+func (h *Hub) nodeID() string {
 	if h.nodes != nil {
-		ok, err := h.nodes.AcquireConn(ctx, userID, maxConnectionsPerUser)
+		return h.nodes.Node()
+	}
+	return h.localNodeID
+}
+
+// acquireConn takes one of the account's maxConnectionsPerUser sockets, across every gateway
+// when there is a registry or Scylla ConnCap. When ConnCap is configured (REGIONAL_SCYLLA_LIMITS),
+// Scylla errors fail closed rather than falling back to a local-only count.
+func (h *Hub) acquireConn(ctx context.Context, userID int64) (ok, counted bool) {
+	capLimit := h.maxConns()
+	if h.connCap != nil {
+		ok, err := h.connCap.Acquire(ctx, userID, h.nodeID(), capLimit, nodeTTL)
+		if err != nil {
+			logger.Warn("stargate", "scylla connection cap check failed (failing closed): user_id=%d: %v", userID, err)
+			return false, false
+		}
+		return ok, ok
+	}
+	if h.nodes != nil {
+		ok, err := h.nodes.AcquireConn(ctx, userID, capLimit)
 		if err == nil {
 			return ok, ok
 		}
 		logger.Warn("stargate", "connection cap check failed, using this gateway's count: %v", err)
 	}
-	return h.connectionsFor(userID) < maxConnectionsPerUser, false
+	return h.connectionsFor(userID) < capLimit, false
 }
 
 // releaseConn gives back a slot acquireConn counted.
 func (h *Hub) releaseConn(userID int64) {
+	if h.connCap != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), authzTimeout)
+		defer cancel()
+		if err := h.connCap.Release(ctx, userID, h.nodeID()); err != nil {
+			logger.Warn("stargate", "scylla release connection slot failed: user_id=%d: %v", userID, err)
+		}
+		return
+	}
 	if h.nodes == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), authzTimeout)
 	defer cancel()
 	h.nodes.ReleaseConn(ctx, userID)
+}
+
+// StartConnCapRenewal periodically renews Scylla connection-cap leases for users
+// currently holding live sockets on this gateway.
+func (h *Hub) StartConnCapRenewal(ctx context.Context) {
+	if h.connCap == nil {
+		return
+	}
+	safego.Go("stargate-conncap", func() {
+		ticker := time.NewTicker(nodeHeartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				node := h.nodeID()
+				for uid, conns := range h.LocalPresence() {
+					if conns <= 0 {
+						continue
+					}
+					rctx, cancel := context.WithTimeout(ctx, authzTimeout)
+					if err := h.connCap.Renew(rctx, uid, node, nodeTTL); err != nil {
+						logger.Warn("stargate", "scylla connection cap renew failed: user_id=%d: %v", uid, err)
+					}
+					cancel()
+				}
+			}
+		}
+	})
 }
 
 // LocalPresence lists the users present on this gateway: live sockets per user, and 0 for

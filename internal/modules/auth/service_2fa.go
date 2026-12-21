@@ -111,7 +111,11 @@ func (s *service) beginPendingMFA(ctx context.Context, u *User, hasWebAuthn bool
 	if err != nil {
 		return nil, err
 	}
-	if err := s.redis.Set(ctx, s.mfaPendingKey(tok), payload, mfaPendingTTL).Err(); err != nil {
+	if st := s.ephemeral(); st != nil {
+		if err := st.Put(ctx, authNSMPending, mfaTokenHash(tok), payload, mfaPendingTTL); err != nil {
+			return nil, err
+		}
+	} else if err := s.redis.Set(ctx, s.mfaPendingKey(tok), payload, mfaPendingTTL).Err(); err != nil {
 		return nil, err
 	}
 	methods := make([]string, 0, 2)
@@ -125,9 +129,22 @@ func (s *service) beginPendingMFA(ctx context.Context, u *User, hasWebAuthn bool
 }
 
 func (s *service) loadPendingMFA(ctx context.Context, mfaToken string) (int64, error) {
-	raw, err := s.redis.Get(ctx, s.mfaPendingKey(mfaToken)).Bytes()
-	if err != nil {
-		return 0, ErrMFATokenInvalid
+	var raw []byte
+	if st := s.ephemeral(); st != nil {
+		b, ok, err := st.Get(ctx, authNSMPending, mfaTokenHash(mfaToken))
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			return 0, ErrMFATokenInvalid
+		}
+		raw = b
+	} else {
+		var err error
+		raw, err = s.redis.Get(ctx, s.mfaPendingKey(mfaToken)).Bytes()
+		if err != nil {
+			return 0, ErrMFATokenInvalid
+		}
 	}
 	var p pendingMFA
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -137,6 +154,13 @@ func (s *service) loadPendingMFA(ctx context.Context, mfaToken string) (int64, e
 }
 
 func (s *service) clearPendingMFA(ctx context.Context, mfaToken string) {
+	if st := s.ephemeral(); st != nil {
+		h := mfaTokenHash(mfaToken)
+		_ = st.Del(ctx, authNSMPending, h)
+		_ = st.Del(ctx, authNSMAttempts, h)
+		_ = st.Del(ctx, authNSMCeremony, h)
+		return
+	}
 	_ = s.redis.Del(ctx, s.mfaPendingKey(mfaToken), s.mfaAttemptsKey(mfaToken), s.mfaCeremonyKey(mfaToken)).Err()
 }
 
@@ -146,13 +170,22 @@ func (s *service) clearPendingMFA(ctx context.Context, mfaToken string) {
 // brute-forced from many IPs at once. Exceeding it burns the token - the attacker (or a
 // confused legitimate user) has to prove the password again to get a new one.
 func (s *service) checkAndIncrementAttempts(ctx context.Context, mfaToken string) error {
-	key := s.mfaAttemptsKey(mfaToken)
-	n, err := s.redis.Incr(ctx, key).Result()
-	if err != nil {
-		return err
-	}
-	if n == 1 {
-		_ = s.redis.Expire(ctx, key, mfaPendingTTL).Err()
+	var n int64
+	var err error
+	if st := s.ephemeral(); st != nil {
+		n, err = st.Incr(ctx, authNSMAttempts, mfaTokenHash(mfaToken), mfaPendingTTL)
+		if err != nil {
+			return err
+		}
+	} else {
+		key := s.mfaAttemptsKey(mfaToken)
+		n, err = s.redis.Incr(ctx, key).Result()
+		if err != nil {
+			return err
+		}
+		if n == 1 {
+			_ = s.redis.Expire(ctx, key, mfaPendingTTL).Err()
+		}
 	}
 	if n > mfaMaxAttempts {
 		s.clearPendingMFA(ctx, mfaToken)
@@ -190,7 +223,12 @@ func (s *service) verifyTOTPCode(ctx context.Context, userID int64, code, secret
 			continue
 		}
 		step := at.Unix() / totpStepSeconds
-		fresh, err := s.redis.SetNX(ctx, s.totpUsedKey(userID, step), 1, totpUsedTTL).Result()
+		var fresh bool
+		if st := s.ephemeral(); st != nil {
+			fresh, err = st.ClaimOnce(ctx, authNSMTOTPUsed, fmt.Sprintf("%d:%d", userID, step), totpUsedTTL)
+		} else {
+			fresh, err = s.redis.SetNX(ctx, s.totpUsedKey(userID, step), 1, totpUsedTTL).Result()
+		}
 		if err != nil {
 			return err
 		}
@@ -299,7 +337,11 @@ func (s *service) BeginWebAuthnLogin(ctx context.Context, mfaToken string) (*pro
 	if err != nil {
 		return nil, err
 	}
-	if err := s.redis.Set(ctx, s.mfaCeremonyKey(mfaToken), sessionBytes, mfaCeremonyTTL).Err(); err != nil {
+	if st := s.ephemeral(); st != nil {
+		if err := st.Put(ctx, authNSMCeremony, mfaTokenHash(mfaToken), sessionBytes, mfaCeremonyTTL); err != nil {
+			return nil, err
+		}
+	} else if err := s.redis.Set(ctx, s.mfaCeremonyKey(mfaToken), sessionBytes, mfaCeremonyTTL).Err(); err != nil {
 		return nil, err
 	}
 	return assertion, nil
@@ -316,9 +358,22 @@ func (s *service) FinishWebAuthnLogin(ctx context.Context, mfaToken string, body
 	if err := s.checkAndIncrementAttempts(ctx, mfaToken); err != nil {
 		return nil, "", err
 	}
-	sessionRaw, err := s.redis.Get(ctx, s.mfaCeremonyKey(mfaToken)).Bytes()
-	if err != nil {
-		return nil, "", ErrMFATokenInvalid
+	var sessionRaw []byte
+	if st := s.ephemeral(); st != nil {
+		b, ok, getErr := st.Get(ctx, authNSMCeremony, mfaTokenHash(mfaToken))
+		if getErr != nil {
+			return nil, "", getErr
+		}
+		if !ok {
+			return nil, "", ErrMFATokenInvalid
+		}
+		sessionRaw = b
+	} else {
+		var getErr error
+		sessionRaw, getErr = s.redis.Get(ctx, s.mfaCeremonyKey(mfaToken)).Bytes()
+		if getErr != nil {
+			return nil, "", ErrMFATokenInvalid
+		}
 	}
 	var sessionData webauthn.SessionData
 	if err := json.Unmarshal(sessionRaw, &sessionData); err != nil {
@@ -479,7 +534,11 @@ func (s *service) BeginWebAuthnRegistration(ctx context.Context, userID int64) (
 	if err != nil {
 		return nil, err
 	}
-	if err := s.redis.Set(ctx, s.webauthnRegKey(userID), sessionBytes, mfaCeremonyTTL).Err(); err != nil {
+	if st := s.ephemeral(); st != nil {
+		if err := st.Put(ctx, authNSWebAuthnReg, fmt.Sprint(userID), sessionBytes, mfaCeremonyTTL); err != nil {
+			return nil, err
+		}
+	} else if err := s.redis.Set(ctx, s.webauthnRegKey(userID), sessionBytes, mfaCeremonyTTL).Err(); err != nil {
 		return nil, err
 	}
 	return creation, nil
@@ -496,9 +555,22 @@ func (s *service) FinishWebAuthnRegistration(ctx context.Context, userID int64, 
 	if u == nil {
 		return nil, ErrInvalidCredentials
 	}
-	sessionRaw, err := s.redis.Get(ctx, s.webauthnRegKey(userID)).Bytes()
-	if err != nil {
-		return nil, ErrMFATokenInvalid
+	var sessionRaw []byte
+	if st := s.ephemeral(); st != nil {
+		b, ok, getErr := st.Get(ctx, authNSWebAuthnReg, fmt.Sprint(userID))
+		if getErr != nil {
+			return nil, getErr
+		}
+		if !ok {
+			return nil, ErrMFATokenInvalid
+		}
+		sessionRaw = b
+	} else {
+		var getErr error
+		sessionRaw, getErr = s.redis.Get(ctx, s.webauthnRegKey(userID)).Bytes()
+		if getErr != nil {
+			return nil, ErrMFATokenInvalid
+		}
 	}
 	var sessionData webauthn.SessionData
 	if err := json.Unmarshal(sessionRaw, &sessionData); err != nil {
@@ -512,7 +584,11 @@ func (s *service) FinishWebAuthnRegistration(ctx context.Context, userID int64, 
 	if err != nil {
 		return nil, ErrInvalidWebAuthnResponse
 	}
-	_ = s.redis.Del(ctx, s.webauthnRegKey(userID)).Err()
+	if st := s.ephemeral(); st != nil {
+		_ = st.Del(ctx, authNSWebAuthnReg, fmt.Sprint(userID))
+	} else {
+		_ = s.redis.Del(ctx, s.webauthnRegKey(userID)).Err()
+	}
 
 	credJSON, err := json.Marshal(cred)
 	if err != nil {

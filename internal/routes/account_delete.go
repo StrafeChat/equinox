@@ -33,7 +33,7 @@ func wireAccountDeletion(d Deps, svc *instance.Service, userRepo auth.UserReposi
 	if d.Config.Stargate.Region != "" {
 		region = d.Config.Stargate.Region
 	}
-	roomRepo := rooms.NewRepository(d.Scylla)
+	roomRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	msgRepo := messages.NewRepository(d.Scylla)
 	onSystemEvent := newSystemMessenger(d, roomRepo, msgRepo)
 

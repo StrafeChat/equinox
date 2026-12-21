@@ -328,8 +328,8 @@ func (s *Service) region() string {
 
 // publishRoom sends an event on a room's channel, scoped to the room and its space: a space
 // room's (or thread's) message events carry space_id, Discord's guild_id; a PM's do not.
-func (s *Service) publishRoom(ctx context.Context, room *rooms.Room, roomID int64, eventType string, data map[string]interface{}) {
-	stargate.PublishToRoom(ctx, s.redis, s.roomScope(ctx, room, roomID), eventType, data, s.region())
+func (s *Service) publishRoom(ctx context.Context, room *rooms.Room, roomID int64, eventType string, data map[string]interface{}) error {
+	return stargate.PublishToRoom(ctx, s.redis, s.roomScope(ctx, room, roomID), eventType, data, s.region())
 }
 
 // roomScope is what an event about roomID is scoped to. A caller without the room loaded
@@ -388,8 +388,12 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 	_ = s.rooms.UpdateLastMessageID(ctx, roomID, lastMessageParticipants(room, participants), m.ID)
 	if senderUserID(m) != 0 {
 		// Advance the sender's own read cursor like Create does, in case the sender's
-		// shadow ever gets a rooms_by_user row read back (harmless otherwise).
-		_ = s.rooms.UpdateReadState(ctx, m.SenderID, roomID, m.ID)
+		// shadow ever gets a rooms_by_user row read back (harmless otherwise). Clear any
+		// regional gateway marker immediately because federated relay publishes no ACK.
+		rctx, readReceipt := rooms.BeginReadMutation(ctx, s.rooms, room)
+		if err := s.rooms.UpdateReadState(rctx, m.SenderID, roomID, m.ID); err == nil {
+			readReceipt.Complete(ctx, m.SenderID, roomID, nil)
+		}
 	}
 	// Role mentions count here as they do in create: the relay carries the role ids, and the
 	// members holding them are this instance's to work out.
@@ -1090,6 +1094,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		m.SetSnapshot(snap)
 		m.SetReference(fref)
 	}
+	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
 	if err := s.repo.Create(ctx, m); err != nil {
 		return nil, err
 	}
@@ -1137,7 +1142,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		if deliverToUser != 0 {
 			stargate.PublishToUserIn(ctx, s.redis, deliverToUser, s.roomScope(ctx, room, roomID), "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m), s.region())
 		} else {
-			s.publishRoom(ctx, room, roomID, "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m))
+			gatewayReceipt.complete(ctx, roomID, m.ID, s.publishRoom(ctx, room, roomID, "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m)))
 		}
 	}
 	// Role holders' badges, which their clients cannot work out from MESSAGE_CREATE alone.
@@ -1163,6 +1168,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 // *their* read cursor past a message they wrote themselves. MESSAGE_ACK is the same event
 // multi-device read-sync already uses, so no separate client-side handling is needed for this.
 func (s *Service) markOwnMessageRead(ctx context.Context, userID int64, room *rooms.Room, roomID, msgID int64) bool {
+	ctx, readReceipt := rooms.BeginReadMutation(ctx, s.rooms, room)
 	if err := s.rooms.UpdateReadState(ctx, userID, roomID, msgID); err != nil {
 		return false
 	}
@@ -1171,17 +1177,21 @@ func (s *Service) markOwnMessageRead(ctx context.Context, userID int64, room *ro
 	// as unread indefinitely, surviving even a reload, because the mention badge is
 	// computed server-side as (room_mention_counts total - this baseline) and nothing
 	// else ever advances the baseline. UpdateReadState above only clears the
-	// (unused) legacy mention_count column, not the real baseline. Harmless no-op
-	// for PMs/rooms with zero mention history, since 0 - 0 stays 0.
-	if total, mcErr := s.rooms.GetMentionCount(ctx, userID, roomID); mcErr == nil {
-		_ = s.rooms.SetMentionCountBaseline(ctx, userID, roomID, int64(total))
+	// (unused) legacy mention_count column, not the real baseline, except under
+	// regional private-room recovery where UpdateReadState advances the baseline
+	// atomically inside the cursor LWT.
+	if !readReceipt.HandlesMentionBaseline() {
+		if total, mcErr := s.rooms.GetMentionCount(ctx, userID, roomID); mcErr == nil {
+			_ = s.rooms.SetMentionCountBaseline(ctx, userID, roomID, int64(total))
+		}
 	}
 	if s.redis != nil && s.cfg != nil {
-		stargate.PublishToUserIn(ctx, s.redis, userID, s.roomScope(ctx, room, roomID), "MESSAGE_ACK", map[string]interface{}{
+		publishErr := stargate.PublishToUserIn(ctx, s.redis, userID, s.roomScope(ctx, room, roomID), "MESSAGE_ACK", map[string]interface{}{
 			"room_id":              id.Format(roomID),
 			"message_id":           id.Format(msgID),
 			"last_read_message_id": id.Format(msgID),
 		}, s.region())
+		readReceipt.Complete(ctx, userID, roomID, publishErr)
 	}
 	return true
 }
@@ -1456,6 +1466,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	if stored != nil && *stored == "" && plaintext == "" && msg.Plaintext == "" && len(msg.Attachments()) == 0 {
 		return nil, ErrInvalidInput
 	}
+	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
 	updated, err := s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored)
 	if err != nil {
 		return nil, err
@@ -1464,7 +1475,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 		s.warmEmbeds(updated)
 	}
 	if s.redis != nil && s.cfg != nil && updated != nil {
-		s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, updated))
+		gatewayReceipt.complete(ctx, roomID, msgID, s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, updated)))
 	}
 	if s.federator != nil && updated != nil {
 		s.federator.AfterMessageEdited(ctx, roomID, participants, updated)
@@ -1505,6 +1516,7 @@ func (s *Service) Delete(ctx context.Context, userID, roomID, msgID int64) error
 // federation. actorID is who deleted it (0 for a webhook deleting its own).
 func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID int64, participants []int64, msg *Message, actorID int64) error {
 	msgID := msg.ID
+	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
 	if err := s.repo.SoftDelete(ctx, roomID, msgID); err != nil {
 		return err
 	}
@@ -1534,7 +1546,16 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 	// reload (otherwise their cached last_message_id keeps a phantom unread alive).
 	lastChanged := false
 	var newLast *int64
-	if room.LastMessageID != nil && *room.LastMessageID == msgID {
+	previewHandled := false
+	if gatewayReceipt != nil && gatewayReceipt.repository.previewRecovery && ((room.Type == rooms.TypeSpaceText && room.SpaceID != nil) || ((room.Type == rooms.TypePM || room.Type == rooms.TypeGroupPM) && room.SpaceID == nil)) {
+		latest, handled, err := rooms.RepairMessagePreview(ctx, gatewayReceipt.repository.session, roomID)
+		previewHandled = handled || err != nil
+		if err == nil && handled {
+			newLast = latest
+			lastChanged = true
+		}
+	}
+	if !previewHandled && room.LastMessageID != nil && *room.LastMessageID == msgID {
 		if prev, perr := s.repo.List(ctx, roomID, &msgID, 1); perr == nil {
 			lastChanged = true
 			if len(prev) > 0 {
@@ -1558,7 +1579,7 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 				payload["last_message_id"] = nil
 			}
 		}
-		s.publishRoom(ctx, room, roomID, "MESSAGE_DELETE", payload)
+		gatewayReceipt.complete(ctx, roomID, msgID, s.publishRoom(ctx, room, roomID, "MESSAGE_DELETE", payload))
 	}
 	if s.federator != nil {
 		s.federator.AfterMessageDeleted(ctx, roomID, participants, msgID)
