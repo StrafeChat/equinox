@@ -3,8 +3,6 @@ package routes
 import (
 	"time"
 
-	"github.com/gofiber/fiber/v3/middleware/limiter"
-
 	"github.com/StrafeChat/equinox/internal/middleware"
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
@@ -42,7 +40,7 @@ func SetupOAuthRoutes(d Deps) {
 
 	// The token endpoint is unauthenticated (the client authenticates in the body) and a
 	// natural brute-force target for client secrets, so it gets a tight budget.
-	tokenLimiter := limiter.New(limiter.Config{KeyGenerator: clientKey, Max: 20, Expiration: time.Minute})
+	tokenLimiter := securityLimiter("oauth_token", 20, time.Minute, clientKey)
 
 	// Consent is a person's: a bot with Manage Space must not be able to install other bots.
 	d.App.Get("/oauth2/authorize/info", requireAuth, noBots, h.Info)

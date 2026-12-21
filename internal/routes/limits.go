@@ -2,6 +2,7 @@ package routes
 
 import (
 	"context"
+	"math"
 	"net"
 	"strconv"
 	"sync/atomic"
@@ -11,7 +12,9 @@ import (
 	"github.com/gofiber/fiber/v3/middleware/limiter"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/federation"
+	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 )
 
@@ -81,6 +84,46 @@ func (s *redisLimiterStorage) DeleteWithContext(ctx context.Context, key string)
 func (s *redisLimiterStorage) Reset() error                        { return nil }
 func (s *redisLimiterStorage) ResetWithContext(context.Context) error { return nil }
 func (s *redisLimiterStorage) Close() error                        { return nil }
+
+// securityLimiter enforces a globally consistent fixed-window rate limit on
+// security-critical routes (auth, 2FA, SSO, OAuth token, invites, reports). When
+// REGIONAL_SCYLLA_LIMITS=true, counts are enforced atomically across all regions via
+// Scylla SERIAL CAS and fail closed (503) if Scylla is unavailable. Otherwise it falls
+// back to the existing Fiber limiter storage.
+func securityLimiter(bucket string, max int, per time.Duration, keyGen func(fiber.Ctx) string) fiber.Handler {
+	if keyGen == nil {
+		keyGen = clientKey
+	}
+	fallback := limiter.New(limiter.Config{
+		KeyGenerator: keyGen,
+		Max:          max,
+		Expiration:   per,
+		Storage:      nextLimiterStorage(),
+		LimitReached: rateLimited,
+	})
+	return func(c fiber.Ctx) error {
+		rl := cluster.ScyllaRateLimiterAuthority()
+		if rl == nil {
+			return fallback(c)
+		}
+		allowed, retryAfter, err := rl.Allow(c.Context(), bucket, keyGen(c), max, per)
+		if err != nil {
+			logger.Err("ratelimit", err, map[string]any{"bucket": bucket})
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+				"error": "service temporarily unavailable",
+			})
+		}
+		if !allowed {
+			secs := int(math.Ceil(retryAfter.Seconds()))
+			if secs < 1 {
+				secs = 1
+			}
+			c.Set("Retry-After", strconv.Itoa(secs))
+			return rateLimited(c)
+		}
+		return c.Next()
+	}
+}
 
 // perUserLimiter rate-limits a route per signed-in account (falling back to the client
 // address), so one account cannot flood an endpoint from many addresses and one NAT does not

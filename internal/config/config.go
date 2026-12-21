@@ -376,6 +376,9 @@ type AppConfig struct {
 	// single-use auth/security state (SSO state/tickets/step-up, Altcha replay guard,
 	// MFA/WebAuthn ceremonies, TOTP replay guard, and email tokens/cooldowns).
 	ScyllaAuthState bool
+	// ScyllaLimits (REGIONAL_SCYLLA_LIMITS) opts into Scylla SERIAL CAS for globally
+	// enforced security rate limits and cross-region gateway per-account connection caps.
+	ScyllaLimits bool
 	// WebURL is the browser-facing URL of the web client (e.g. https://web.strafe.chat),
 	// advertised on GET / so clients/tools can discover it. Optional.
 	WebURL string
@@ -406,6 +409,7 @@ type StargateConfig struct {
 	AllowedOrigins  []string // allowed origins for CheckOrigin (e.g. https://web.strafe.chat)
 	ReadBufferSize  int      // bytes (default 4096)
 	WriteBufferSize int      // bytes (default 4096)
+	MaxConnsPerUser int      // per-account simultaneous gateway socket cap (default 25)
 }
 
 type SessionConfig struct {
@@ -611,6 +615,7 @@ func Load() (*Config, error) {
 			ScyllaIDAuthority: getEnvBool("REGIONAL_SCYLLA_ID_AUTHORITY", false),
 			ScyllaLeases:      getEnvBool("REGIONAL_SCYLLA_LEASES", false),
 			ScyllaAuthState:   getEnvBool("REGIONAL_SCYLLA_AUTH_STATE", false),
+			ScyllaLimits:      getEnvBool("REGIONAL_SCYLLA_LIMITS", false),
 			WebURL:         strings.TrimRight(strings.TrimSpace(getEnvString("WEB_URL", "")), "/"),
 		},
 		HTTP: HTTPConfig{
@@ -633,6 +638,7 @@ func Load() (*Config, error) {
 			AllowedOrigins:      getEnvArray("STARGATE_ALLOWED_ORIGINS", nil),
 			ReadBufferSize:      getEnvInt("STARGATE_READ_BUFFER", 4096),
 			WriteBufferSize:     getEnvInt("STARGATE_WRITE_BUFFER", 4096),
+			MaxConnsPerUser:     max(1, getEnvInt("STARGATE_MAX_CONNS_PER_USER", 25)),
 		},
 		Nebula: NebulaConfig{
 			BaseURL:            getEnvString("NEBULA_BASE_URL", ""),

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/db"
 	"github.com/StrafeChat/equinox/internal/federation"
@@ -456,15 +457,23 @@ func main() {
 			return federation.NewWithExistingKey(cfg, scylla, redis)
 		}})
 	}
+	var connCap *cluster.ScyllaConnCap
+	if cfg.App.ScyllaLimits {
+		cluster.SetScyllaLimitsAuthority(scylla)
+		connCap = cluster.ScyllaConnCapAuthority()
+	}
 	hub := stargate.NewHubWithConfig(stargate.HubConfig{
 		Redis:            redis,
 		Region:           cfg.Stargate.Region,
 		PresenceNotifier: presenceNotifier,
 		Authorizer:       &roomChannelAuthorizer{roomSvc: roomSvc, spaceSvc: spaceSvc},
 		Nodes:            nodes,
+		ConnCap:          connCap,
+		MaxConnsPerUser:  cfg.Stargate.MaxConnsPerUser,
 	})
 	hubCtx, hubCancel := context.WithCancel(context.Background())
 	defer hubCancel()
+	hub.StartConnCapRenewal(hubCtx)
 	// Register before the first socket can join. A previous process's users (a restart or a
 	// crash) are not cleared here: its node is reaped once its heartbeat lapses, and anyone
 	// who reconnected meanwhile never shows as offline. Other gateways' users are theirs.

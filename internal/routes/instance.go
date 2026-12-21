@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/gofiber/fiber/v3/middleware/limiter"
-
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/middleware"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
@@ -100,20 +98,12 @@ func SetupInstanceRoutes(d Deps) {
 	// The check endpoint is unauthenticated by necessity - it runs on the registration
 	// page - so it is the one that needs a budget. Ten codes a minute per address is
 	// generous for a person typing one and useless for guessing a 10-character code.
-	checkLimiter := limiter.New(limiter.Config{
-		KeyGenerator: clientKey,
-		Max:          10,
-		Expiration:   time.Minute,
-	})
+	checkLimiter := securityLimiter("invite_check", 10, time.Minute, clientKey)
 	d.App.Get("/instance/invites/:code/check", checkLimiter, h.CheckInvite)
 
 	// Reports come from ordinary accounts. A handful a minute is plenty for a person and
 	// stops one account burying the queue.
-	reportLimiter := limiter.New(limiter.Config{
-		KeyGenerator: clientKey,
-		Max:          5,
-		Expiration:   time.Minute,
-	})
+	reportLimiter := securityLimiter("report", 5, time.Minute, clientKey)
 	d.App.Post("/reports", requireAuth, reportLimiter, h.CreateReport)
 
 	// A person deleting their own account (instance/account_self_delete.go): the same

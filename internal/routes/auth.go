@@ -13,7 +13,6 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/instance"
 	"github.com/StrafeChat/equinox/internal/stargate"
-	"github.com/gofiber/fiber/v3/middleware/limiter"
 )
 
 // wireMail hands the auth service the mailer (nil when SMTP_HOST is unset, which turns
@@ -108,33 +107,18 @@ func SetupAuthRoutes(d Deps) {
 
 	requireAuth := middleware.RequireAuth(sessionRepo, userRepo)
 
-	// Rate limit auth endpoints: 10 attempts per minute per IP
-	authLimiter := limiter.New(limiter.Config{
-		KeyGenerator: clientKey,
-		Max:          10,
-		Expiration:   time.Minute,
-		Storage:      nextLimiterStorage(),
-	})
+	// Rate limit auth endpoints: 10 attempts per minute per IP (global SERIAL when REGIONAL_SCYLLA_LIMITS=true)
+	authLimiter := securityLimiter("auth", 10, time.Minute, clientKey)
 
 	// Challenge fetches happen on every registration page load and on every widget reset,
 	// so they get a looser budget than the login/register attempts themselves.
-	challengeLimiter := limiter.New(limiter.Config{
-		KeyGenerator: clientKey,
-		Max:          30,
-		Expiration:   time.Minute,
-		Storage:      nextLimiterStorage(),
-	})
+	challengeLimiter := securityLimiter("auth_challenge", 30, time.Minute, clientKey)
 
 	// Tighter than authLimiter: this is where a guessed TOTP/recovery code or a forged
 	// passkey assertion would be tried. The per-token attempt budget in the service (5,
 	// then the pending login is burned) is the other half of bounding this - the same
 	// belt-and-suspenders shape the devices module uses for its own recovery endpoints.
-	mfaLimiter := limiter.New(limiter.Config{
-		KeyGenerator: clientKey,
-		Max:          10,
-		Expiration:   time.Minute,
-		Storage:      nextLimiterStorage(),
-	})
+	mfaLimiter := securityLimiter("mfa", 10, time.Minute, clientKey)
 
 	// A banned network gets a 403 at the door of every auth endpoint - registering and
 	// signing in are the two ways back for a banned person. Nothing else is gated on the
@@ -158,12 +142,7 @@ func SetupAuthRoutes(d Deps) {
 	// bound how fast one could be guessed (it is 256 bits, so this is belt and braces).
 	// Forgot-password is tighter still: each call can cost the relay a delivery, and the
 	// per-address cooldown in the service is the other half of that bound.
-	emailRequestLimiter := limiter.New(limiter.Config{
-		KeyGenerator: clientKey,
-		Max:          5,
-		Expiration:   15 * time.Minute,
-		Storage:      nextLimiterStorage(),
-	})
+	emailRequestLimiter := securityLimiter("email_req", 5, 15*time.Minute, clientKey)
 	r.Post("/email/verify", authLimiter, h.VerifyEmail)
 	r.Post("/password/forgot", emailRequestLimiter, h.ForgotPassword)
 	r.Post("/password/reset", authLimiter, h.ResetPassword)

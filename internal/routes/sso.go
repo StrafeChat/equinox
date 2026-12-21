@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/limiter"
 
 	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
@@ -38,10 +37,8 @@ func setupSSORoutes(d Deps, authGroup fiber.Router, svc auth.Service, h *auth.Ha
 	auth.SetSSOStepUpVerifier(s.VerifyStepUp)
 	h.SetSSOLinkTickets(s.LinkTicketValid)
 
-	ipLimiter := func(max int) fiber.Handler {
-		return limiter.New(limiter.Config{KeyGenerator: clientKey, Max: max, Expiration: time.Minute, LimitReached: rateLimited})
-	}
-	startLimiter, finishLimiter := ipLimiter(20), ipLimiter(10)
+	startLimiter := securityLimiter("sso_start", 20, time.Minute, clientKey)
+	finishLimiter := securityLimiter("sso_finish", 10, time.Minute, clientKey)
 	authGroup.Post("/sso/start", startLimiter, sh.Start)
 	authGroup.Post("/sso/complete", finishLimiter, sh.Complete)
 	authGroup.Post("/sso/register", finishLimiter, sh.Register)

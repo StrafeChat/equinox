@@ -166,6 +166,13 @@ func (s *ScyllaAuthState) ClaimOnce(ctx context.Context, namespace, key string, 
 // Incr atomically increments a TTL-scoped counter using SERIAL CAS and returns
 // the new count. If the entry is absent or expired, it starts at 1 with ttl.
 func (s *ScyllaAuthState) Incr(ctx context.Context, namespace, key string, ttl time.Duration) (int64, error) {
+	n, _, err := s.IncrWithExpiry(ctx, namespace, key, ttl)
+	return n, err
+}
+
+// IncrWithExpiry atomically increments a TTL-scoped counter using SERIAL CAS and
+// returns both the new count and the window's expiration timestamp.
+func (s *ScyllaAuthState) IncrWithExpiry(ctx context.Context, namespace, key string, ttl time.Duration) (int64, time.Time, error) {
 	for attempt := 0; attempt < authStateIncrMaxAttempts; attempt++ {
 		now := s.nowUTC()
 		var count int64
@@ -181,15 +188,15 @@ func (s *ScyllaAuthState) Incr(ctx context.Context, namespace, key string, ttl t
 				namespace, key, []byte{}, newExp, ttlSeconds(ttl),
 			).WithContext(ctx).SerialConsistency(gocql.Serial).MapScanCAS(map[string]interface{}{})
 			if insErr != nil {
-				return 0, insErr
+				return 0, time.Time{}, insErr
 			}
 			if applied {
-				return 1, nil
+				return 1, newExp, nil
 			}
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return 0, time.Time{}, err
 		}
 		if expiresAt.IsZero() || !now.Before(expiresAt) {
 			newExp := now.Add(ttl).UTC().Truncate(time.Millisecond)
@@ -198,10 +205,10 @@ func (s *ScyllaAuthState) Incr(ctx context.Context, namespace, key string, ttl t
 				ttlSeconds(ttl), newExp, namespace, key, count, expiresAt,
 			).WithContext(ctx).SerialConsistency(gocql.Serial).MapScanCAS(map[string]interface{}{})
 			if updErr != nil {
-				return 0, updErr
+				return 0, time.Time{}, updErr
 			}
 			if applied {
-				return 1, nil
+				return 1, newExp, nil
 			}
 			continue
 		}
@@ -213,13 +220,13 @@ func (s *ScyllaAuthState) Incr(ctx context.Context, namespace, key string, ttl t
 			ttlSeconds(rem), next, namespace, key, count, expiresAt,
 		).WithContext(ctx).SerialConsistency(gocql.Serial).MapScanCAS(map[string]interface{}{})
 		if updErr != nil {
-			return 0, updErr
+			return 0, time.Time{}, updErr
 		}
 		if applied {
-			return next, nil
+			return next, expiresAt, nil
 		}
 	}
-	return 0, ErrAuthStateContention
+	return 0, time.Time{}, ErrAuthStateContention
 }
 
 // Del deletes one or more keys in namespace at QUORUM.
