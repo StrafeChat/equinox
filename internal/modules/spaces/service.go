@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -486,23 +487,9 @@ func (s *Service) ListSpaceMemberUserIDsByRoles(ctx context.Context, spaceID int
 	if err != nil {
 		return nil, err
 	}
-	mentionable := make(map[int64]struct{}, len(snap.Roles))
-	for _, r := range snap.Roles {
-		if r.Mentionable {
-			mentionable[r.ID] = struct{}{}
-		}
-	}
 	want := make(map[int64]struct{}, len(roleIDs))
-	for _, rid := range roleIDs {
-		if rid == 0 || rid == snap.EveryoneRoleID {
-			continue
-		}
-		// Respects each role's own "mentionable" setting - a role an admin deliberately
-		// marked as not mentionable shouldn't start notifying its holders just because
-		// someone hand-typed (or an old message contains) its raw <@&roleId> syntax.
-		if _, ok := mentionable[rid]; ok || includeUnmentionable {
-			want[rid] = struct{}{}
-		}
+	for _, rid := range pingableRoles(snap, roleIDs, includeUnmentionable) {
+		want[rid] = struct{}{}
 	}
 	if len(want) == 0 {
 		return nil, nil
@@ -526,6 +513,38 @@ func (s *Service) ListSpaceMemberUserIDsByRoles(ctx context.Context, spaceID int
 		}
 	}
 	return out, nil
+}
+
+// PingableRoles keeps the roles of roleIDs that a mention in this space reaches, in order and
+// once each (see pingableRoles).
+func (s *Service) PingableRoles(ctx context.Context, spaceID int64, roleIDs []int64, includeUnmentionable bool) ([]int64, error) {
+	if len(roleIDs) == 0 {
+		return nil, nil
+	}
+	snap, err := s.permissionSnapshot(ctx, spaceID, 0)
+	if err != nil {
+		return nil, err
+	}
+	return pingableRoles(snap, roleIDs, includeUnmentionable), nil
+}
+
+// pingableRoles drops what is not a role of the space, @everyone's own role, and - unless the
+// sender may ping any role - the ones not marked mentionable, which must not start notifying
+// their holders because someone hand-typed the raw <@&roleId> syntax.
+func pingableRoles(snap *Snapshot, roleIDs []int64, includeUnmentionable bool) []int64 {
+	var out []int64
+	for _, rid := range roleIDs {
+		if rid == 0 || rid == snap.EveryoneRoleID || slices.Contains(out, rid) {
+			continue
+		}
+		for _, r := range snap.Roles {
+			if r.ID == rid && (r.Mentionable || includeUnmentionable) {
+				out = append(out, rid)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // ListSpaceRooms returns rooms in the space (text and voice). User must be a member.

@@ -187,6 +187,10 @@ func (f *fakeAuth) ListSpaceMemberUserIDsByRoles(_ context.Context, _ int64, rol
 	return nil, nil
 }
 
+func (f *fakeAuth) PingableRoles(_ context.Context, _ int64, roleIDs []int64, _ bool) ([]int64, error) {
+	return roleIDs, nil
+}
+
 func (f *fakeAuth) InviteBelongsToSpace(_ context.Context, code string, _ int64) (bool, error) {
 	f.askedInvite = append(f.askedInvite, code)
 	return f.ownInvites[code], nil

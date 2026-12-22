@@ -193,6 +193,9 @@ type SpaceChannelAuth interface {
 	// are not mentionable are skipped unless includeUnmentionable (the sender holds Mention
 	// @everyone, which on Discord also licenses pinging any role).
 	ListSpaceMemberUserIDsByRoles(ctx context.Context, spaceID int64, roleIDs []int64, includeUnmentionable bool) ([]int64, error)
+	// PingableRoles keeps the roles a mention can reach: the space's own, never @everyone's, and
+	// only mentionable ones unless includeUnmentionable (as above).
+	PingableRoles(ctx context.Context, spaceID int64, roleIDs []int64, includeUnmentionable bool) ([]int64, error)
 	// SendPolicy is the space's verification level and automod settings plus the sender's
 	// standing in it, for the gates in automod.go.
 	SendPolicy(ctx context.Context, spaceID, userID int64) (*spaces.SendPolicy, error)
@@ -1072,6 +1075,15 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	}
 	if err := s.enforceAutomod(ctx, userID, room, policy, content, e2eeOff, mentionUserIDs, mentionRoleIDs); err != nil {
 		return nil, err
+	}
+
+	// After automod, whose limit counts what was written. A role the sender may not ping stays in
+	// the text as a name and is no mention, as on Discord: clients highlight the message for a
+	// role's holders by this list, bots act on it, and nobody was notified.
+	if len(mentionRoleIDs) > 0 && room.SpaceID != nil && s.spaceAuth != nil {
+		if pingable, err := s.spaceAuth.PingableRoles(ctx, *room.SpaceID, mentionRoleIDs, canMassMention); err == nil {
+			mentionRoleIDs = pingable
+		}
 	}
 
 	// After automod: answering someone is not the mention spam its limit is about.
