@@ -257,6 +257,7 @@ type SpaceMessageRequest struct {
 	Ciphertext      string                `json:"ciphertext,omitempty"`
 	Plaintext       string                `json:"plaintext,omitempty"`
 	ReplyTo         *MessageRef           `json:"reply_to,omitempty"`
+	ReplyMention    bool                  `json:"reply_mention,omitempty"`
 	Mentions        []string              `json:"mentions,omitempty"`
 	MentionRoles    []string              `json:"mention_roles,omitempty"`
 	MentionEveryone bool                  `json:"mention_everyone,omitempty"`
@@ -1371,6 +1372,8 @@ func (s *Service) CreateRemote(ctx context.Context, origin string, room *rooms.R
 	if in.ReplyToID != nil {
 		r := s.messageRef(ctx, room.ID, int64(*in.ReplyToID))
 		req.ReplyTo = &r
+		// The origin works out whose message it is; one from before this ignores the flag.
+		req.ReplyMention = in.ReplyMention
 	}
 	for _, raw := range in.Mentions {
 		if uid, err := id.Parse(raw); err == nil {
@@ -1860,6 +1863,7 @@ func (h *Handler) SpaceMessageCreate(c fiber.Ctx) error {
 		if rid := h.localMessageID(c, sc, *body.ReplyTo); rid != 0 {
 			r := messages.SnowflakeID(rid)
 			in.ReplyToID = &r
+			in.ReplyMention = body.ReplyMention
 		}
 	}
 	for _, fid := range body.Mentions {

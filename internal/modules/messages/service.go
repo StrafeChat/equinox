@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1071,6 +1072,14 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	}
 	if err := s.enforceAutomod(ctx, userID, room, policy, content, e2eeOff, mentionUserIDs, mentionRoleIDs); err != nil {
 		return nil, err
+	}
+
+	// After automod: answering someone is not the mention spam its limit is about.
+	if in.ReplyMention {
+		target := s.replyPingTarget(ctx, roomID, in.ReplyToID.Int64Ptr())
+		if target != 0 && target != userID && !slices.Contains(mentionUserIDs, target) {
+			mentionUserIDs = append(mentionUserIDs, target)
+		}
 	}
 
 	timing.Mark(ctx, "msg_policy")

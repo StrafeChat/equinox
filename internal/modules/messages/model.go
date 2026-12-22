@@ -211,10 +211,14 @@ type CreateMessageInput struct {
 	Ciphertext     string      `json:"ciphertext"`
 	Plaintext      string      `json:"plaintext,omitempty"`
 	// Accepts "123" (preferred) or 123 - see SnowflakeID.
-	ReplyToID       *SnowflakeID `json:"reply_to_id,omitempty"`
-	Mentions        []string     `json:"mentions,omitempty"`
-	MentionEveryone bool         `json:"mention_everyone,omitempty"`
-	MentionRoles    []string     `json:"mention_roles,omitempty"`
+	ReplyToID *SnowflakeID `json:"reply_to_id,omitempty"`
+	// ReplyMention also mentions the author of the message ReplyToID names, in either kind of
+	// room: the server knows who wrote it without reading either message. Left out, a reply
+	// notifies nobody by itself.
+	ReplyMention    bool     `json:"reply_mention,omitempty"`
+	Mentions        []string `json:"mentions,omitempty"`
+	MentionEveryone bool     `json:"mention_everyone,omitempty"`
+	MentionRoles    []string `json:"mention_roles,omitempty"`
 	// Attachments are ids returned by POST /rooms/:id/attachments, uploaded by this same
 	// user into this same room and not yet used by another message.
 	Attachments []string `json:"attachments,omitempty"`
