@@ -77,6 +77,8 @@ func SetupSpacesRoutes(d Deps) {
 
 	// Public: invite preview and the server widget (no auth)
 	d.App.Get("/spaces/invites/:code", spaceHandler.InvitePreview)
+	// The same, as <meta> tags the web client's nginx puts in the /invite/:code page.
+	d.App.Get("/link-preview/invite/:code", spaceHandler.InviteLinkPreview)
 	d.App.Get("/spaces/:id/widget.json", spaceHandler.Widget)
 
 	r := d.App.Group("/spaces", requireAuth)
