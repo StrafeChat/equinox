@@ -84,6 +84,16 @@ type Repository interface {
 	GetDeviceKeys(ctx context.Context, userID, deviceID int64) (*DeviceKeys, error)
 	ListDeviceKeys(ctx context.Context, userID int64) ([]DeviceKeys, error)
 	DeleteDeviceKeys(ctx context.Context, userID, deviceID int64) error
+	// TouchDevice sets a registered device's last use; a device that is gone stays gone.
+	TouchDevice(ctx context.Context, userID, deviceID int64, at time.Time) error
+	// UsersWithDevicesUnusedSince lists the accounts with a device last used before cutoff.
+	UsersWithDevicesUnusedSince(ctx context.Context, cutoff time.Time) ([]int64, error)
+	// DeleteDeviceIfUnused is DeleteDeviceKeys for a device whose last use is still lastUse. It
+	// reports whether the device was deleted.
+	DeleteDeviceIfUnused(ctx context.Context, userID, deviceID int64, lastUse time.Time) (bool, error)
+	// OldestToDeviceMessage is when the longest-waiting message for a device was queued (ok
+	// false when nothing waits).
+	OldestToDeviceMessage(ctx context.Context, userID, deviceID int64) (at time.Time, ok bool, err error)
 
 	AddOneTimeKeys(ctx context.Context, userID, deviceID int64, keys []OneTimeKey) error
 	// TakeOneTimeKey atomically consumes one non-fallback key if available, falling back
@@ -195,6 +205,67 @@ func (r *repo) DeleteDeviceKeys(ctx context.Context, userID, deviceID int64) err
 	b.Query("DELETE FROM device_one_time_keys WHERE user_id = ? AND device_id = ?", userID, deviceID)
 	b.Query("DELETE FROM to_device_messages WHERE recipient_user_id = ? AND recipient_device_id = ?", userID, deviceID)
 	return r.session.ExecuteBatch(b)
+}
+
+// TouchDevice is conditional because a plain UPDATE creates the row it does not find: it would
+// bring back a device that was just revoked, without its keys.
+func (r *repo) TouchDevice(ctx context.Context, userID, deviceID int64, at time.Time) error {
+	q := r.session.Session.Query(
+		"UPDATE device_keys SET updated_at = ? WHERE user_id = ? AND device_id = ? IF EXISTS",
+		at, userID, deviceID,
+	).WithContext(ctx)
+	defer q.Release()
+	_, err := q.MapScanCAS(map[string]interface{}{})
+	return err
+}
+
+func (r *repo) UsersWithDevicesUnusedSince(ctx context.Context, cutoff time.Time) ([]int64, error) {
+	q := r.session.Session.Query("SELECT user_id, updated_at FROM device_keys").WithContext(ctx).PageSize(1000)
+	defer q.Release()
+	iter := q.Iter()
+	var out []int64
+	var userID int64
+	var updatedAt time.Time
+	for iter.Scan(&userID, &updatedAt) {
+		// A partition's rows come together, so comparing with the last one is enough.
+		if updatedAt.Before(cutoff) && (len(out) == 0 || out[len(out)-1] != userID) {
+			out = append(out, userID)
+		}
+	}
+	return out, iter.Close()
+}
+
+func (r *repo) DeleteDeviceIfUnused(ctx context.Context, userID, deviceID int64, lastUse time.Time) (bool, error) {
+	q := r.session.Session.Query(
+		"DELETE FROM device_keys WHERE user_id = ? AND device_id = ? IF updated_at = ?",
+		userID, deviceID, lastUse,
+	).WithContext(ctx)
+	defer q.Release()
+	if applied, err := q.MapScanCAS(map[string]interface{}{}); err != nil || !applied {
+		return false, err
+	}
+	// The rest of what DeleteDeviceKeys removes. Its own row is already gone, so running it
+	// again would only risk taking one the device published in the meantime.
+	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
+	b.Query("DELETE FROM device_one_time_keys WHERE user_id = ? AND device_id = ?", userID, deviceID)
+	b.Query("DELETE FROM to_device_messages WHERE recipient_user_id = ? AND recipient_device_id = ?", userID, deviceID)
+	return true, r.session.ExecuteBatch(b)
+}
+
+func (r *repo) OldestToDeviceMessage(ctx context.Context, userID, deviceID int64) (time.Time, bool, error) {
+	q := r.session.Session.Query(
+		"SELECT created_at FROM to_device_messages WHERE recipient_user_id = ? AND recipient_device_id = ? LIMIT 1",
+		userID, deviceID,
+	).WithContext(ctx)
+	defer q.Release()
+	var at time.Time
+	if err := q.Scan(&at); err != nil {
+		if err == gocql.ErrNotFound {
+			return time.Time{}, false, nil
+		}
+		return time.Time{}, false, err
+	}
+	return at, !at.IsZero(), nil
 }
 
 func (r *repo) AddOneTimeKeys(ctx context.Context, userID, deviceID int64, keys []OneTimeKey) error {

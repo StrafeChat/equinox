@@ -189,6 +189,8 @@ func SetupDevicesRoutes(d Deps) {
 	rel := newRelationshipChecker(d, roomRepo, spaceSvc, userRepo)
 	devSvc.SetRelationshipChecker(rel)
 
+	devSvc.StartIdleDeviceSweeper(context.Background(), d.Config.Flags.DeviceIdleDays)
+
 	devHandler := devices.NewHandler(devSvc, rel)
 	// Creating or deleting a backup version re-checks the account password: a session token
 	// alone could otherwise point every device's room-key uploads at a key pair of the

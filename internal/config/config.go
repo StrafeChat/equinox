@@ -499,6 +499,21 @@ type FeatureFlags struct {
 	// fetches the template from discord.com (DISCORD_TEMPLATES, on by default). Off, the
 	// instance never contacts Discord for it.
 	DiscordTemplates bool
+	// DeviceIdleDays is how long an encryption device may go unused before it is removed
+	// (DEVICE_IDLE_DAYS, 90 by default, at least 30; 0 keeps every device). See
+	// devices.StartIdleDeviceSweeper.
+	DeviceIdleDays int
+}
+
+// deviceIdleDays keeps a typo ("9") from removing the devices of people on a holiday.
+func deviceIdleDays(n int) int {
+	switch {
+	case n <= 0:
+		return 0
+	case n < 30:
+		return 30
+	}
+	return n
 }
 
 // CaptchaConfig configures the registration challenge. It only matters when
@@ -734,6 +749,7 @@ func Load() (*Config, error) {
 
 			DiscoverFederation:   getEnvBool("DISCOVER_FEDERATION", true),
 			DiscordTemplates:     getEnvBool("DISCORD_TEMPLATES", true),
+			DeviceIdleDays:       deviceIdleDays(getEnvInt("DEVICE_IDLE_DAYS", 90)),
 			BlockDisposableEmail: getEnvBool("EMAIL_BLOCK_DISPOSABLE", true),
 			BlockedEmailDomains:  cleanDomains(getEnvArray("EMAIL_BLOCKED_DOMAINS", nil)),
 		},

@@ -77,6 +77,9 @@ type Features struct {
 	// DiscordTemplates: a space can be created from a Discord server template, which this
 	// instance fetches from discord.com (DISCORD_TEMPLATES).
 	DiscordTemplates Feature `json:"discord_templates"`
+	// DeviceIdleDays is how long an encryption device may go unused before this instance
+	// removes it (DEVICE_IDLE_DAYS). Zero: never.
+	DeviceIdleDays int `json:"device_idle_days"`
 }
 
 // SSOFeature is what a sign-in page needs to show single sign-on. Nothing about the provider
@@ -247,6 +250,7 @@ func (h *Handler) Index(c fiber.Ctx) error {
 			RecentActivity:   Feature{Enabled: true},
 			SSO:              ssoFeature(h.cfg),
 			DiscordTemplates: Feature{Enabled: h.cfg.Flags.DiscordTemplates},
+			DeviceIdleDays:   h.cfg.Flags.DeviceIdleDays,
 		},
 		Services: services(h.cfg),
 		Federation: Federation{
