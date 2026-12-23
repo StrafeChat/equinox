@@ -89,6 +89,8 @@ type messageJob struct {
 	Attachments int     `json:"att,omitempty"`
 	Mentioned   []int64 `json:"mu,omitempty"`
 	Everyone    bool    `json:"me,omitempty"`
+	// Reminder: one the recipient asked for (EnqueueReminder).
+	Reminder bool `json:"rem,omitempty"`
 }
 
 func enqueue(ctx context.Context, rdb *redis.Client, j *job) {
@@ -204,6 +206,24 @@ func EnqueueMessage(ctx context.Context, rdb *redis.Client, m Message, participa
 			ID: m.ID, Sender: m.SenderID, SenderName: m.SenderName, E2EE: m.E2EE, Text: text, Attachments: m.Attachments,
 			Mentioned: mentioned, Everyone: m.Everyone,
 		},
+	})
+}
+
+// EnqueueReminder queues a notification about a message one person asked to be reminded of.
+// They asked, so a muted room, Do Not Disturb and the device's message defaults do not
+// silence it, and it may be their own message.
+func EnqueueReminder(ctx context.Context, rdb *redis.Client, m Message, userID int64) {
+	users := Subscribed(ctx, rdb, []int64{userID}, 0)
+	if len(users) == 0 {
+		return
+	}
+	text := m.Text
+	if m.E2EE {
+		text = ""
+	}
+	enqueue(ctx, rdb, &job{
+		T: TypeMessage, Users: users, Room: m.RoomID, RoomType: m.RoomType, Space: m.SpaceID, TS: time.Now().UnixMilli(),
+		Message: &messageJob{ID: m.ID, Sender: m.SenderID, SenderName: m.SenderName, E2EE: m.E2EE, Text: text, Attachments: m.Attachments, Reminder: true},
 	})
 }
 

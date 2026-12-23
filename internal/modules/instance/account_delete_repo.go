@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/scylladb/gocqlx/v3"
+
+	"github.com/StrafeChat/equinox/internal/modules/saved"
 )
 
 // accountPartitions drops the per-user partitions a deleted account leaves that no module's
@@ -36,6 +38,10 @@ func (r *accountPartitions) DeleteUserPartitions(ctx context.Context, userID int
 		if err := r.session.Session.Query(stmt, userID).WithContext(ctx).Exec(); err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	// What it saved, with the reminders still queued under its id.
+	if err := saved.NewStore(r.session).PurgeUser(ctx, userID); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	return firstErr
 }

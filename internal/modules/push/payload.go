@@ -316,6 +316,7 @@ func (jc *jobCtx) messagePayload(ctx context.Context, recipient int64, preview, 
 		Encrypted: m.E2EE,
 		Attach:    m.Attachments,
 		Mentioned: mentioned,
+		Reminder:  m.Reminder,
 	}
 	if jc.room.SpaceID != 0 {
 		p.SpaceID = formatID(jc.room.SpaceID)

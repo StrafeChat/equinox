@@ -289,14 +289,14 @@ func (s *Service) deliverTo(ctx context.Context, jc *jobCtx, userID int64) {
 			spaceDefaultMentionsOnly: jc.space != nil && jc.space.DefaultMentionsOnly,
 			mentioned:                jc.mentions(userID), now: s.now(),
 		}
-		if !dec.recipientWants() {
+		if !j.Message.Reminder && !dec.recipientWants() {
 			return
 		}
 		sent := false
 		for i := range subs {
 			sub := &subs[i]
 			dec.prefs = sub.Prefs()
-			if !dec.notify() {
+			if !j.Message.Reminder && !dec.notify() {
 				continue
 			}
 			payload, err := jc.messagePayload(ctx, userID, dec.prefs.Preview, dec.mentioned)

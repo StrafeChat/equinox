@@ -300,6 +300,11 @@ Go identifiers, error strings, docs:
   outlast the membership but go with the account (`PurgeAccountNotes`, through
   `space_member_notes_by_user`) and with the space. No event carries them, the audit log records
   that one was added or deleted but never its text, and a mirror stores none.
+- **Saved messages and reminders (`internal/modules/saved`)** hold only which message, never its
+  text: clients read it through the message route, so permissions, the origin and encryption
+  apply as ever. Reminders wait in hourly buckets (`saved_message_reminders`); one API replica
+  sweeps them and `Store.Fire` (a conditional update) makes each go off once. The push is a
+  `msg` payload marked `rem`, which apps that do not know the flag still show and open.
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code

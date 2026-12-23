@@ -46,6 +46,8 @@ func SetupMessagesRoutes(d Deps) {
 	// Room webhooks post through this messages service (its federator and thread hooks).
 	registerWebhookRoutes(d, requireAuth, msgSvc, roomRepo, spaceSvc, userRepo)
 
+	registerSavedRoutes(d, requireAuth, msgSvc)
+
 	r := d.App.Group("/rooms", requireAuth)
 	// Uploads are the one message action that costs disk: cap them per account so a flood
 	// cannot fill storage (unclaimed uploads are also swept, see messages/orphans.go).

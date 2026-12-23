@@ -378,3 +378,25 @@ func TestBookkeepingOnlyRowIsDropped(t *testing.T) {
 		t.Error("keyless row not cleaned up")
 	}
 }
+
+// A reminder is something the person asked for: a muted room, Do Not Disturb and "nothing
+// from spaces" do not silence it, but losing sight of the room does.
+func TestProcessReminder(t *testing.T) {
+	w := newWorld(t)
+	w.dir.users[bob].Status = "dnd"
+	w.repo.update(bob, bob*10, func(s *Subscription) { s.PrefSpace = ModeNone })
+	job := func(room, sender int64, users ...int64) *job {
+		j := msgJob(room, roomTypeSpaceText, "water the plants", false, users, nil)
+		j.Message.Reminder, j.Message.Sender = true, sender
+		return j
+	}
+	w.svc.process(context.Background(), job(channelID, bob, bob)) // his own message
+	w.svc.process(context.Background(), job(privateChannel, alice, dave))
+	got := w.received(t)
+	if len(got[bob]) != 1 || !got[bob][0].Reminder || got[bob][0].Body != "water the plants" || got[bob][0].MessageID != "999" {
+		t.Errorf("bob got %+v", got[bob])
+	}
+	if len(got[dave]) != 0 {
+		t.Errorf("reminded about a room dave cannot see: %+v", got[dave])
+	}
+}

@@ -214,5 +214,8 @@ type Payload struct {
 	Body       string  `json:"b,omitempty"`
 	Attach     int     `json:"att,omitempty"`
 	Mentioned  bool    `json:"m,omitempty"`
-	Video      bool    `json:"vid,omitempty"`
+	// Reminder: the person asked to be reminded of this (possibly old) message. An app that
+	// does not know the field shows it as the message, which still opens the right place.
+	Reminder bool `json:"rem,omitempty"`
+	Video    bool `json:"vid,omitempty"`
 }

@@ -15,11 +15,43 @@ func (s *Service) pushMessage(ctx context.Context, room *rooms.Room, m *Message,
 	if s.redis == nil || m.SystemType != "" {
 		return
 	}
+	ev := pushEvent(room, m)
+	ev.Attachments, ev.Mentioned, ev.Everyone = attachments, mentioned, everyone
+	push.EnqueueMessage(ctx, s.redis, ev, participants)
+}
+
+// PushReminder notifies a person's own devices about a message they asked to be reminded of
+// (the saved module), if they can still read it.
+func (s *Service) PushReminder(ctx context.Context, userID, roomID, msgID int64) error {
+	if s.redis == nil || len(push.Subscribed(ctx, s.redis, []int64{userID}, 0)) == 0 {
+		return nil
+	}
+	m, _, err := s.Get(ctx, userID, roomID, msgID)
+	if err != nil {
+		return err
+	}
+	room, err := s.rooms.GetByID(ctx, roomID)
+	if err != nil || room == nil {
+		return err
+	}
+	ev := pushEvent(room, m)
+	ev.Attachments = len(m.Attachments())
+	push.EnqueueReminder(ctx, s.redis, ev, userID)
+	return nil
+}
+
+// CheckReadable errors unless the message exists and userID may read it.
+func (s *Service) CheckReadable(ctx context.Context, userID, roomID, msgID int64) error {
+	_, _, err := s.Get(ctx, userID, roomID, msgID)
+	return err
+}
+
+// pushEvent is a message as the push queue takes it, without whom it notifies.
+func pushEvent(room *rooms.Room, m *Message) push.Message {
 	e2ee := !roomE2EEOff(room)
 	ev := push.Message{
 		RoomID: room.ID, RoomType: room.Type, E2EE: e2ee,
-		ID: m.ID, SenderID: m.SenderID, Attachments: attachments,
-		Mentioned: mentioned, Everyone: everyone, CreatedAt: m.CreatedAt,
+		ID: m.ID, SenderID: m.SenderID, CreatedAt: m.CreatedAt,
 	}
 	if room.SpaceID != nil {
 		ev.SpaceID = *room.SpaceID
@@ -40,7 +72,7 @@ func (s *Service) pushMessage(ctx context.Context, room *rooms.Room, m *Message,
 			ev.Text = embedPushText(m.Embeds())
 		}
 	}
-	push.EnqueueMessage(ctx, s.redis, ev, participants)
+	return ev
 }
 
 // pushFederated is pushMessage for a message relayed from another instance: the room is

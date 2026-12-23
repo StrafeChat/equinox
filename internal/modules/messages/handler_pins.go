@@ -68,6 +68,12 @@ func (h *Handler) ListPins(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"items": items, "has_more": false})
 }
 
+// ReadError answers a refusal to read a message, for a module that checks one through this
+// one (Service.CheckReadable).
+func ReadError(c fiber.Ctx, err error) error {
+	return pinError(c, err, 0, "missing permission to read this channel")
+}
+
 func pinError(c fiber.Ctx, err error, roomID int64, forbidden string) error {
 	if res, ok := originError(c, err); ok {
 		return res
