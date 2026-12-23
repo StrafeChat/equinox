@@ -163,8 +163,8 @@ type Repository interface {
 	CreateInvite(ctx context.Context, inv *SpaceInvite) error
 	GetInviteByCode(ctx context.Context, code string) (*SpaceInvite, error)
 	ListInvites(ctx context.Context, spaceID int64) ([]SpaceInvite, error)
-	// SetInviteUses writes the use counter to both invite tables.
-	SetInviteUses(ctx context.Context, spaceID int64, code string, uses int) error
+	// TakeInviteUse succeeds only if this invite still has the observed use count.
+	TakeInviteUse(ctx context.Context, inv *SpaceInvite) (bool, error)
 	DeleteInvite(ctx context.Context, spaceID int64, code string) error
 	// ClaimVanityCode claims a vanity code for a space with a lightweight transaction;
 	// applied is false when another space already owns it.
@@ -499,11 +499,25 @@ func (r *repo) ListInvites(ctx context.Context, spaceID int64) ([]SpaceInvite, e
 	return out, nil
 }
 
-func (r *repo) SetInviteUses(ctx context.Context, spaceID int64, code string, uses int) error {
-	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
-	b.Query("UPDATE space_invite_by_code SET current_uses = ? WHERE code = ?", uses, code)
-	b.Query("UPDATE space_invites SET current_uses = ? WHERE space_id = ? AND code = ?", uses, spaceID, code)
-	return r.session.ExecuteBatch(b)
+// The code row decides admission. A delayed write to the listing must
+// neither lower its count nor recreate a revoked invite.
+func (r *repo) TakeInviteUse(ctx context.Context, inv *SpaceInvite) (bool, error) {
+	next := inv.CurrentUses + 1
+	applied, err := r.session.Query(`UPDATE space_invite_by_code SET current_uses = ? WHERE code = ?
+    IF space_id = ? AND created_at = ? AND current_uses = ?`, nil).
+		WithContext(ctx).Bind(next, inv.Code, inv.SpaceID, inv.CreatedAt, inv.CurrentUses).ExecCASRelease()
+	if err != nil || !applied {
+		return false, err
+	}
+	if inv.MaxUses > 0 && next >= inv.MaxUses {
+		// The conditional increment already exhausted it, even if cleanup fails.
+		_ = r.DeleteInvite(ctx, inv.SpaceID, inv.Code)
+	} else {
+		_, _ = r.session.Query(`UPDATE space_invites SET current_uses = ? WHERE space_id = ? AND code = ?
+        IF created_at = ? AND current_uses < ?`, nil).
+			WithContext(ctx).Bind(next, inv.SpaceID, inv.Code, inv.CreatedAt, next).ExecCASRelease()
+	}
+	return true, nil
 }
 
 func (r *repo) DeleteInvite(ctx context.Context, spaceID int64, code string) error {

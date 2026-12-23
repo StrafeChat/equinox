@@ -199,9 +199,7 @@ func (s *Service) DeleteInvite(ctx context.Context, actorID, spaceID int64, code
 	return nil
 }
 
-// consumeInvite validates an invite for a join and records the use. Returns the invite
-// (for the space id) or ErrInviteNotFound when it is missing, expired or used up.
-func (s *Service) consumeInvite(ctx context.Context, code string, countUse bool) (*SpaceInvite, error) {
+func (s *Service) liveInvite(ctx context.Context, code string) (*SpaceInvite, error) {
 	if code == "" {
 		return nil, ErrInviteNotFound
 	}
@@ -217,14 +215,28 @@ func (s *Service) consumeInvite(ctx context.Context, code string, countUse bool)
 		_ = s.repo.DeleteInvite(ctx, inv.SpaceID, inv.Code)
 		return nil, ErrInviteNotFound
 	}
-	if countUse {
-		inv.CurrentUses++
-		if inv.Exhausted() {
-			// Last use: the invite is gone for everyone else, like Discord.
-			_ = s.repo.DeleteInvite(ctx, inv.SpaceID, inv.Code)
-		} else {
-			_ = s.repo.SetInviteUses(ctx, inv.SpaceID, inv.Code, inv.CurrentUses)
-		}
-	}
 	return inv, nil
+}
+
+// A lost race on a multi-use code can leave more uses. Retry only for the
+// same invite, so a replacement can never admit someone to the original space.
+func (s *Service) consumeInvite(ctx context.Context, inv *SpaceInvite) error {
+	for attempt := 0; attempt < 5; attempt++ {
+		if inv.Expired(time.Now().UTC()) || inv.Exhausted() {
+			return ErrInviteNotFound
+		}
+		applied, err := s.repo.TakeInviteUse(ctx, inv)
+		if err != nil || applied {
+			return err
+		}
+		current, err := s.repo.GetInviteByCode(ctx, inv.Code)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.SpaceID != inv.SpaceID || !current.CreatedAt.Equal(inv.CreatedAt) {
+			return ErrInviteNotFound
+		}
+		inv = current
+	}
+	return ErrInviteNotFound
 }

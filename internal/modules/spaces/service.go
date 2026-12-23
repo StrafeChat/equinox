@@ -895,10 +895,8 @@ func (s *Service) JoinByInvite(ctx context.Context, actorID int64, raw string) (
 	}
 	inv, err := s.hostedInvite(ctx, code)
 	var spaceID int64
-	inviteCode := ""
 	if err == nil {
 		spaceID = inv.SpaceID
-		inviteCode = inv.Code
 	} else if errors.Is(err, ErrInviteNotFound) {
 		// A vanity link joins the same way but has no use limit and no invite row to count.
 		vid, ok, verr := s.hostedVanity(ctx, code)
@@ -930,14 +928,16 @@ func (s *Service) JoinByInvite(ctx context.Context, actorID int64, raw string) (
 		if err != nil {
 			return nil, err
 		}
-		if err := s.addMember(ctx, spRow, actorID, []int64{eid}); err != nil {
-			return nil, err
-		}
-		// Only a join that actually added someone counts against the invite.
-		if inviteCode != "" {
-			if _, err := s.consumeInvite(ctx, inviteCode, true); err != nil && !errors.Is(err, ErrInviteNotFound) {
+		// Claim before writing membership or publishing access. A vanity link
+		// has no invite row. Never refund an ambiguous membership write: a
+		// timed-out batch may still commit.
+		if inv != nil {
+			if err := s.consumeInvite(ctx, inv); err != nil {
 				return nil, err
 			}
+		}
+		if err := s.addMember(ctx, spRow, actorID, []int64{eid}); err != nil {
+			return nil, err
 		}
 	}
 	space, err := s.repo.GetByID(ctx, spaceID)
@@ -955,7 +955,7 @@ func (s *Service) JoinByInvite(ctx context.Context, actorID int64, raw string) (
 // anyone, so a code stored for a mirror (a mirror's widget once minted them) leads nowhere:
 // redeeming it would add a member the origin never heard of, past its bans.
 func (s *Service) hostedInvite(ctx context.Context, code string) (*SpaceInvite, error) {
-	inv, err := s.consumeInvite(ctx, code, false)
+	inv, err := s.liveInvite(ctx, code)
 	if err != nil {
 		return nil, err
 	}
