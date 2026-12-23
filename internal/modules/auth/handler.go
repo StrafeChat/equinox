@@ -207,6 +207,8 @@ func (h *Handler) Register(c fiber.Ctx) error {
 			return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "invite_invalid"})
 		case ErrEmailInUse:
 			return c.Status(http.StatusConflict).JSON(fiber.Map{"error": "email already in use"})
+		case ErrBirthdate:
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "invalid_date_of_birth"})
 		case ErrInvalidEmail:
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "invalid_email"})
 		case ErrDisposableEmail:

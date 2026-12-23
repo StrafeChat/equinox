@@ -28,6 +28,7 @@ var (
 	ErrDisposableEmail    = errors.New("disposable email addresses cannot be used here - use a permanent address")
 	ErrWeakPassword       = errors.New("password does not meet requirements")
 	ErrPasswordTooLong    = errors.New("password must be at most 72 bytes")
+	ErrBirthdate          = errors.New("a valid date of birth is required, and you must be at least 13")
 	ErrInvalidUsername    = errors.New("username must be 2-32 letters, digits, '_', '.' or '-'")
 	ErrUsernameTaken      = errors.New("username already taken")
 	ErrInvalidCredentials = errors.New("invalid email or password")
@@ -169,6 +170,13 @@ func (s *service) register(ctx context.Context, in RegisterInput, external bool)
 	if s.cfg.Flags.InviteOnly && s.gate == nil && !external {
 		return nil, ErrInviteOnly
 	}
+
+	if !ValidRegistrationBirthdate(in.DateOfBirth, time.Now()) {
+		return nil, ErrBirthdate
+	}
+	// Keep only the stated day, independent of the sender's time or UTC offset.
+	y, month, day := in.DateOfBirth.Date()
+	in.DateOfBirth = time.Date(y, month, day, 0, 0, 0, 0, time.UTC)
 
 	// zog checked the shape; NormalizeEmail is the one validator every claim of an
 	// address goes through (it also refuses forms zog lets past, like a trailing dot).

@@ -48,7 +48,7 @@ var (
 	ErrUnlinkRequired   = errors.New("single sign-on is the only way to sign in here, so it can't be disconnected")
 	ErrUnlinkNoPassword = errors.New("this account has no password, so single sign-on is its only way in: it can't be disconnected")
 	ErrTicketInvalid    = errors.New("this step has expired, start again")
-	ErrBirthdate        = errors.New("a valid date of birth is required, and you must be at least 13")
+	ErrBirthdate        = auth.ErrBirthdate
 )
 
 const (
@@ -56,7 +56,6 @@ const (
 	ticketTTL       = 15 * time.Minute
 	stepUpTTL       = 5 * time.Minute
 	reauthMaxAge    = 10 * time.Minute
-	minAge          = 13
 	clientWeb       = "web"
 	clientMobile    = "mobile"
 	clientDesktop   = "desktop"
@@ -564,7 +563,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput, ip, userAgent 
 	if !s.cfg.AutoRegister {
 		return nil, ErrNoAccount
 	}
-	if !oldEnough(in.DateOfBirth, s.now()) {
+	if !auth.ValidRegistrationBirthdate(in.DateOfBirth, s.now()) {
 		return nil, ErrBirthdate
 	}
 	tk, err := s.readTicket(ctx, regKeyPrefix, in.Ticket, false)
@@ -709,15 +708,6 @@ func domainAllowed(email string, allowed []string) bool {
 		}
 	}
 	return false
-}
-
-func oldEnough(dob, now time.Time) bool {
-	if dob.IsZero() || dob.After(now) || dob.Year() < 1900 {
-		return false
-	}
-	y, m, d := now.Date()
-	cutoff := time.Date(y-minAge, m, d, 23, 59, 59, 0, time.UTC)
-	return !dob.After(cutoff)
 }
 
 func randomHex(n int) string {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"time"
 
 	z "github.com/Oudwins/zog"
 	"github.com/Oudwins/zog/parsers/zjson"
@@ -19,13 +20,24 @@ var registerSchema = z.Struct(z.Shape{
 	"Email":       z.String().Trim().Email(z.Message("email must be valid")).Required(z.Message("email is required")),
 	"Username":    z.String().Trim().Min(2, z.Message("username must be at least 2 characters")).Max(32, z.Message("username must be at most 32 characters")).Required(z.Message("username is required")),
 	"Password":    z.String().Min(8, z.Message("password must be at least 8 characters")).Required(z.Message("password is required")),
-	"DateOfBirth": z.Time().Optional(),
+	"DateOfBirth": z.Time().Required(z.Message("date of birth is required")),
 	// Optional here: whether a token is actually required depends on instance config, so
 	// the handler decides and can return a captcha-specific error rather than "validation failed".
 	"CaptchaToken": z.String().Optional(),
 	// Same reasoning as CaptchaToken: whether it is required depends on instance config.
 	"Invite": z.String().Trim().Max(64, z.Message("invite code is too long")).Optional(),
 })
+
+// ValidRegistrationBirthdate checks the supplied calendar date against today's
+// UTC date. Compare anniversaries so a February 29 cutoff never rolls over
+// and admits someone born on March 1 a day early.
+func ValidRegistrationBirthdate(dob, now time.Time) bool {
+	y, m, d := dob.Date()
+	if y < 1900 {
+		return false
+	}
+	return !time.Date(y+13, m, d, 0, 0, 0, 0, time.UTC).After(now)
+}
 
 func ParseLoginBody(body []byte, out *LoginInput) z.ZogIssueList {
 	return loginSchema.Parse(zjson.Decode(bytes.NewReader(body)), out)

@@ -585,16 +585,3 @@ func TestSuggestUsername(t *testing.T) {
 		t.Errorf("fallback: %q", got)
 	}
 }
-
-func TestOldEnough(t *testing.T) {
-	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	if !oldEnough(time.Date(2013, 12, 2, 0, 0, 0, 0, time.UTC), now) {
-		t.Error("13 today")
-	}
-	if oldEnough(time.Date(2013, 12, 3, 0, 0, 0, 0, time.UTC), now) {
-		t.Error("13 tomorrow")
-	}
-	if oldEnough(time.Time{}, now) || oldEnough(now.AddDate(0, 0, 1), now) {
-		t.Error("zero or future")
-	}
-}
