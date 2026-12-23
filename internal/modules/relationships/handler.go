@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -247,8 +248,7 @@ func (h *Handler) Patch(c fiber.Ctx) error {
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid json"})
 		}
 		if in.Nickname != nil {
-			s := *in.Nickname
-			if len(s) > 32 {
+			if utf8.RuneCountInString(*in.Nickname) > 32 {
 				return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "nickname must be 0-32 characters"})
 			}
 			nickname = in.Nickname

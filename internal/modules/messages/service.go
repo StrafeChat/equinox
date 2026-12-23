@@ -1329,6 +1329,16 @@ func (s *Service) ListAroundWithReactions(ctx context.Context, userID, roomID, a
 	if origin := s.remoteOrigin(ctx, room); origin != "" {
 		msgs, reactions, rerr := s.federator.ListAroundRemote(ctx, origin, room, userID, aroundID, limit)
 		if rerr == nil {
+			// Older origins can return 101 rows for limit=1. Keep the window
+			// centred on the target even when it is missing or near an edge.
+			if len(msgs) > limit {
+				i := 0
+				for i < len(msgs) && msgs[i].ID < aroundID {
+					i++
+				}
+				start := min(max(i-limit/2, 0), len(msgs)-limit)
+				msgs = msgs[start : start+limit]
+			}
 			return msgs, reactions, nil
 		}
 		if !originDown(rerr) {
@@ -1336,23 +1346,32 @@ func (s *Service) ListAroundWithReactions(ctx context.Context, userID, roomID, a
 		}
 		logger.Warn("messages", "history around %d for room %d from %s: %v (serving the local copy)", aroundID, roomID, origin, rerr)
 	}
-	half := limit / 2
-	older, err := s.repo.List(ctx, roomID, &aroundID, half) // newest-first, closest to target first
+	// Reserve a place for the target only if it exists. A zero repository limit
+	// means "use the default page size", so skip empty sides entirely.
+	target, err := s.repo.GetByID(ctx, roomID, aroundID)
 	if err != nil {
 		return nil, nil, err
 	}
-	newer, err := s.repo.ListAfter(ctx, roomID, aroundID, half) // oldest-first
-	if err != nil {
-		return nil, nil, err
+	combined := make([]Message, 0, limit)
+	if half := limit / 2; half > 0 {
+		older, err := s.repo.List(ctx, roomID, &aroundID, half)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := len(older) - 1; i >= 0; i-- {
+			combined = append(combined, older[i])
+		}
 	}
-	combined := make([]Message, 0, len(older)+len(newer)+1)
-	for i := len(older) - 1; i >= 0; i-- { // reverse the older half into ascending order
-		combined = append(combined, older[i])
-	}
-	if target, terr := s.repo.GetByID(ctx, roomID, aroundID); terr == nil && target != nil && (target.DeletedAt == nil || target.DeletedAt.IsZero()) {
+	if target != nil && (target.DeletedAt == nil || target.DeletedAt.IsZero()) {
 		combined = append(combined, *target)
 	}
-	combined = append(combined, newer...)
+	if remaining := limit - len(combined); remaining > 0 {
+		newer, err := s.repo.ListAfter(ctx, roomID, aroundID, remaining)
+		if err != nil {
+			return nil, nil, err
+		}
+		combined = append(combined, newer...)
+	}
 	return combined, s.reactionsFor(ctx, roomID, combined, userID), nil
 }
 
