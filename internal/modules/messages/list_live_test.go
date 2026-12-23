@@ -49,7 +49,7 @@ func liveMessages(t *testing.T) (*repo, gocqlx.Session) {
 			mention_roles set<bigint>, system_type text, system_payload text, attachments text,
 			embeds text, created_at timestamp, updated_at timestamp, deleted_at timestamp,
 			pinned_at timestamp, pinned_by bigint, thread_id bigint, webhook_id bigint, masquerade text,
-			flags int, reference text, snapshot text,
+			flags int, reference text, snapshot text, interaction text,
 			PRIMARY KEY (room_id, id)
 		) WITH CLUSTERING ORDER BY (id DESC) AND caching = {'keys': 'ALL', 'rows_per_partition': 'ALL'}`,
 	} {
@@ -112,7 +112,7 @@ func TestLiveHistoryAfterDeletingTheNewestMessage(t *testing.T) {
 	for round := 0; round < 3; round++ {
 		start := post()
 		mid := post()
-		if err := r.SoftDelete(ctx, room, mid); err != nil {
+		if _, err := r.SoftDelete(ctx, room, mid); err != nil {
 			t.Fatal(err)
 		}
 		// What Service.Delete does when the deleted message was the room's newest.
@@ -149,7 +149,7 @@ func TestLiveListAfterWindows(t *testing.T) {
 			t.Fatal(err)
 		}
 		if deleted {
-			if err := r.SoftDelete(ctx, room, id); err != nil {
+			if _, err := r.SoftDelete(ctx, room, id); err != nil {
 				t.Fatal(err)
 			}
 			return
@@ -192,4 +192,61 @@ func tabletsClause() string {
 		return ""
 	}
 	return " AND tablets = {'enabled': false}"
+}
+
+// Two requests can read the same message or reaction before either reaches
+// Scylla. Only the conditional write winner can publish or change counters.
+func TestLiveMutationWinners(t *testing.T) {
+	r, session := liveMessages(t)
+	ctx := t.Context()
+	if err := session.ExecStmt(`CREATE TABLE message_reactions (room_id bigint, message_id bigint, emoji text, user_id bigint, created_at timestamp, PRIMARY KEY ((room_id,message_id),emoji,user_id))`); err != nil {
+		t.Fatal(err)
+	}
+	m := &Message{RoomID: 7, ID: 9, SenderID: 11, Plaintext: "original"}
+	if err := r.Create(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AddReaction(ctx, 7, 9, 11, "👍"); err != nil {
+		t.Fatal(err)
+	}
+	for name, remove := range map[string]func() (bool, error){
+		"message":  func() (bool, error) { return r.SoftDelete(ctx, 7, 9) },
+		"reaction": func() (bool, error) { return r.RemoveReaction(ctx, 7, 9, 11, "👍") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			type result struct {
+				won bool
+				err error
+			}
+			done := make(chan result, 2)
+			for range 2 {
+				go func() { won, err := remove(); done <- result{won, err} }()
+			}
+			winners := 0
+			for range 2 {
+				res := <-done
+				if res.err != nil {
+					t.Error(res.err)
+				}
+				if res.won {
+					winners++
+				}
+			}
+			if winners != 1 {
+				t.Errorf("got %d successful mutations", winners)
+			}
+		})
+	}
+	if err := r.UpdateWebhookMessage(ctx, m); err != ErrMessageNotFound {
+		t.Errorf("stale webhook edit: %v", err)
+	}
+	if changed, err := r.updateLive(ctx, []string{"plaintext"}, "stale", int64(7), int64(9)); err != nil || changed {
+		t.Errorf("stale edit applied=%v err=%v", changed, err)
+	}
+	if changed, err := r.SoftDelete(ctx, 7, 10); err != nil || changed {
+		t.Errorf("absent message applied=%v err=%v", changed, err)
+	}
+	if got, err := r.GetByID(ctx, 7, 9); err != nil || got == nil || got.DeletedAt == nil || got.Plaintext != "" {
+		t.Fatalf("scrubbed row: %+v, %v", got, err)
+	}
 }

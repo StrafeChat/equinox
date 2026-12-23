@@ -400,8 +400,12 @@ func (s *Service) ReactAsPuppet(ctx context.Context, roomID, msgID int64, p Pupp
 	event := "MESSAGE_REACTION_ADD"
 	if remove {
 		event = "MESSAGE_REACTION_REMOVE"
-		if err := s.repo.RemoveReaction(ctx, roomID, msgID, p.PuppetID, emoji); err != nil {
+		removed, err := s.repo.RemoveReaction(ctx, roomID, msgID, p.PuppetID, emoji)
+		if err != nil {
 			return nil, err
+		}
+		if !removed {
+			return s.Reactions(ctx, p.PuppetID, roomID, msgID)
 		}
 	} else {
 		existing, added, err := s.addReactionRow(ctx, roomID, msgID, p.PuppetID, emoji, nil)
@@ -439,7 +443,7 @@ func (s *Service) ReactAsPuppetFederated(ctx context.Context, roomID, msgID int6
 	event := "MESSAGE_REACTION_ADD"
 	if remove {
 		event = "MESSAGE_REACTION_REMOVE"
-		if err := s.repo.RemoveReaction(ctx, roomID, msgID, p.PuppetID, emoji); err != nil {
+		if removed, err := s.repo.RemoveReaction(ctx, roomID, msgID, p.PuppetID, emoji); err != nil || !removed {
 			return err
 		}
 	} else {

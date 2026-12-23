@@ -94,7 +94,7 @@ func TestLiveGatewayRecoveryAtomicMarkersAndCAS(t *testing.T) {
 	if _, err := ReconcileGatewayRoom(ctx, session, 900, 1, func() error { t.Fatal("over-bound scan published"); return nil }); err == nil {
 		t.Fatal("scan limit ignored")
 	}
-	if err := r.SoftDelete(ctx, 900, 901); err != nil {
+	if _, err := r.SoftDelete(ctx, 900, 901); err != nil {
 		t.Fatal(err)
 	}
 	deleted, err := r.GetByID(ctx, 900, 901)

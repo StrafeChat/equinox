@@ -133,10 +133,9 @@ func (r *repo) AddReaction(ctx context.Context, roomID, messageID, userID int64,
 	}).ExecRelease()
 }
 
-func (r *repo) RemoveReaction(ctx context.Context, roomID, messageID, userID int64, emoji string) error {
-	stmt, names := reactionsTable.Delete()
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	return q.Bind(roomID, messageID, emoji, userID).ExecRelease()
+func (r *repo) RemoveReaction(ctx context.Context, roomID, messageID, userID int64, emoji string) (bool, error) {
+	stmt, _ := reactionsTable.Delete()
+	return r.session.Session.Query(stmt+" IF EXISTS", roomID, messageID, emoji, userID).WithContext(ctx).MapScanCAS(map[string]any{})
 }
 
 // ListReactions returns every reaction on one message - a single-partition read.

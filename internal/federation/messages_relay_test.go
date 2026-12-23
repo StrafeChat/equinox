@@ -453,9 +453,12 @@ func (m *memMessages) Create(ctx context.Context, msg *messages.Message) error {
 	return m.Insert(ctx, msg)
 }
 
-func (m *memMessages) SoftDelete(_ context.Context, _, msgID int64) error {
+func (m *memMessages) SoftDelete(_ context.Context, _, msgID int64) (bool, error) {
+	if slices.Contains(m.softDeleted, msgID) {
+		return false, nil
+	}
 	m.softDeleted = append(m.softDeleted, msgID)
-	return nil
+	return true, nil
 }
 
 func (m *memMessages) Update(_ context.Context, _, msgID int64, _, _ string, _ *string) (*messages.Message, error) {

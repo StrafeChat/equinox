@@ -42,9 +42,12 @@ func (r *whRepo) UpdateWebhookMessage(_ context.Context, m *Message) error {
 	return nil
 }
 
-func (r *whRepo) SoftDelete(_ context.Context, _, msgID int64) error {
+func (r *whRepo) SoftDelete(_ context.Context, _, msgID int64) (bool, error) {
+	if slices.Contains(r.deleted, msgID) {
+		return false, nil
+	}
 	r.deleted = append(r.deleted, msgID)
-	return nil
+	return true, nil
 }
 
 func (r *whRepo) GetAttachment(_ context.Context, _, aid int64) (*AttachmentRow, error) {

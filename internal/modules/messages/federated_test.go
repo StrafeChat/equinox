@@ -84,9 +84,12 @@ func (f *fakeMessages) Insert(_ context.Context, m *Message) error {
 	return nil
 }
 
-func (f *fakeMessages) SoftDelete(_ context.Context, _, msgID int64) error {
+func (f *fakeMessages) SoftDelete(_ context.Context, _, msgID int64) (bool, error) {
+	if slices.Contains(f.softDeleted, msgID) {
+		return false, nil
+	}
 	f.softDeleted = append(f.softDeleted, msgID)
-	return nil
+	return true, nil
 }
 
 func (f *fakeMessages) GetAttachment(_ context.Context, _, attachmentID int64) (*AttachmentRow, error) {

@@ -41,7 +41,8 @@ type Repository interface {
 	// ReplaceEmbeds rewrites the stored embeds only while they are still from, and is not an
 	// edit (updated_at stays): the sizes the image proxy learned, written in the background.
 	ReplaceEmbeds(ctx context.Context, roomID, msgID int64, from, to string) (bool, error)
-	SoftDelete(ctx context.Context, roomID, msgID int64) error
+	// SoftDelete and RemoveReaction report whether this call removed a live row.
+	SoftDelete(ctx context.Context, roomID, msgID int64) (bool, error)
 
 	CreateAttachment(ctx context.Context, a *AttachmentRow) error
 	GetAttachment(ctx context.Context, roomID, attachmentID int64) (*AttachmentRow, error)
@@ -50,7 +51,7 @@ type Repository interface {
 	DeleteAttachment(ctx context.Context, roomID, attachmentID int64) error
 
 	AddReaction(ctx context.Context, roomID, messageID, userID int64, emoji string) error
-	RemoveReaction(ctx context.Context, roomID, messageID, userID int64, emoji string) error
+	RemoveReaction(ctx context.Context, roomID, messageID, userID int64, emoji string) (bool, error)
 	ListReactions(ctx context.Context, roomID, messageID int64) ([]Reaction, error)
 	// ListReactionsForMessages batches the per-message reads a page of history needs.
 	ListReactionsForMessages(ctx context.Context, roomID int64, messageIDs []int64) (map[int64][]Reaction, error)
@@ -258,6 +259,14 @@ func (r *repo) window(ctx context.Context, roomID, lo, hi int64, most int) ([]Me
 	return rows, false, nil
 }
 
+// updateLive serializes edits with the content scrub. Only the delete that
+// wins this condition may roll back mentions, thread counts and other effects.
+// Requiring a sender also prevents an update from creating an absent row.
+func (r *repo) updateLive(ctx context.Context, cols []string, values ...any) (bool, error) {
+	stmt, _ := messagesTable.Update(cols...)
+	return r.session.Session.Query(stmt+" IF deleted_at = null AND sender_id != null", values...).WithContext(ctx).MapScanCAS(map[string]any{})
+}
+
 // Update writes exactly one of ciphertext/plaintext (the other passed as ""), matching
 // whichever the room's E2EE setting dictates. Previously this always wrote `ciphertext`
 // regardless of the room's setting, so editing was effectively broken for plaintext rooms.
@@ -290,9 +299,7 @@ func (r *repo) Update(ctx context.Context, roomID, msgID int64, ciphertext, plai
 		values = append(values, gatewayWriteRevision(ctx))
 	}
 	values = append(values, roomID, msgID)
-	stmt, names := messagesTable.Update(cols...)
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	if err := q.Bind(values...).ExecRelease(); err != nil {
+	if applied, err := r.updateLive(ctx, cols, values...); err != nil || !applied {
 		return nil, err
 	}
 	if r.gatewayRecovery {
@@ -325,7 +332,7 @@ func (r *repo) ReplaceEmbeds(ctx context.Context, roomID, msgID int64, from, to 
 // SoftDelete marks a message deleted AND scrubs its content columns - previously only
 // `deleted_at` was set, so "deleted" messages (including full plaintext content in
 // non-E2EE rooms) remained fully recoverable from Scylla indefinitely.
-func (r *repo) SoftDelete(ctx context.Context, roomID, msgID int64) error {
+func (r *repo) SoftDelete(ctx context.Context, roomID, msgID int64) (bool, error) {
 	now := time.Now().UTC()
 	cols := []string{"deleted_at", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds", "snapshot", "interaction"}
 	values := []interface{}{now, "", "", nil, false, nil, "", "", "", ""}
@@ -334,15 +341,14 @@ func (r *repo) SoftDelete(ctx context.Context, roomID, msgID int64) error {
 		values = append(values, gatewayWriteRevision(ctx))
 	}
 	values = append(values, roomID, msgID)
-	stmt, names := messagesTable.Update(cols...)
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	if err := q.Bind(values...).ExecRelease(); err != nil {
-		return err
+	applied, err := r.updateLive(ctx, cols, values...)
+	if err != nil || !applied {
+		return false, err
 	}
 	if r.gatewayRecovery {
 		regionalMutationBarrier("delete", roomID, msgID)
 	}
-	return nil
+	return true, nil
 }
 
 func (r *repo) CreateAttachment(ctx context.Context, a *AttachmentRow) error {
@@ -382,7 +388,10 @@ func (r *repo) DeleteAttachment(ctx context.Context, roomID, attachmentID int64)
 
 func (r *repo) UpdateWebhookMessage(ctx context.Context, m *Message) error {
 	m.UpdatedAt = time.Now().UTC()
-	stmt, names := messagesTable.Update("plaintext", "embeds", "attachments", "mentions", "mention_everyone", "mention_roles", "updated_at")
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	return q.Bind(m.Plaintext, m.EmbedsJSON, m.AttachmentsJSON, m.Mentions, m.MentionEveryone, m.MentionRoles, m.UpdatedAt, m.RoomID, m.ID).ExecRelease()
+	applied, err := r.updateLive(ctx, []string{"plaintext", "embeds", "attachments", "mentions", "mention_everyone", "mention_roles", "updated_at"},
+		m.Plaintext, m.EmbedsJSON, m.AttachmentsJSON, m.Mentions, m.MentionEveryone, m.MentionRoles, m.UpdatedAt, m.RoomID, m.ID)
+	if err == nil && !applied {
+		return ErrMessageNotFound
+	}
+	return err
 }

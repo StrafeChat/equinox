@@ -35,7 +35,8 @@ func (r *brRepo) AddReaction(_ context.Context, roomID, msgID, userID int64, emo
 	return nil
 }
 
-func (r *brRepo) RemoveReaction(_ context.Context, _, msgID, userID int64, emoji string) error {
+func (r *brRepo) RemoveReaction(_ context.Context, _, msgID, userID int64, emoji string) (bool, error) {
+	before := len(r.reactions)
 	out := r.reactions[:0]
 	for _, x := range r.reactions {
 		if !(x.MessageID == msgID && x.UserID == userID && x.Emoji == emoji) {
@@ -43,7 +44,7 @@ func (r *brRepo) RemoveReaction(_ context.Context, _, msgID, userID int64, emoji
 		}
 	}
 	r.reactions = out
-	return nil
+	return len(out) < before, nil
 }
 
 func (r *brRepo) ListReactions(_ context.Context, _, msgID int64) ([]Reaction, error) {

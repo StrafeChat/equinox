@@ -128,8 +128,12 @@ func (s *Service) RemoveReaction(ctx context.Context, userID, roomID, msgID int6
 	if _, err := s.getLiveMessage(ctx, roomID, msgID); err != nil {
 		return nil, err
 	}
-	if err := s.repo.RemoveReaction(ctx, roomID, msgID, userID, emoji); err != nil {
+	removed, err := s.repo.RemoveReaction(ctx, roomID, msgID, userID, emoji)
+	if err != nil {
 		return nil, err
+	}
+	if !removed {
+		return s.Reactions(ctx, userID, roomID, msgID)
 	}
 	s.publishReaction(ctx, room, "MESSAGE_REACTION_REMOVE", roomID, msgID, userID, emoji)
 	if s.federator != nil {
@@ -176,7 +180,7 @@ func (s *Service) RemoveReactionFederated(ctx context.Context, roomID, msgID, us
 	if _, err := s.getLiveMessage(ctx, roomID, msgID); err != nil {
 		return err
 	}
-	if err := s.repo.RemoveReaction(ctx, roomID, msgID, userID, emoji); err != nil {
+	if removed, err := s.repo.RemoveReaction(ctx, roomID, msgID, userID, emoji); err != nil || !removed {
 		return err
 	}
 	s.publishReaction(ctx, nil, "MESSAGE_REACTION_REMOVE", roomID, msgID, userID, emoji)

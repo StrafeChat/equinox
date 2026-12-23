@@ -522,10 +522,10 @@ func (s *Service) DeleteFederated(ctx context.Context, roomID, msgID int64) erro
 	msg, merr := s.repo.GetByID(ctx, roomID, msgID)
 	if merr == nil && msg == nil {
 		// Never stored here: a channel's delete goes to every mirror, viewers or not. There is
-		// nothing to scrub, and SoftDelete is an UPDATE, which would write a row out of nothing.
+		// nothing to scrub, so skip the conditional write.
 		return nil
 	}
-	if err := s.repo.SoftDelete(ctx, roomID, msgID); err != nil {
+	if deleted, err := s.repo.SoftDelete(ctx, roomID, msgID); err != nil || !deleted {
 		return err
 	}
 	if merr == nil {
@@ -1497,16 +1497,19 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	if err != nil {
 		return nil, err
 	}
+	if updated == nil {
+		return nil, ErrMessageNotFound
+	}
 	if stored != nil {
 		s.warmEmbeds(updated)
 	}
-	if s.redis != nil && s.cfg != nil && updated != nil {
+	if s.redis != nil && s.cfg != nil {
 		gatewayReceipt.complete(ctx, roomID, msgID, s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, updated)))
 	}
-	if s.federator != nil && updated != nil {
+	if s.federator != nil {
 		s.federator.AfterMessageEdited(ctx, roomID, participants, updated)
 	}
-	if s.bridgeFeed != nil && updated != nil {
+	if s.bridgeFeed != nil {
 		s.bridgeFeed.MessageUpdated(ctx, room, updated)
 	}
 	s.publishedEdited(ctx, room, updated)
@@ -1543,7 +1546,7 @@ func (s *Service) Delete(ctx context.Context, userID, roomID, msgID int64) error
 func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID int64, participants []int64, msg *Message, actorID int64) error {
 	msgID := msg.ID
 	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
-	if err := s.repo.SoftDelete(ctx, roomID, msgID); err != nil {
+	if deleted, err := s.repo.SoftDelete(ctx, roomID, msgID); err != nil || !deleted {
 		return err
 	}
 	s.dropPinOnDelete(ctx, room, roomID, msg, actorID)
