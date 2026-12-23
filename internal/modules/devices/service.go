@@ -396,13 +396,44 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 	// database is read. One after another, a share to fifty new devices took seven seconds.
 	// Every device's pool is its own partition, so these do not contend with each other.
 	taken := make([]*OneTimeKey, len(local))
-	if err := Concurrently(len(local), func(i int) error {
-		key, err := s.repo.TakeOneTimeKey(ctx, local[i].userID, local[i].deviceID)
-		taken[i] = key
-		return err
+	claimLocal := func() error {
+		return Concurrently(len(local), func(i int) error {
+			key, err := s.repo.TakeOneTimeKey(ctx, local[i].userID, local[i].deviceID)
+			taken[i] = key
+			return err
+		})
+	}
+
+	domains := domainsOf(remote)
+	answers := make([]*ClaimKeysOutput, len(domains))
+	claimRemote := func() error {
+		return Concurrently(len(domains), func(i int) error {
+			res, err := s.router.ClaimRemote(ctx, domains[i], requesterID, remote[domains[i]])
+			if err != nil {
+				logger.Err("devices", err, map[string]any{"federation_peer": domains[i], "op": "keys/claim"})
+				return nil // one instance being down leaves only its own users without a key
+			}
+			answers[i] = res
+			return nil
+		})
+	}
+
+	// Other instances are asked while ours are claimed, so the wait is the slower of the two.
+	var localErr error
+	if err := Concurrently(2, func(i int) error {
+		if i == 0 {
+			timing.Time(ctx, "claim_local", func() { localErr = claimLocal() })
+		} else if len(domains) > 0 {
+			timing.Time(ctx, "claim_remote", func() { _ = claimRemote() })
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
+	if localErr != nil {
+		return nil, localErr
+	}
+
 	for i, c := range local {
 		key := taken[i]
 		if key == nil {
@@ -420,19 +451,7 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 		}
 		out.OneTimeKeys[c.userKey][c.deviceKey] = encoded
 	}
-	timing.Mark(ctx, "claim_local")
 
-	domains := domainsOf(remote)
-	answers := make([]*ClaimKeysOutput, len(domains))
-	_ = Concurrently(len(domains), func(i int) error {
-		res, err := s.router.ClaimRemote(ctx, domains[i], requesterID, remote[domains[i]])
-		if err != nil {
-			logger.Err("devices", err, map[string]any{"federation_peer": domains[i], "op": "keys/claim"})
-			return nil // one instance being down leaves only its own users without a key
-		}
-		answers[i] = res
-		return nil
-	})
 	for i, res := range answers {
 		if res == nil {
 			continue
@@ -444,7 +463,6 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 			out.OneTimeKeys[k] = v
 		}
 	}
-	timing.Mark(ctx, "claim_remote")
 	return out, nil
 }
 

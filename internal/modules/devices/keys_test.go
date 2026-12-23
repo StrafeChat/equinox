@@ -169,3 +169,75 @@ func TestRefusedPeopleAreAnsweredEmpty(t *testing.T) {
 		t.Error("the unreachable instance is not in failures")
 	}
 }
+
+// slowPeer answers a claim only once this instance's own claims have begun, so it is asked
+// alongside them or not at all.
+type slowPeer struct {
+	peers
+	localBegan <-chan struct{}
+}
+
+func (p slowPeer) ClaimRemote(_ context.Context, domain string, _ int64, req map[string]map[string]string) (*ClaimKeysOutput, error) {
+	if domain == "down.test" {
+		return nil, errors.New("unreachable")
+	}
+	<-p.localBegan
+	out := &ClaimKeysOutput{OneTimeKeys: map[string]map[string]json.RawMessage{}}
+	for u := range req {
+		out.OneTimeKeys[u] = map[string]json.RawMessage{"9": json.RawMessage(`{}`)}
+	}
+	out.OneTimeKeys["@1:here.test"] = map[string]json.RawMessage{"666": json.RawMessage(`{}`)}
+	return out, nil
+}
+
+type meetingRepo struct {
+	Repository
+	began    chan struct{}
+	peerDone <-chan struct{}
+}
+
+func (r *meetingRepo) TakeOneTimeKey(context.Context, int64, int64) (*OneTimeKey, error) {
+	close(r.began)
+	select {
+	case <-r.peerDone:
+	case <-time.After(5 * time.Second):
+		return nil, errors.New("the other instance was not asked until ours were done")
+	}
+	return &OneTimeKey{KeyID: "signed_curve25519:A", KeyJSON: `{}`}, nil
+}
+
+type doneRouter struct {
+	slowPeer
+	done chan struct{}
+}
+
+func (r doneRouter) ClaimRemote(ctx context.Context, domain string, by int64, req map[string]map[string]string) (*ClaimKeysOutput, error) {
+	if domain == "there.test" {
+		defer close(r.done)
+	}
+	return r.slowPeer.ClaimRemote(ctx, domain, by, req)
+}
+
+// Our devices and other instances' are claimed at the same time; each side here waits for the
+// other. A peer that is down costs only its own users, and none may answer for ours.
+func TestClaimKeysAsksOtherInstancesMeanwhile(t *testing.T) {
+	began, done := make(chan struct{}), make(chan struct{})
+	s := &Service{
+		repo:   &meetingRepo{began: began, peerDone: done},
+		router: doneRouter{slowPeer{localBegan: began}, done},
+	}
+	out, err := s.ClaimKeys(context.Background(), 1, map[string]map[string]string{
+		"@1:here.test":  {"100": "signed_curve25519"},
+		"@2:there.test": {"9": "signed_curve25519"},
+		"@3:down.test":  {"9": "signed_curve25519"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.OneTimeKeys) != 2 || out.OneTimeKeys["@1:here.test"]["100"] == nil || out.OneTimeKeys["@2:there.test"]["9"] == nil {
+		t.Fatalf("got %v", out.OneTimeKeys)
+	}
+	if out.OneTimeKeys["@1:here.test"]["666"] != nil {
+		t.Fatal("another instance answered for one of our users")
+	}
+}
