@@ -142,6 +142,7 @@ func (s *Service) ApplyRemoteUserDeleted(ctx context.Context, shadow *auth.User,
 				note("space_remove", err)
 			}
 		}
+		note("member_notes", s.spaceSvc.PurgeAccountNotes(ctx, shadow.ID))
 	}
 
 	// d. Group PMs. A 1:1 PM keeps the shadow as its other participant (a tombstone).

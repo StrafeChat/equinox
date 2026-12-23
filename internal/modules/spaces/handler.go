@@ -94,10 +94,13 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusBadRequest, "invalid permission value", true
 	case errors.Is(err, ErrOriginUnavailable):
 		return http.StatusBadGateway, err.Error(), true
+	case errors.Is(err, ErrOriginLacksOperation):
+		return http.StatusBadRequest, ErrOriginLacksOperation.Error(), true
 	case errors.Is(err, ErrRemoteSpace):
 		return http.StatusForbidden, err.Error(), true
 	case errors.Is(err, ErrFederationOff), errors.Is(err, ErrNotRemoteSpace), errors.Is(err, ErrInvalidBanAppeal),
-		errors.Is(err, ErrInvalidSpaceRef), errors.Is(err, ErrAppealUnsupported):
+		errors.Is(err, ErrInvalidSpaceRef), errors.Is(err, ErrAppealUnsupported),
+		errors.Is(err, ErrInvalidMemberNote), errors.Is(err, ErrTooManyMemberNotes):
 		return http.StatusBadRequest, err.Error(), true
 	case errors.Is(err, ErrSpaceNotFound):
 		return http.StatusNotFound, "space not found", true
@@ -117,13 +120,13 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusBadRequest, err.Error(), true
 	case errors.Is(err, ErrInvalidRoom):
 		return http.StatusNotFound, "room not found", true
-	case errors.Is(err, ErrMemberNotFound):
+	case errors.Is(err, ErrMemberNotFound), errors.Is(err, ErrMemberNoteNotFound):
 		return http.StatusNotFound, err.Error(), true
 	case errors.Is(err, ErrMemberProfileChanged):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, ErrNotMember), errors.Is(err, ErrMissingPerm), errors.Is(err, ErrRoleHierarchy),
 		errors.Is(err, ErrCannotModerateOwner), errors.Is(err, ErrNotSpaceOwner), errors.Is(err, ErrPermissionEscalation),
-		errors.Is(err, ErrInsufficientSpacePermission), errors.Is(err, ErrBanned),
+		errors.Is(err, ErrInsufficientSpacePermission), errors.Is(err, ErrBanned), errors.Is(err, ErrNotNoteAuthor),
 		errors.Is(err, ErrCannotChangeNickname), errors.Is(err, ErrCannotChangeOwnerNickname), errors.Is(err, ErrNotOwnProfile),
 		errors.Is(err, ErrCannotResetOwnerProfile):
 		return http.StatusForbidden, err.Error(), true

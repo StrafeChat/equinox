@@ -513,6 +513,7 @@ func (s *Service) purgeAccount(ctx context.Context, actorID int64, u *auth.User,
 		}
 		warn("space_leave", err)
 	}
+	warn("member_notes", s.del.Spaces.PurgeAccountNotes(ctx, u.ID))
 
 	// 9. Thread memberships.
 	if threads, err := s.del.Rooms.ListUserThreadIDs(ctx, u.ID); err != nil {

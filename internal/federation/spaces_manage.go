@@ -1001,6 +1001,8 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			return nil, err
 		}
 		return manageAdded{Added: added}, nil
+	case "note.list", "note.add", "note.delete", "note.counts":
+		return s.runNoteOp(ctx, op, actor, spaceID, params)
 	case "bans.list":
 		bans, users, err := svc.ListBans(ctx, actor.ID, spaceID)
 		if err != nil {

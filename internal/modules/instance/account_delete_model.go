@@ -50,6 +50,9 @@ type AccountSpaces interface {
 	AccountSpaceIDs(ctx context.Context, userID int64, known []int64) ([]int64, error)
 	OwnedSpaces(ctx context.Context, userID int64, spaceIDs []int64) ([]spaces.OwnedSpace, error)
 	RemoveAccount(ctx context.Context, userID, spaceID int64) (string, error)
+	// PurgeAccountNotes deletes moderators' notes on the account, including those kept in
+	// spaces it has left.
+	PurgeAccountNotes(ctx context.Context, userID int64) error
 }
 
 // AccountRooms is what the pipeline reads and writes of rooms directly (rooms.Repository).

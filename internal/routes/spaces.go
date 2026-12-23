@@ -119,6 +119,11 @@ func SetupSpacesRoutes(d Deps) {
 	r.Put("/:id/members/:userId/roles", memberRolesLimit, spaceHandler.PutMemberRoles)
 	r.Put("/:id/members/:userId/roles/:roleId", memberRolesLimit, spaceHandler.PutMemberRole)
 	r.Delete("/:id/members/:userId/roles/:roleId", memberRolesLimit, spaceHandler.DeleteMemberRole)
+	// Moderators' private notes on a person, and how many each person has.
+	r.Get("/:id/notes", perUserLimiter(60, time.Minute), spaceHandler.MemberNoteCounts)
+	r.Get("/:id/members/:userId/notes", perUserLimiter(120, time.Minute), spaceHandler.ListMemberNotes)
+	r.Post("/:id/members/:userId/notes", perUserLimiter(20, time.Minute), spaceHandler.AddMemberNote)
+	r.Delete("/:id/members/:userId/notes/:noteId", perUserLimiter(60, time.Minute), spaceHandler.DeleteMemberNote)
 	r.Post("/:id/bans/:userId", spaceHandler.BanMember)
 	r.Delete("/:id/bans/:userId", spaceHandler.UnbanMember)
 	r.Get("/:id/bans", spaceHandler.ListBans)

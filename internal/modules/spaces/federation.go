@@ -63,6 +63,7 @@ type InvitePreview struct {
 type Federator interface {
 	FederationInfo
 	appealFederator
+	noteFederator
 	AfterSpaceUpdated(ctx context.Context, sp *Space)
 	AfterSpaceDeleted(ctx context.Context, sp *Space)
 	AfterSpaceMemberAdded(ctx context.Context, spaceID int64, m *SpaceMember)
@@ -193,8 +194,8 @@ var (
 	// ErrFederationOff: an invite code names another instance but this one doesn't federate.
 	ErrFederationOff = errors.New("this instance does not federate with other instances")
 	// ErrOriginLacksOperation: the instance hosting the space predates the management
-	// operation a mirror asked it for. The caller falls back to an older one that every
-	// origin has; it never reaches a client.
+	// operation a mirror asked it for. The caller falls back to an older one where there is
+	// one; for moderator notes there is none, and the client is told.
 	ErrOriginLacksOperation = errors.New("the instance hosting this space does not support this operation")
 )
 

@@ -203,6 +203,8 @@ type Repository interface {
 	// Call it through Service.removeMemberRow, which also releases the member's space images.
 	RemoveMember(ctx context.Context, spaceID, userID int64) error
 
+	noteRepository
+
 	CreateBan(ctx context.Context, ban *SpaceBan) error
 	GetBan(ctx context.Context, spaceID, userID int64) (*SpaceBan, error)
 	DeleteBan(ctx context.Context, spaceID, userID int64) error
@@ -1090,6 +1092,9 @@ func (r *repo) DeleteEmoji(ctx context.Context, spaceID, emojiID int64) error {
 // itself. Partition-wide deletes, so the number of roles/bans/invites/audit entries does
 // not matter; what lives in other partitions is cleared by the caller beforehand.
 func (r *repo) DeleteSpace(ctx context.Context, spaceID int64) error {
+	if err := r.DeleteNotesInSpace(ctx, spaceID); err != nil {
+		return err
+	}
 	for _, cql := range []string{
 		"DELETE FROM space_members WHERE space_id = ?",
 		"DELETE FROM space_roles WHERE space_id = ?",

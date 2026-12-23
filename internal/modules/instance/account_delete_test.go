@@ -104,6 +104,8 @@ func (f *fakeDelSpaces) AccountSpaceIDs(_ context.Context, userID int64, known [
 func (f *fakeDelSpaces) OwnedSpaces(_ context.Context, userID int64, _ []int64) ([]spaces.OwnedSpace, error) {
 	return f.owned[userID], nil
 }
+func (f *fakeDelSpaces) PurgeAccountNotes(context.Context, int64) error { return nil }
+
 func (f *fakeDelSpaces) RemoveAccount(_ context.Context, userID, spaceID int64) (string, error) {
 	f.log.add(fmt.Sprintf("space_leave:%d", spaceID), userID)
 	return f.warning, nil

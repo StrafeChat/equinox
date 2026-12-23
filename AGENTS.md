@@ -294,6 +294,11 @@ Go identifiers, error strings, docs:
   Accepting is `UnbanMember`. A banned person asks about themselves only
   (`/spaces/:ref/bans/@me`, `:ref` being `id` or `id@domain` because their instance drops its
   mirror with its last member) and is never shown the ban's reason or who decided.
+- **Moderator notes (`spaces/service_notes.go`)** live at the origin (`space_member_notes`), for
+  holders of Kick or Ban Members, on people they outrank only (so never on themselves). They
+  outlast the membership but go with the account (`PurgeAccountNotes`, through
+  `space_member_notes_by_user`) and with the space. No event carries them, the audit log records
+  that one was added or deleted but never its text, and a mirror stores none.
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code

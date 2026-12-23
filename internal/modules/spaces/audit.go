@@ -52,6 +52,13 @@ const (
 // changes {"appeal": {"old": "open", "new": "accepted"}}.
 const AuditMemberBanAppealDeny = "member_ban_appeal_deny"
 
+// Moderator notes (service_notes.go); the target is the person the note is on. The text is
+// never logged: the audit log is read by people the notes are not for.
+const (
+	AuditMemberNoteAdd    = "member_note_add"
+	AuditMemberNoteDelete = "member_note_delete"
+)
+
 // Space profiles (member_profile.go); targets are user ids.
 const (
 	// A moderator changed or cleared another member's nickname: changes are
@@ -89,6 +96,8 @@ var userTargetActions = map[string]bool{
 	AuditMemberBanAdd:          true,
 	AuditMemberBanRemove:       true,
 	AuditMemberBanAppealDeny:   true,
+	AuditMemberNoteAdd:         true,
+	AuditMemberNoteDelete:      true,
 	AuditMemberRolesUpdate:     true,
 	AuditMemberNickUpdate:      true,
 	AuditMemberProfileReset:    true,
