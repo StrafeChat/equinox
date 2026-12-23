@@ -119,6 +119,7 @@ func (h *Handler) PatchMe(c fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "banner must be uploaded via POST /users/@me/banner"})
 	}
 
+	previous := user.Presence
 	updated, err := h.userRepo.UpdateProfile(c.Context(), user.ID, &upd)
 	if err != nil {
 		logger.Err("users", err, map[string]any{"user_id": user.ID})
@@ -137,8 +138,9 @@ func (h *Handler) PatchMe(c fiber.Ctx) error {
 		}
 	}
 
-	// Real-time: publish PRESENCE_UPDATE when presence changed (Redis Pub/Sub -> WebSocket)
-	if upd.Presence != nil && h.redis != nil {
+	// Only compare the fields PATCH controls. The gateway owns online and automatic idle.
+	changed := previous.Status != updated.Presence.Status || previous.CustomStatus != updated.Presence.CustomStatus
+	if upd.Presence != nil && changed && h.redis != nil {
 		region := "default"
 		if h.cfg != nil {
 			region = h.cfg.Stargate.Region

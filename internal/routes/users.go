@@ -101,7 +101,7 @@ func SetupUsersRoutes(d Deps) {
 
 	// /users/@me - current user
 	me := d.App.Group("/users/@me", requireAuth)
-	me.Patch("", usersHandler.PatchMe)
+	me.Patch("", perUserLimiter(20, time.Minute), usersHandler.PatchMe)
 	me.Post("/avatar", perUserLimiter(10, time.Minute), usersHandler.PostAvatar)
 	me.Post("/banner", perUserLimiter(10, time.Minute), usersHandler.PostBanner)
 
