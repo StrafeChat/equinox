@@ -17,6 +17,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
+	"github.com/redis/go-redis/v9"
 )
 
 var (
@@ -153,6 +154,47 @@ func (s *service) loadPendingMFA(ctx context.Context, mfaToken string) (int64, e
 	return p.UserID, nil
 }
 
+// takeMFAState atomically consumes a pending login or its passkey ceremony.
+func (s *service) takeMFAState(ctx context.Context, namespace, token, redisKey string) ([]byte, error) {
+	if st := s.ephemeral(); st != nil {
+		raw, ok, err := st.Take(ctx, namespace, mfaTokenHash(token))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ErrMFATokenInvalid
+		}
+		return raw, nil
+	}
+	raw, err := s.redis.GetDel(ctx, redisKey).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, ErrMFATokenInvalid
+	}
+	return raw, err
+}
+
+// All factors compete for the same pending login. Only its winner can
+// issue a session, and a ban imposed since the first step still applies.
+func (s *service) finishMFA(ctx context.Context, mfaToken string, u *User, ip, userAgent string) (*User, string, error) {
+	raw, err := s.takeMFAState(ctx, authNSMPending, mfaToken, s.mfaPendingKey(mfaToken))
+	if err != nil {
+		return nil, "", err
+	}
+	s.clearPendingMFA(ctx, mfaToken)
+	var pending pendingMFA
+	if err := json.Unmarshal(raw, &pending); err != nil || pending.UserID != u.ID {
+		return nil, "", ErrMFATokenInvalid
+	}
+	if err := s.checkLoginBan(ctx, u.ID); err != nil {
+		return nil, "", err
+	}
+	token, err := s.createSession(ctx, u.ID, ip, userAgent)
+	if err != nil {
+		return nil, "", err
+	}
+	return u, token, nil
+}
+
 func (s *service) clearPendingMFA(ctx context.Context, mfaToken string) {
 	if st := s.ephemeral(); st != nil {
 		h := mfaTokenHash(mfaToken)
@@ -269,12 +311,7 @@ func (s *service) VerifyTOTPLogin(ctx context.Context, mfaToken, code, ip, userA
 	if u == nil {
 		return nil, "", ErrInvalidTOTPCode
 	}
-	s.clearPendingMFA(ctx, mfaToken)
-	token, err := s.createSession(ctx, u.ID, ip, userAgent)
-	if err != nil {
-		return nil, "", err
-	}
-	return u, token, nil
+	return s.finishMFA(ctx, mfaToken, u, ip, userAgent)
 }
 
 func (s *service) VerifyRecoveryCodeLogin(ctx context.Context, mfaToken, code, ip, userAgent string) (*User, string, error) {
@@ -299,12 +336,7 @@ func (s *service) VerifyRecoveryCodeLogin(ctx context.Context, mfaToken, code, i
 	if u == nil {
 		return nil, "", ErrInvalidRecoveryCode
 	}
-	s.clearPendingMFA(ctx, mfaToken)
-	token, err := s.createSession(ctx, u.ID, ip, userAgent)
-	if err != nil {
-		return nil, "", err
-	}
-	return u, token, nil
+	return s.finishMFA(ctx, mfaToken, u, ip, userAgent)
 }
 
 func (s *service) BeginWebAuthnLogin(ctx context.Context, mfaToken string) (*protocol.CredentialAssertion, error) {
@@ -358,22 +390,11 @@ func (s *service) FinishWebAuthnLogin(ctx context.Context, mfaToken string, body
 	if err := s.checkAndIncrementAttempts(ctx, mfaToken); err != nil {
 		return nil, "", err
 	}
-	var sessionRaw []byte
-	if st := s.ephemeral(); st != nil {
-		b, ok, getErr := st.Get(ctx, authNSMCeremony, mfaTokenHash(mfaToken))
-		if getErr != nil {
-			return nil, "", getErr
-		}
-		if !ok {
-			return nil, "", ErrMFATokenInvalid
-		}
-		sessionRaw = b
-	} else {
-		var getErr error
-		sessionRaw, getErr = s.redis.Get(ctx, s.mfaCeremonyKey(mfaToken)).Bytes()
-		if getErr != nil {
-			return nil, "", ErrMFATokenInvalid
-		}
+	// A passkey assertion belongs to exactly one ceremony. A new attempt
+	// must begin a fresh ceremony, even if validation below fails.
+	sessionRaw, err := s.takeMFAState(ctx, authNSMCeremony, mfaToken, s.mfaCeremonyKey(mfaToken))
+	if err != nil {
+		return nil, "", err
 	}
 	var sessionData webauthn.SessionData
 	if err := json.Unmarshal(sessionRaw, &sessionData); err != nil {
@@ -400,12 +421,7 @@ func (s *service) FinishWebAuthnLogin(ctx context.Context, mfaToken string, body
 	}
 	s.persistCredential(ctx, userID, updated)
 
-	s.clearPendingMFA(ctx, mfaToken)
-	token, err := s.createSession(ctx, u.ID, ip, userAgent)
-	if err != nil {
-		return nil, "", err
-	}
-	return u, token, nil
+	return s.finishMFA(ctx, mfaToken, u, ip, userAgent)
 }
 
 func (s *service) TwoFactorStatus(ctx context.Context, userID int64) (*TwoFactorStatus, error) {

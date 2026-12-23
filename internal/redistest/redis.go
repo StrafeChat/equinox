@@ -222,8 +222,12 @@ func (r *Redis) run(cmd redis.Cmder) {
 		cmd.(*redis.MapStringStringCmd).SetVal(out)
 	case "hlen":
 		cmd.(*redis.IntCmd).SetVal(int64(len(r.hashes[key])))
-	case "get":
+	case "get", "getdel":
 		v, ok := r.strs[key]
+		if strings.EqualFold(cmd.Name(), "getdel") {
+			delete(r.strs, key)
+			delete(r.ttls, key)
+		}
 		if !ok {
 			cmd.SetErr(redis.Nil)
 			return

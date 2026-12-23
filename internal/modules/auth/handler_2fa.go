@@ -44,6 +44,10 @@ func twoFactorErrorStatus(err error) (int, string) {
 }
 
 func (h *Handler) writeTwoFactorError(c fiber.Ctx, err error) error {
+	var banned *BannedError
+	if errors.As(err, &banned) {
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": banned.Error(), "code": "banned", "reason": banned.Reason})
+	}
 	if status, code := twoFactorErrorStatus(err); status != 0 {
 		return c.Status(status).JSON(fiber.Map{"error": err.Error(), "code": code})
 	}

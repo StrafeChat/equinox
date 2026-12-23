@@ -342,20 +342,28 @@ func (s *service) login(ctx context.Context, email, password, ip, userAgent stri
 	return s.afterPassword(ctx, u, ip, userAgent, false)
 }
 
+func (s *service) checkLoginBan(ctx context.Context, userID int64) error {
+	if s.bans == nil {
+		return nil
+	}
+	banned, reason, err := s.bans.BanReason(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if banned {
+		return &BannedError{Reason: reason}
+	}
+	return nil
+}
+
 // afterPassword is everything a sign-in does once the person has proven who they are, with
 // a password or through SSO (external): the ban check, the verified-address rule (an SSO
 // address is the provider's and already verified), the second factor, then a session.
 func (s *service) afterPassword(ctx context.Context, u *User, ip, userAgent string, external bool) (*LoginResult, error) {
 	// After the password, not before: a banned account still has to prove it is that
 	// account before learning it is banned, or the endpoint tells anyone who is.
-	if s.bans != nil {
-		banned, reason, err := s.bans.BanReason(ctx, u.ID)
-		if err != nil {
-			return nil, err
-		}
-		if banned {
-			return nil, &BannedError{Reason: reason}
-		}
+	if err := s.checkLoginBan(ctx, u.ID); err != nil {
+		return nil, err
 	}
 
 	// Also after the password, for the same reason: whether an address is verified is
