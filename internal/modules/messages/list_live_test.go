@@ -250,3 +250,25 @@ func TestLiveMutationWinners(t *testing.T) {
 		t.Fatalf("scrubbed row: %+v, %v", got, err)
 	}
 }
+
+func TestLiveSearchCountsDeletedRowsAndResumes(t *testing.T) {
+	r, _ := liveMessages(t)
+	ctx := context.Background()
+	for i := int64(1); i <= 3; i++ {
+		if err := r.Create(ctx, &Message{RoomID: 7, ID: i, SenderID: 1, Plaintext: "match"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := r.SoftDelete(ctx, 7, 2); err != nil || !ok {
+		t.Fatalf("delete: %v, %v", ok, err)
+	}
+	s := &Service{repo: r}
+	got, floor, err := s.scanRoom(ctx, 7, &SearchOptions{}, "match", nil, 10, 2)
+	if err != nil || len(got) != 1 || got[0].ID != 3 || floor != 2 {
+		t.Fatalf("first page %v floor %d: %v", ids(got), floor, err)
+	}
+	got, floor, err = s.scanRoom(ctx, 7, &SearchOptions{}, "match", &floor, 10, 2)
+	if err != nil || len(got) != 1 || got[0].ID != 1 || floor != 0 {
+		t.Fatalf("last page %v floor %d: %v", ids(got), floor, err)
+	}
+}

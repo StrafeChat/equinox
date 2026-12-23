@@ -37,7 +37,7 @@ type SearchResult struct {
 }
 
 const (
-	// searchPageSize is how many rows are pulled from Scylla per underlying List call
+	// searchPageSize is how many rows are pulled from Scylla per database query
 	// while scanning for matches.
 	searchPageSize = 100
 	// searchScanCap bounds worst-case latency on a huge, mostly-non-matching room: stop
@@ -47,8 +47,6 @@ const (
 	searchScanCap = 2000
 	// spaceScanCap is the same budget for a whole-space search, split across its channels.
 	spaceScanCap = 6000
-	// minRoomScanCap keeps every channel worth searching even in a space with many of them.
-	minRoomScanCap = 250
 	// searchConcurrency is how many channels a space-wide search scans at once.
 	searchConcurrency = 8
 )
@@ -162,7 +160,8 @@ func (s *Service) scanRoom(ctx context.Context, roomID int64, opts *SearchOption
 	cursor := before
 	scanned := 0
 	for scanned < scanCap {
-		batch, err := s.repo.List(ctx, roomID, cursor, searchPageSize)
+		pageSize := min(searchPageSize, scanCap-scanned)
+		batch, err := s.repo.ListSearchRows(ctx, roomID, cursor, pageSize)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -174,6 +173,9 @@ func (s *Service) scanRoom(ctx context.Context, roomID int64, opts *SearchOption
 			m := &batch[i]
 			last := m.ID
 			cursor = &last
+			if m.DeletedAt != nil && !m.DeletedAt.IsZero() {
+				continue
+			}
 			if matchesSearch(m, opts, q) {
 				out = append(out, *m)
 				if len(out) >= limit {
@@ -181,7 +183,7 @@ func (s *Service) scanRoom(ctx context.Context, roomID int64, opts *SearchOption
 				}
 			}
 		}
-		if len(batch) < searchPageSize {
+		if len(batch) < pageSize {
 			// Partition exhausted: nothing further back, whatever we have is final.
 			return out, 0, nil
 		}
@@ -282,10 +284,8 @@ func (s *Service) SearchSpaceMessages(ctx context.Context, userID, spaceID int64
 
 	limit := searchLimit(opts.Limit)
 	q := strings.ToLower(strings.TrimSpace(opts.Query))
+	// A per-room minimum would multiply the budget in large spaces.
 	perRoomCap := spaceScanCap / len(targets)
-	if perRoomCap < minRoomScanCap {
-		perRoomCap = minRoomScanCap
-	}
 
 	type scan struct {
 		msgs  []Message

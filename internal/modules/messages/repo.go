@@ -33,6 +33,8 @@ type Repository interface {
 	Insert(ctx context.Context, m *Message) error
 	GetByID(ctx context.Context, roomID, msgID int64) (*Message, error)
 	List(ctx context.Context, roomID int64, beforeID *int64, limit int) ([]Message, error)
+	// ListSearchRows includes soft-deleted rows so they count against the scan budget.
+	ListSearchRows(ctx context.Context, roomID int64, beforeID *int64, limit int) ([]Message, error)
 	// ListAfter returns up to limit non-deleted messages immediately after afterID, oldest-first.
 	ListAfter(ctx context.Context, roomID, afterID int64, limit int) ([]Message, error)
 	// Update writes an edit: the body column the room uses, and the embeds' stored JSON
@@ -175,6 +177,20 @@ func (r *repo) List(ctx context.Context, roomID int64, beforeID *int64, limit in
 		}
 	}
 	return out, iter.Close()
+}
+
+// ListSearchRows bounds the read in Scylla itself. A normal history read skips
+// deletions and could walk the entire partition to fill a single search page.
+func (r *repo) ListSearchRows(ctx context.Context, roomID int64, beforeID *int64, limit int) ([]Message, error) {
+	stmt := "SELECT " + strings.Join(messagesTable.Metadata().Columns, ", ") + " FROM messages WHERE room_id = ?"
+	args := []any{roomID}
+	if beforeID != nil {
+		stmt += " AND id < ?"
+		args = append(args, *beforeID)
+	}
+	var rows []Message
+	err := r.session.Query(stmt+" LIMIT ?", nil).WithContext(ctx).Bind(append(args, limit)...).SelectRelease(&rows)
+	return rows, err
 }
 
 // ListAfter returns up to limit non-deleted messages immediately AFTER afterID, oldest-first

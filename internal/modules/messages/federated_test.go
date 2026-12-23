@@ -58,6 +58,10 @@ func (f *fakeMessages) List(context.Context, int64, *int64, int) ([]Message, err
 	return f.page(), nil
 }
 
+func (f *fakeMessages) ListSearchRows(ctx context.Context, roomID int64, before *int64, limit int) ([]Message, error) {
+	return f.List(ctx, roomID, before, limit)
+}
+
 func (f *fakeMessages) ListAfter(context.Context, int64, int64, int) ([]Message, error) {
 	f.reads++
 	return f.page(), nil
