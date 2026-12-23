@@ -2,6 +2,7 @@ package discover
 
 import (
 	"errors"
+	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"time"
 )
 
@@ -107,6 +108,9 @@ type RemoteListing struct {
 	MemberCount int       `db:"member_count" json:"member_count"`
 	OnlineCount int       `db:"online_count" json:"online_count"`
 	FetchedAt   time.Time `db:"fetched_at" json:"fetched_at"`
+	// Events is what the space has coming up, kept as JSON in one column.
+	Events     []spaces.PublicEvent `db:"-" json:"events,omitempty"`
+	EventsJSON string               `db:"events" json:"-"`
 }
 
 // RemoteBot is a bot another instance lists, as last fetched from it. Ids are that
@@ -157,6 +161,8 @@ type SpaceCard struct {
 	Description  string `json:"description,omitempty"`
 	MemberCount  int    `json:"member_count"`
 	OnlineCount  int    `json:"online_count"`
+	// Events is what its managers want known here, soonest first.
+	Events []spaces.PublicEvent `json:"events,omitempty"`
 }
 
 // BotCard is a listed bot: its application's public face and the bot account. OriginDomain is

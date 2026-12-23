@@ -73,6 +73,13 @@ func SetupSpacesRoutes(d Deps) {
 	if err := spaceSvc.BackfillRolePositions(context.Background()); err != nil {
 		logger.Err("spaces", err, map[string]any{"step": "backfill role positions"})
 	}
+	// Event reminders arrive as a PM from the instance's official account, so they reach every
+	// app a person has, phones included. After the federator, which says what is a mirror.
+	inst := newInstanceService(d, userRepo, sessionRepo)
+	if err := inst.ProvisionSystemAccount(context.Background()); err != nil {
+		logger.Err("spaces", err, map[string]any{"step": "official account for event reminders"})
+	}
+	spaceSvc.StartEventWorker(context.Background(), inst.Notify)
 	spaceHandler := spaces.NewHandler(spaceSvc, d.Config)
 
 	// Public: invite preview and the server widget (no auth)
@@ -124,6 +131,17 @@ func SetupSpacesRoutes(d Deps) {
 	r.Get("/:id/members/:userId/notes", perUserLimiter(120, time.Minute), spaceHandler.ListMemberNotes)
 	r.Post("/:id/members/:userId/notes", perUserLimiter(20, time.Minute), spaceHandler.AddMemberNote)
 	r.Delete("/:id/members/:userId/notes/:noteId", perUserLimiter(60, time.Minute), spaceHandler.DeleteMemberNote)
+	// Events: what is on in the space, and each member's answer.
+	r.Get("/:id/events", perUserLimiter(60, time.Minute), spaceHandler.ListEvents)
+	r.Post("/:id/events", perUserLimiter(10, time.Minute), spaceHandler.CreateEvent)
+	r.Patch("/:id/events/:eventId", perUserLimiter(30, time.Minute), spaceHandler.PatchEvent)
+	r.Delete("/:id/events/:eventId", perUserLimiter(30, time.Minute), spaceHandler.DeleteEvent)
+	r.Post("/:id/events/:eventId/cover", perUserLimiter(10, time.Minute), spaceHandler.PostEventCover)
+	r.Delete("/:id/events/:eventId/cover", perUserLimiter(10, time.Minute), spaceHandler.DeleteEventCover)
+	r.Put("/:id/events/:eventId/rsvp", perUserLimiter(30, time.Minute), spaceHandler.PutEventRSVP)
+	r.Delete("/:id/events/:eventId/rsvp", perUserLimiter(30, time.Minute), spaceHandler.DeleteEventRSVP)
+	r.Get("/:id/events/:eventId/people", perUserLimiter(60, time.Minute), spaceHandler.EventPeople)
+	d.App.Get("/users/@me/events", requireAuth, perUserLimiter(60, time.Minute), spaceHandler.MyEvents)
 	r.Post("/:id/bans/:userId", spaceHandler.BanMember)
 	r.Delete("/:id/bans/:userId", spaceHandler.UnbanMember)
 	r.Get("/:id/bans", spaceHandler.ListBans)

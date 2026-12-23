@@ -316,6 +316,16 @@ func (s *Service) applyRelay(ctx context.Context, origin string, ev RelayEvent) 
 			return err
 		}
 		return s.applySpaceEmoji(ctx, m, b)
+	case "/spaces/events":
+		var b SpaceEventEvent
+		if err := json.Unmarshal(ev.Body, &b); err != nil {
+			return err
+		}
+		m, err := s.mirrorOf(ctx, origin, b.Space)
+		if err != nil {
+			return err
+		}
+		return s.applySpaceEvent(ctx, m, b)
 	case "/spaces/delete":
 		var b SpaceDeleteEvent
 		if err := json.Unmarshal(ev.Body, &b); err != nil {
@@ -1003,6 +1013,8 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		return manageAdded{Added: added}, nil
 	case "note.list", "note.add", "note.delete", "note.counts":
 		return s.runNoteOp(ctx, op, actor, spaceID, params)
+	case "event.create", "event.update", "event.cover", "event.delete", "event.answer", "event.people":
+		return s.runEventOp(ctx, op, actor, spaceID, params)
 	case "bans.list":
 		bans, users, err := svc.ListBans(ctx, actor.ID, spaceID)
 		if err != nil {
@@ -1989,6 +2001,7 @@ func (s *Service) ResyncMirror(ctx context.Context, m *SpaceMapping) error {
 			}
 		}
 	}
+	s.applySnapshotEvents(ctx, origin, m.SpaceID, &snap, asked)
 	s.dropMirrorIfEmpty(ctx, m)
 	s.applyVoiceRooms(ctx, origin, snap.VoiceRooms, asked) // nothing to apply to if it just went
 	return nil

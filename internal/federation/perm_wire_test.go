@@ -25,7 +25,7 @@ func TestPermWireBothForms(t *testing.T) {
 	if in, _ := permFromWire(n, full); !in.Legacy || in.Resolve(high) != 3|high {
 		t.Errorf("legacy back = %+v", in)
 	}
-	if _, err := permFromWire(0, "8589934592"); err == nil {
+	if _, err := permFromWire(0, "17179869184"); err == nil {
 		t.Error("an unknown bit in the full form was accepted")
 	}
 }

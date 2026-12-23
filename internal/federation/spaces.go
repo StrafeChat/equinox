@@ -182,6 +182,10 @@ type SpaceSnapshot struct {
 	MemberCount int               `json:"member_count"`
 	Peers       []string          `json:"peers,omitempty"`
 	VoiceRooms  []VoiceRoomStates `json:"voice_rooms,omitempty"`
+	// Events are the ones the asking instance may have; without EventsComplete some may be
+	// missing (snapshotEvents).
+	Events         []SpaceEventWire `json:"events,omitempty"`
+	EventsComplete bool             `json:"events_complete,omitempty"`
 }
 
 // SpaceJoinRequest: POST /spaces/join - a user on the requesting instance redeems an
@@ -573,6 +577,7 @@ func (s *Service) snapshot(ctx context.Context, sp *spaces.Space, peer string) (
 		out.Emoji = append(out.Emoji, s.emojiWire(ctx, &emoji[i]))
 	}
 	out.VoiceRooms = s.voiceRoomsFor(ctx, sp.ID, peer, roomList)
+	out.Events, out.EventsComplete = s.snapshotEvents(ctx, sp.ID, peer)
 	return out, nil
 }
 
@@ -1206,6 +1211,8 @@ func (s *Service) applyJoinSnapshot(ctx context.Context, domain string, user *au
 			return nil, err
 		}
 		s.storeMirrorPeers(ctx, m.SpaceID, domain, snap.Peers)
+		// The newcomer may see events nobody here could before.
+		s.applySnapshotEvents(ctx, domain, m.SpaceID, &snap, time.Time{})
 		return s.spaceSvc.GetSpace(ctx, m.SpaceID)
 	}
 	s.completeSnapshot(ctx, domain, &snap)
@@ -1220,6 +1227,7 @@ func (s *Service) applyJoinSnapshot(ctx context.Context, domain string, user *au
 		return nil, err
 	}
 	s.storeMirrorPeers(ctx, spec.Space.ID, domain, snap.Peers)
+	s.applySnapshotEvents(ctx, domain, spec.Space.ID, &snap, time.Time{})
 	s.spaceSvc.AnnounceMirrorMember(ctx, spec.Space.ID, user.ID)
 	s.touchPeer(ctx, domain)
 	return spec.Space, nil

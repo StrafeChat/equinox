@@ -106,6 +106,7 @@ func SetupFederationRoutes(d Deps) {
 	g.Post("/spaces/roles", s2s, h.SpaceRoles)
 	g.Post("/spaces/rooms", s2s, h.SpaceRooms)
 	g.Post("/spaces/emoji", s2s, h.SpaceEmoji)
+	g.Post("/spaces/events", s2s, h.SpaceEvents)
 	g.Post("/spaces/delete", s2s, h.SpaceDelete)
 	// One peer speaks for many users, so these limits are per instance and generous; they
 	// exist so a hostile peer cannot walk every account's device list or drain one-time-key

@@ -71,6 +71,8 @@ type DirectorySpace struct {
 	Tags        []string `json:"tags,omitempty"`
 	MemberCount int      `json:"member_count"`
 	OnlineCount int      `json:"online_count"`
+	// Events is what the space has coming up and wants known on Discover.
+	Events []spaces.PublicEvent `json:"events,omitempty"`
 }
 
 // SpaceJoinListedRequest: POST /spaces/join_listed - a peer's user joining a space this
@@ -104,6 +106,7 @@ func (h *Handler) Directory(c fiber.Ctx) error {
 			Tags:        l.Tags,
 			MemberCount: l.MemberCount,
 			OnlineCount: l.OnlineCount,
+			Events:      l.Events,
 		})
 	}
 	bots, err := h.svc.directory.SharedBots(c.Context())
@@ -243,6 +246,7 @@ func (s *Service) FetchDirectory(ctx context.Context, domain string) (*discover.
 			Tags:        sp.Tags,
 			MemberCount: sp.MemberCount,
 			OnlineCount: sp.OnlineCount,
+			Events:      sp.Events,
 			FetchedAt:   time.Now().UTC(),
 		})
 	}

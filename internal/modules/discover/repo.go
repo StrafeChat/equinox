@@ -2,6 +2,7 @@ package discover
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/gocql/gocql"
 	"github.com/scylladb/gocqlx/v3"
@@ -21,7 +22,7 @@ var remoteListingsTable = table.New(table.Metadata{
 	Name: "discover_remote_listings",
 	Columns: []string{
 		"bucket", "domain", "space_id", "name", "name_acronym", "icon", "banner",
-		"description", "tagline", "tags", "member_count", "online_count", "fetched_at",
+		"description", "tagline", "tags", "member_count", "online_count", "fetched_at", "events",
 	},
 	PartKey: []string{"bucket"},
 	SortKey: []string{"domain", "space_id"},
@@ -109,6 +110,13 @@ func (r *repo) ReplaceRemote(ctx context.Context, domain string, dir RemoteDirec
 	for i := range dir.Spaces {
 		l := dir.Spaces[i]
 		l.Domain = domain
+		if len(l.Events) > 0 {
+			raw, err := json.Marshal(l.Events)
+			if err != nil {
+				return err
+			}
+			l.EventsJSON = string(raw)
+		}
 		if err := r.session.Query(stmt, names).WithContext(ctx).BindStructMap(&l, map[string]interface{}{"bucket": remoteBucket}).ExecRelease(); err != nil {
 			return err
 		}

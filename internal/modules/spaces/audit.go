@@ -59,6 +59,14 @@ const (
 	AuditMemberNoteDelete = "member_note_delete"
 )
 
+// Events (service_events.go); targets are event ids. Changes always carry the title, which an
+// entry about a deleted event could not show otherwise.
+const (
+	AuditEventCreate = "event_create"
+	AuditEventUpdate = "event_update"
+	AuditEventDelete = "event_delete"
+)
+
 // Space profiles (member_profile.go); targets are user ids.
 const (
 	// A moderator changed or cleared another member's nickname: changes are

@@ -81,7 +81,7 @@ func TestInputNegativeInt32Repaired(t *testing.T) {
 }
 
 func TestInputStringRules(t *testing.T) {
-	for _, raw := range []string{`"-1"`, `"9007199254740992"`, `"8589934592"` /* 1<<33 */, `"99999999999999999999"`} {
+	for _, raw := range []string{`"-1"`, `"9007199254740992"`, `"17179869184"` /* 1<<34 */, `"99999999999999999999"`} {
 		if _, err := decodeInput(t, raw); !errors.Is(err, ErrUnknownBits) {
 			t.Errorf("%s: err = %v, want ErrUnknownBits", raw, err)
 		}

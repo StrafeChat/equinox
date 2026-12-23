@@ -37,14 +37,14 @@ func TestMaskValues(t *testing.T) {
 	}{
 		{"DefaultEveryone", DefaultEveryone, 1436786719},
 		{"AllRoom", AllRoom, 1342144639 | 1<<31 | 1<<32},
-		{"AllSpace", AllSpace, 1<<33 - 1},
+		{"AllSpace", AllSpace, 1<<34 - 1},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
 			t.Errorf("%s = %d, want %d", tc.name, tc.got, tc.want)
 		}
 	}
-	// Every assigned bit, listed: 0-32, nothing above. A new bit is appended here, in bits.go,
+	// Every assigned bit, listed: 0-33, nothing above. A new bit is appended here, in bits.go,
 	// in the developer docs and in the web client's mirror together.
 	bits := []int64{
 		PermViewRoom, PermSendMessages, PermReadMessageHistory, PermAddReactions, PermUseExternalEmojis,
@@ -53,7 +53,7 @@ func TestMaskValues(t *testing.T) {
 		PermConnect, PermSpeak, PermVideo, PermMuteMembers, PermDeafenMembers, PermMoveMembers,
 		PermUseVAD, PermPrioritySpeaker, PermAttachFiles, PermCreatePublicThreads,
 		PermCreatePrivateThreads, PermSendMessagesInThreads, PermManageThreads, PermChangeNickname,
-		PermManageNicknames, PermEmbedLinks, PermManageWebhooks, PermMasquerade,
+		PermManageNicknames, PermEmbedLinks, PermManageWebhooks, PermMasquerade, PermManageEvents,
 	}
 	var all int64
 	for i, b := range bits {

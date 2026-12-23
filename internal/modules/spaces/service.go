@@ -56,6 +56,13 @@ type Service struct {
 	// member actions to the origin; fedInfo is its read-only part (see federation.go).
 	fed     Federator
 	fedInfo FederationInfo
+	// events keeps the space's events (service_events.go), nil with a repository that has none;
+	// notify is a word to an account from the instance, for their reminders.
+	events      EventStore
+	eventCounts eventCounts
+	notify      func(ctx context.Context, userID int64, text string) error
+	// now is time.Now; tests set it.
+	now func() time.Time
 	// memberRemoved: see SetMemberRemovedHook.
 	memberRemoved func(ctx context.Context, spaceID, userID int64)
 	// roomRemoved: see SetRoomRemovedHook.
@@ -167,6 +174,7 @@ func (s *Service) later(fn func()) {
 
 // roomGoing runs the room-removed hook, if any.
 func (s *Service) roomGoing(ctx context.Context, spaceID, roomID int64) {
+	s.eventsRoomGone(ctx, spaceID, roomID)
 	if s.roomRemoved != nil {
 		s.roomRemoved(ctx, spaceID, roomID)
 	}
@@ -179,7 +187,9 @@ func (s *Service) roomGoing(ctx context.Context, spaceID, roomID int64) {
 }
 
 func NewService(repo Repository, roomRepo rooms.Repository, userRepo auth.UserRepository, redis *redis.Client, cfg *config.Config) *Service {
-	return &Service{repo: repo, roomRepo: roomRepo, userRepo: userRepo, redis: redis, cfg: cfg}
+	s := &Service{repo: repo, roomRepo: roomRepo, userRepo: userRepo, redis: redis, cfg: cfg}
+	s.events, _ = repo.(EventStore)
+	return s
 }
 
 func (s *Service) stargateRegion() string {

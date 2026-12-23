@@ -323,6 +323,15 @@ Go identifiers, error strings, docs:
   the person's own words go in, a room they can no longer see is left unnamed, and what is left
   out is listed in `notHere`. Encrypted messages are only counted; the client exports those from
   its own keys (`web.strafe.chat/src/lib/encryptedExport.ts`) and nothing it decrypts is sent.
+- **Space events (`spaces/service_events.go`, `space_event.go`)** belong to the space's origin;
+  a mirror keeps a copy under the origin's event ids. A row holds the *first* occurrence and
+  `SpaceEvent.Occurrence` works out the current one in the event's own timezone: never add
+  weeks to a stored time. An event in a room follows that room's visibility (`CanViewRoom`,
+  `ViewersOf`, `channelPeers`) and goes when the room does. Answers and their counts change in
+  one conditional batch on `rev`, so a capacity holds however many answer at once; the counts
+  go out debounced. Which reminder someone asked for stays on their own instance and is never
+  relayed; `StartEventWorker` sends them as a PM from the official account. Changing events is
+  **Manage Events** (bit 33, space-scoped) and audit-logged; answering needs only seeing one.
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code

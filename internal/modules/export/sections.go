@@ -49,6 +49,7 @@ type Sources struct {
 	}
 	Spaces interface {
 		AccountSpaceIDs(ctx context.Context, userID int64, known []int64) ([]int64, error)
+		AccountEvents(ctx context.Context, userID int64, spaceIDs []int64) ([]spaces.SpaceEvent, error)
 		VisibleSpaceRooms(ctx context.Context, userID, spaceID int64) ([]*rooms.Room, *spaces.Snapshot, error)
 		SpaceRoles(ctx context.Context, spaceID int64) ([]spaces.SpaceRole, error)
 	}
@@ -116,6 +117,7 @@ func (s *Service) sections() []section {
 		{"rooms.json", "Rooms", "Your PMs and group PMs, with who is in them, and the rooms you muted or changed notifications for.", s.rooms},
 		{"saved_messages.json", "Saved messages", "The messages you saved and your reminders. Only which message it is: its text belongs to whoever wrote it.", s.saved},
 		{"scheduled_messages.json", "Scheduled messages", "Messages you have written that were not sent yet.", s.scheduled},
+		{"events.json", "Events", "The events in your spaces that you answered or created, with the reminder you asked for. An event is deleted two weeks after it ends.", s.events},
 		{"connections.json", "Connections", "Your linked accounts elsewhere, and who can see each.", s.connections},
 		{"applications.json", "Applications you own", "Your bots and OAuth2 applications, without their secrets and tokens.", s.applications},
 		{"authorized_applications.json", "Applications you authorized", "The applications you let use your account, and what for.", s.authorized},
@@ -270,6 +272,27 @@ func (s *Service) saved(ctx context.Context, u *auth.User, _ []*Place) (any, int
 			"saved_at": when(it.SavedAt), "remind_at": it.RemindAt, "reminded_at": it.RemindedAt})
 	}
 	return object{"saved_messages": rows}, len(rows), err
+}
+
+func (s *Service) events(ctx context.Context, u *auth.User, _ []*Place) (any, int, error) {
+	ids, err := s.src.Spaces.AccountSpaceIDs(ctx, u.ID, u.Spaces)
+	if err != nil {
+		return nil, 0, err
+	}
+	events, err := s.src.Spaces.AccountEvents(ctx, u.ID, ids)
+	rows := make([]object, 0, len(events))
+	for _, e := range events {
+		row := object{"id": id.Format(e.ID), "space_id": id.Format(e.SpaceID), "title": e.Title, "start_at": when(e.StartAt), "end_at": when(e.EndAt),
+			"timezone": e.Timezone, "recurrence": e.Recurrence, "created_by_you": e.CreatorID == u.ID}
+		if e.CreatorID == u.ID {
+			row["description"] = e.Description
+		}
+		if e.Mine != nil {
+			row["answer"], row["remind_minutes_before"], row["answered_at"] = e.Mine.Status, e.Mine.Remind, when(e.Mine.AnsweredAt)
+		}
+		rows = append(rows, row)
+	}
+	return object{"events": rows}, len(rows), err
 }
 
 func (s *Service) scheduled(ctx context.Context, u *auth.User, _ []*Place) (any, int, error) {

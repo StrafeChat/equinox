@@ -100,7 +100,10 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusForbidden, err.Error(), true
 	case errors.Is(err, ErrFederationOff), errors.Is(err, ErrNotRemoteSpace), errors.Is(err, ErrInvalidBanAppeal),
 		errors.Is(err, ErrInvalidSpaceRef), errors.Is(err, ErrAppealUnsupported),
-		errors.Is(err, ErrInvalidMemberNote), errors.Is(err, ErrTooManyMemberNotes):
+		errors.Is(err, ErrInvalidMemberNote), errors.Is(err, ErrTooManyMemberNotes),
+		errors.Is(err, ErrEventTitle), errors.Is(err, ErrEventDescription), errors.Is(err, ErrEventTimes), errors.Is(err, ErrEventTimezone),
+		errors.Is(err, ErrEventRecurrence), errors.Is(err, ErrEventLocation), errors.Is(err, ErrEventCapacity),
+		errors.Is(err, ErrTooManyEvents), errors.Is(err, ErrInvalidRSVP):
 		return http.StatusBadRequest, err.Error(), true
 	case errors.Is(err, ErrSpaceNotFound):
 		return http.StatusNotFound, "space not found", true
@@ -108,7 +111,8 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusNotFound, "invite not found", true
 	case errors.Is(err, ErrNotOfficialSpace):
 		return http.StatusForbidden, err.Error(), true
-	case errors.Is(err, ErrVanityTaken), errors.Is(err, ErrAlreadyAppealed), errors.Is(err, ErrNoOpenBanAppeal), errors.Is(err, ErrNotBanned):
+	case errors.Is(err, ErrVanityTaken), errors.Is(err, ErrAlreadyAppealed), errors.Is(err, ErrNoOpenBanAppeal), errors.Is(err, ErrNotBanned),
+		errors.Is(err, ErrEventFull), errors.Is(err, ErrEventOver):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, ErrInvalidVanityCode), errors.Is(err, ErrVanityReserved):
 		return http.StatusBadRequest, err.Error(), true
@@ -120,13 +124,13 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusBadRequest, err.Error(), true
 	case errors.Is(err, ErrInvalidRoom):
 		return http.StatusNotFound, "room not found", true
-	case errors.Is(err, ErrMemberNotFound), errors.Is(err, ErrMemberNoteNotFound):
+	case errors.Is(err, ErrMemberNotFound), errors.Is(err, ErrMemberNoteNotFound), errors.Is(err, ErrEventNotFound):
 		return http.StatusNotFound, err.Error(), true
 	case errors.Is(err, ErrMemberProfileChanged):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, ErrNotMember), errors.Is(err, ErrMissingPerm), errors.Is(err, ErrRoleHierarchy),
 		errors.Is(err, ErrCannotModerateOwner), errors.Is(err, ErrNotSpaceOwner), errors.Is(err, ErrPermissionEscalation),
-		errors.Is(err, ErrInsufficientSpacePermission), errors.Is(err, ErrBanned), errors.Is(err, ErrNotNoteAuthor),
+		errors.Is(err, ErrInsufficientSpacePermission), errors.Is(err, ErrBanned), errors.Is(err, ErrNotNoteAuthor), errors.Is(err, ErrBotRSVP),
 		errors.Is(err, ErrCannotChangeNickname), errors.Is(err, ErrCannotChangeOwnerNickname), errors.Is(err, ErrNotOwnProfile),
 		errors.Is(err, ErrCannotResetOwnerProfile):
 		return http.StatusForbidden, err.Error(), true

@@ -64,6 +64,7 @@ type Federator interface {
 	FederationInfo
 	appealFederator
 	noteFederator
+	eventFederator
 	AfterSpaceUpdated(ctx context.Context, sp *Space)
 	AfterSpaceDeleted(ctx context.Context, sp *Space)
 	AfterSpaceMemberAdded(ctx context.Context, spaceID int64, m *SpaceMember)

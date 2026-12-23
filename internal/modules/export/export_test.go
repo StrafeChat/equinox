@@ -101,6 +101,10 @@ func (roomSource) GetParticipants(context.Context, int64) ([]int64, error) { ret
 
 type spaceSource struct{ rooms roomSource }
 
+func (spaceSource) AccountEvents(context.Context, int64, []int64) ([]spaces.SpaceEvent, error) {
+	return []spaces.SpaceEvent{{ID: 1, SpaceID: 2, CreatorID: 1, Title: "Film night", Mine: &spaces.EventRSVP{Status: spaces.RSVPGoing}},
+		{ID: 3, SpaceID: 2, CreatorID: 9, Title: "Someone's party", Description: "not theirs", Mine: &spaces.EventRSVP{Status: spaces.RSVPInterested}}}, nil
+}
 func (spaceSource) AccountSpaceIDs(context.Context, int64, []int64) ([]int64, error) {
 	return []int64{100, 666}, nil // 666 is gone, and still on the account
 }
@@ -335,6 +339,7 @@ func TestArchive(t *testing.T) {
 		"applications.json":            {"Weather"},
 		"authorized_applications.json": {"Calendar"},
 		"scheduled_messages.json":      {"later"},
+		"events.json":                  {"Film night", "going", "Someone's party", "interested"},
 		"security.json":                {"Yubikey", "Firefox/140.0"},
 		"activity.json":                {"Tetris"},
 		"files/500-.._.._etc_passwd":   {"attachments/500"},

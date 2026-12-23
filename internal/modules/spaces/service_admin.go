@@ -153,6 +153,9 @@ func (s *Service) deleteSpaceCascade(ctx context.Context, actorID int64, sp *Spa
 			"space_id": id.Format(spaceID),
 		})
 	}
+	if err := s.deleteEvents(ctx, spaceID); err != nil {
+		return err
+	}
 	// Calls end ahead of the member rows: who hears the last voice states is read from them.
 	for _, row := range roomRows {
 		s.roomGoing(ctx, spaceID, row.RoomID)

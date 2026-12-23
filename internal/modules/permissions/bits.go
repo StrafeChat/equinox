@@ -98,6 +98,10 @@ const (
 	PermMasquerade     int64 = 1 << 32
 )
 
+// PermManageEvents (space-scoped, off for @everyone, so no data migration) creates, edits and
+// deletes the space's events. Answering one needs only seeing it.
+const PermManageEvents int64 = 1 << 33
+
 // AllThreads is every thread bit; DefaultThreads is what @everyone gets: start public
 // threads and talk in threads.
 const (
@@ -130,7 +134,7 @@ const AllRoom = PermViewRoom | PermSendMessages | PermReadMessageHistory |
 // Administrator resolves to for SpacePermissionBase.
 const AllSpace = AllRoom | PermManageRoles | PermManageRooms | PermKickMembers |
 	PermBanMembers | PermAdministrator | PermManageSpace | PermCreateInvite | PermManageEmojis |
-	PermChangeNickname | PermManageNicknames
+	PermChangeNickname | PermManageNicknames | PermManageEvents
 
 // ApplyOverwrites applies Discord-style allow/deny overwrites in order (each step: clear deny, then set allow).
 func ApplyOverwrites(base int64, overwrites []struct{ Allow, Deny int64 }) int64 {

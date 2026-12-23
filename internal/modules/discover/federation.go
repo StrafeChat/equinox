@@ -2,6 +2,8 @@ package discover
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -110,6 +112,7 @@ func (s *Service) SharedListings(ctx context.Context) ([]RemoteListing, error) {
 			Tags:        e.Tags,
 			MemberCount: e.Space.MemberCount,
 			OnlineCount: e.Space.OnlineCount,
+			Events:      e.Space.Events,
 		})
 		if len(out) >= MaxRemotePerPeer {
 			break
@@ -172,6 +175,7 @@ func (s *Service) RefreshRemote(ctx context.Context) {
 			listings[i].Name = clampLine(listings[i].Name, 100)
 			listings[i].Description = clampLine(listings[i].Description, 1000)
 			listings[i].Tags = clampTags(listings[i].Tags)
+			listings[i].Events = clampEvents(listings[i].Events)
 		}
 		if err := s.repo.ReplaceRemote(ctx, domain, RemoteDirectory{Spaces: listings, Bots: bots}); err != nil {
 			logger.Err("discover", err, map[string]any{"stage": "store_remote", "peer": domain})
@@ -224,6 +228,21 @@ func (s *Service) ForgetPeer(ctx context.Context, domain string) error {
 	return nil
 }
 
+// clampEvents holds a peer to what this instance puts on its own cards.
+func clampEvents(list []spaces.PublicEvent) []spaces.PublicEvent {
+	out := []spaces.PublicEvent{}
+	for _, e := range list {
+		e.Title = clampLine(e.Title, spaces.MaxEventTitleRunes)
+		if e.Recurrence != spaces.RecurrenceWeekly {
+			e.Recurrence = ""
+		}
+		if e.Title != "" && e.EndAt.After(e.StartAt) && len(out) < spaces.MaxPublicEvents {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // remoteEntries is every peer listing worth showing, as directory cards. Listings from a
 // peer that is no longer allowed are skipped (and cleaned up on the next refresh).
 func (s *Service) remoteEntries(ctx context.Context) []Entry {
@@ -244,6 +263,10 @@ func (s *Service) remoteEntries(ctx context.Context) []Entry {
 		r := rows[i]
 		if !allowed[r.Domain] {
 			continue
+		}
+		var events []spaces.PublicEvent
+		if r.EventsJSON != "" {
+			_ = json.Unmarshal([]byte(r.EventsJSON), &events)
 		}
 		out = append(out, Entry{
 			Listing: Listing{
@@ -266,6 +289,7 @@ func (s *Service) remoteEntries(ctx context.Context) []Entry {
 				Description:  r.Description,
 				MemberCount:  r.MemberCount,
 				OnlineCount:  r.OnlineCount,
+				Events:       slices.DeleteFunc(events, func(e spaces.PublicEvent) bool { return !e.EndAt.After(time.Now()) }),
 			},
 		})
 	}
