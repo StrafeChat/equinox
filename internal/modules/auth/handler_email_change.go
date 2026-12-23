@@ -73,21 +73,8 @@ func emailStateJSON(st *EmailState) fiber.Map {
 	return fiber.Map{"email": st.Email, "verified_email": st.Verified, "pending": pending}
 }
 
-// emailChangeCaller is the session user, or nil after writing the 403: only a person's own
-// session may read or change the address. requireAuth already refuses OAuth2 tokens; a bot
-// token has no session, and system accounts and federation shadows never sign in, but are
-// refused here too rather than relied on.
 func (h *Handler) emailChangeCaller(c fiber.Ctx) (*User, error) {
-	user := GetUser(c)
-	if user == nil {
-		c.Set("Cache-Control", "no-store")
-		return nil, c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
-	}
-	if GetSession(c) == nil || user.Bot || user.System || user.IsRemote() {
-		c.Set("Cache-Control", "no-store")
-		return nil, c.Status(http.StatusForbidden).JSON(fiber.Map{"error": ErrSessionRequired.Error(), "code": "session_required"})
-	}
-	return user, nil
+	return personalSession(c, ErrSessionRequired.Error())
 }
 
 // GetEmail handles GET /users/@me/email.

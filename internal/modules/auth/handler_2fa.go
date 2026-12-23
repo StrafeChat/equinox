@@ -128,11 +128,15 @@ func (h *Handler) FinishWebAuthnLogin(c fiber.Ctx) error {
 
 // --- Settings: managing a signed-in account's own 2FA ---
 
+func factorSettingsCaller(c fiber.Ctx) (*User, error) {
+	return personalSession(c, "only a signed-in person can manage two-factor authentication")
+}
+
 // TwoFactorStatus handles GET /users/@me/2fa.
 func (h *Handler) TwoFactorStatus(c fiber.Ctx) error {
-	user := GetUser(c)
+	user, done := factorSettingsCaller(c)
 	if user == nil {
-		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+		return done
 	}
 	status, err := h.svc.TwoFactorStatus(c.Context(), user.ID)
 	if err != nil {
@@ -143,15 +147,14 @@ func (h *Handler) TwoFactorStatus(c fiber.Ctx) error {
 
 // SetupTOTP handles POST /users/@me/2fa/totp/setup.
 func (h *Handler) SetupTOTP(c fiber.Ctx) error {
-	user := GetUser(c)
+	user, done := factorSettingsCaller(c)
 	if user == nil {
-		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+		return done
 	}
 	secret, otpauthURL, err := h.svc.SetupTOTP(c.Context(), user.ID)
 	if err != nil {
 		return h.writeTwoFactorError(c, err)
 	}
-	c.Set("Cache-Control", "no-store")
 	return c.Status(http.StatusOK).JSON(fiber.Map{"secret": secret, "otpauth_url": otpauthURL})
 }
 
@@ -161,9 +164,9 @@ type totpEnableInput struct {
 
 // EnableTOTP handles POST /users/@me/2fa/totp/enable.
 func (h *Handler) EnableTOTP(c fiber.Ctx) error {
-	user := GetUser(c)
+	user, done := factorSettingsCaller(c)
 	if user == nil {
-		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+		return done
 	}
 	var in totpEnableInput
 	if err := json.Unmarshal(c.Body(), &in); err != nil || strings.TrimSpace(in.Code) == "" {
@@ -173,7 +176,6 @@ func (h *Handler) EnableTOTP(c fiber.Ctx) error {
 	if err != nil {
 		return h.writeTwoFactorError(c, err)
 	}
-	c.Set("Cache-Control", "no-store")
 	return c.Status(http.StatusOK).JSON(fiber.Map{"recovery_codes": codes})
 }
 
@@ -183,9 +185,9 @@ type passwordInput struct {
 
 // DisableTOTP handles POST /users/@me/2fa/totp/disable.
 func (h *Handler) DisableTOTP(c fiber.Ctx) error {
-	user := GetUser(c)
+	user, done := factorSettingsCaller(c)
 	if user == nil {
-		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+		return done
 	}
 	var in passwordInput
 	if err := json.Unmarshal(c.Body(), &in); err != nil || in.Password == "" {
@@ -199,15 +201,14 @@ func (h *Handler) DisableTOTP(c fiber.Ctx) error {
 
 // BeginWebAuthnRegistration handles POST /users/@me/2fa/webauthn/register/begin.
 func (h *Handler) BeginWebAuthnRegistration(c fiber.Ctx) error {
-	user := GetUser(c)
+	user, done := factorSettingsCaller(c)
 	if user == nil {
-		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+		return done
 	}
 	creation, err := h.svc.BeginWebAuthnRegistration(c.Context(), user.ID)
 	if err != nil {
 		return h.writeTwoFactorError(c, err)
 	}
-	c.Set("Cache-Control", "no-store")
 	return c.Status(http.StatusOK).JSON(creation)
 }
 
@@ -216,24 +217,23 @@ func (h *Handler) BeginWebAuthnRegistration(c fiber.Ctx) error {
 // for the key travels as a query parameter instead of a body field so the body needs no
 // unwrapping before it reaches the WebAuthn parser.
 func (h *Handler) FinishWebAuthnRegistration(c fiber.Ctx) error {
-	user := GetUser(c)
+	user, done := factorSettingsCaller(c)
 	if user == nil {
-		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+		return done
 	}
 	name := c.Query("name")
 	codes, err := h.svc.FinishWebAuthnRegistration(c.Context(), user.ID, name, c.Body())
 	if err != nil {
 		return h.writeTwoFactorError(c, err)
 	}
-	c.Set("Cache-Control", "no-store")
 	return c.Status(http.StatusCreated).JSON(fiber.Map{"recovery_codes": codes})
 }
 
 // DeleteWebAuthnCredential handles DELETE /users/@me/2fa/webauthn/:credential_id.
 func (h *Handler) DeleteWebAuthnCredential(c fiber.Ctx) error {
-	user := GetUser(c)
+	user, done := factorSettingsCaller(c)
 	if user == nil {
-		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+		return done
 	}
 	// credential_id is base64url (RFC 4648 §5: A-Za-z0-9-_ only), which needs no
 	// percent-decoding - unlike a route param that can carry arbitrary text.
@@ -253,9 +253,9 @@ func (h *Handler) DeleteWebAuthnCredential(c fiber.Ctx) error {
 
 // RegenerateRecoveryCodes handles POST /users/@me/2fa/recovery_codes/regenerate.
 func (h *Handler) RegenerateRecoveryCodes(c fiber.Ctx) error {
-	user := GetUser(c)
+	user, done := factorSettingsCaller(c)
 	if user == nil {
-		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+		return done
 	}
 	var in passwordInput
 	if err := json.Unmarshal(c.Body(), &in); err != nil || in.Password == "" {
@@ -265,6 +265,5 @@ func (h *Handler) RegenerateRecoveryCodes(c fiber.Ctx) error {
 	if err != nil {
 		return h.writeTwoFactorError(c, err)
 	}
-	c.Set("Cache-Control", "no-store")
 	return c.Status(http.StatusOK).JSON(fiber.Map{"recovery_codes": codes})
 }

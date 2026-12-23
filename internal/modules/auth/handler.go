@@ -248,6 +248,21 @@ const (
 	LocalsKeySession = "session"
 )
 
+// personalSession restricts account security settings to a signed-in
+// person. RequireAuth also accepts bot tokens, which have no user session.
+func personalSession(c fiber.Ctx, message string) (*User, error) {
+	c.Set("Cache-Control", "no-store")
+	user := GetUser(c)
+	if user == nil {
+		return nil, c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+	}
+	session := GetSession(c)
+	if session == nil || session.UserID != user.ID || user.Bot || user.System || user.IsRemote() {
+		return nil, c.Status(http.StatusForbidden).JSON(fiber.Map{"error": message, "code": "session_required"})
+	}
+	return user, nil
+}
+
 func GetUser(c fiber.Ctx) *User {
 	v := c.Locals(LocalsKeyUser)
 	if u, ok := v.(*User); ok {
