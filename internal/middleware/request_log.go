@@ -40,10 +40,15 @@ func RequestLog() fiber.Handler {
 }
 
 // RedactPath keeps secrets that ride in a URL out of the log: a webhook's token
-// (/webhooks/<id>/<token>/... -> /webhooks/<id>/[token]/...). The literal /token (reset) and
+// (/webhooks/<id>/<token>/... -> /webhooks/<id>/[token]/...) and a data export's one-time
+// ticket (/exports/<ticket> -> /exports/[ticket]). The literal /token (reset) and
 // /messages/... (the header form) segments are not secrets and stay. Matching ignores case,
 // as Fiber's routing does (/WEBHOOKS/<id>/<token> reaches the execute route too).
 func RedactPath(path string) string {
+	const exports = "/exports/"
+	if i := strings.Index(strings.ToLower(path), exports); i >= 0 {
+		return path[:i+len(exports)] + "[ticket]"
+	}
 	const marker = "/webhooks/"
 	i := strings.Index(strings.ToLower(path), marker)
 	if i < 0 {

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Username}} on {{.Instance}}: account export</title>
+<style>
+:root { color-scheme: light dark; --line: #d8dbe2; --soft: #5b6270; }
+@media (prefers-color-scheme: dark) { :root { --line: #3a3f4b; --soft: #a3aab8; } }
+body { font: 16px/1.55 system-ui, sans-serif; max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+h1 { font-size: 1.6rem; line-height: 1.25; margin: 0; }
+h2 { font-size: 1.15rem; margin: 2.5rem 0 .5rem; }
+p, li { max-width: 40rem; }
+.soft { color: var(--soft); }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { max-width: none; border-top: 1px solid var(--line); padding: .8rem 0; }
+.list p { margin: .15rem 0 0; }
+.count { float: right; margin-left: 1rem; font-variant-numeric: tabular-nums; }
+code { font-size: .9em; }
+ul:not(.list) { padding-left: 1.2rem; }
+ul:not(.list) li { margin: .4rem 0; }
+</style>
+</head>
+<body>
+<h1>Account data of {{.Username}}</h1>
+<p class="soft">From {{.Instance}}, {{.CreatedAt.Format "2 January 2006 at 15:04 UTC"}}. Account id {{.Account}}.</p>
+{{if .Incomplete}}
+<h2>This export is incomplete</h2>
+<ul>{{range .Incomplete}}<li>{{.}}</li>{{end}}</ul>
+<p>Ask for another one later to get what is missing.</p>
+{{end}}
+<h2>What is in it</h2>
+<ul class="list">
+{{range .Contents}}<li><span class="count soft">{{.Items}}</span><a href="{{.Path}}">{{.Title}}</a> <code class="soft">{{.Path}}</code><p class="soft">{{.About}}</p></li>
+{{end}}</ul>
+{{if .Encrypted}}<p>{{.Encrypted}} of your messages are end-to-end encrypted. The server cannot read them, so they are counted in <code>messages.json</code> but not included.</p>{{end}}
+<h2>What is not</h2>
+<ul>{{range .NotHere}}<li>{{.}}</li>{{end}}</ul>
+<h2>Reading the files</h2>
+<p>Each <code>.json</code> file is plain text (UTF-8) that a browser or text editor opens. Ids are written as text because they are too large for some programs to hold as numbers, and times are UTC. <code>export.json</code> describes this archive for programs: format <code>{{.Format}}</code>, version {{.Version}}.</p>
+<p>Keep this somewhere safe. It holds your email address, where you signed in from, and what you wrote.</p>
+</body>
+</html>

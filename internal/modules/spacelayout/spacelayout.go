@@ -132,6 +132,15 @@ type reply struct {
 	UpdatedAt *time.Time `json:"updated_at"`
 }
 
+// Load is userID's arrangement of their spaces, nil when they never made one.
+func Load(ctx context.Context, session gocqlx.Session, userID int64) (*Layout, error) {
+	r, err := (&Handler{session: session}).load(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return r.Layout, nil
+}
+
 func (h *Handler) load(ctx context.Context, userID int64) (*reply, error) {
 	var raw string
 	var at time.Time

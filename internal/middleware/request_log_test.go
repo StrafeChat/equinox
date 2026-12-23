@@ -19,6 +19,9 @@ func TestRedactPathKeepsWebhookTokensOutOfLogs(t *testing.T) {
 		"/rooms/1/webhooks":                     "/rooms/1/webhooks",
 		"/rooms/1/messages":                     "/rooms/1/messages",
 		"/voice/webhook":                        "/voice/webhook",
+		"/exports/one-time":                     "/exports/[ticket]",
+		"/api/Exports/one-time/":                "/api/Exports/[ticket]",
+		"/users/@me/export":                     "/users/@me/export",
 	}
 	for in, want := range cases {
 		if got := RedactPath(in); got != want {

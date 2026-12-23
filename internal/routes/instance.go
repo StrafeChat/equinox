@@ -111,6 +111,7 @@ func SetupInstanceRoutes(d Deps) {
 	// before SetupUsersRoutes' /users/@me group, and like it refuses OAuth2 tokens.
 	d.App.Get("/users/@me/deletion-preview", requireAuth, perUserLimiter(30, time.Minute), h.OwnDeletionPreview)
 	d.App.Post("/users/@me/delete", requireAuth, perUserLimiter(5, time.Minute), h.DeleteOwnAccount)
+	registerExportRoutes(d, requireAuth, stepUpSvc.StepUp, svc.Notify)
 
 	r := d.App.Group("/instance", requireAuth)
 	r.Get("/me", h.Me)

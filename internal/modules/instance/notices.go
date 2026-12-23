@@ -151,6 +151,11 @@ func (s *Service) notify(ctx context.Context, userID int64, text string) error {
 	return err
 }
 
+// Notify is notify for other modules: a word from the instance about the person's own account.
+func (s *Service) Notify(ctx context.Context, userID int64, text string) error {
+	return s.notify(ctx, userID, text)
+}
+
 // notifyBestEffort sends a notice and swallows the error (logging it): a notice must never
 // be the reason a moderation action fails.
 func (s *Service) notifyBestEffort(ctx context.Context, userID int64, text string) {

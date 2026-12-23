@@ -314,6 +314,15 @@ Go identifiers, error strings, docs:
   out once, and an interrupted attempt is shown, not retried. Sending also asks `BanChecker`,
   since a ban ends sessions but not what was scheduled. `HoldUploads` keeps the files from the
   orphan sweep.
+- **Data export (`internal/modules/export`)**: `POST /users/@me/export` re-authenticates
+  (`auth.Service.StepUp`), tells the person through the official account and hands out a
+  single-use ticket; `GET /exports/:ticket` builds the zip while it streams, so **no finished
+  archive is ever stored**. A new module that keeps something about a person adds a `section`
+  (and, as before, a purge in `instance/account_delete_model.go`). Sections name each field they
+  write: never marshal a database row, or the next secret column is in everyone's export. Only
+  the person's own words go in, a room they can no longer see is left unnamed, and what is left
+  out is listed in `notHere`. Encrypted messages are only counted; the client exports those from
+  its own keys (`web.strafe.chat/src/lib/encryptedExport.ts`) and nothing it decrypts is sent.
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code

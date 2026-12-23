@@ -88,3 +88,25 @@ func KeyFromURL(url string) string {
 	}
 	return strings.Trim(url[i+len("/v1/"):], "/")
 }
+
+// Get opens an object for reading; the caller closes it. There is no overall time limit, since
+// a large object copied to a slow reader takes as long as the reader does: ctx ends it.
+func Get(ctx context.Context, baseURL, key string) (io.ReadCloser, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return nil, fmt.Errorf("nebula: empty base URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v1/"+key, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode != http.StatusOK {
+		res.Body.Close()
+		return nil, fmt.Errorf("nebula: GET %s: %s", key, res.Status)
+	}
+	return res.Body, nil
+}
