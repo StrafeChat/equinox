@@ -935,32 +935,8 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 			return nil, err
 		}
 	}
-	// A direct message across a block is refused here, not merely hidden by the client -
-	// otherwise the blocked side keeps delivering (and notifying) through the existing room.
-	if room.Type == rooms.TypePM && len(participants) == 2 {
-		other := participants[0]
-		if other == userID {
-			other = participants[1]
-		}
-		if other != userID {
-			// The other account was deleted (no row, or a tombstoned shadow): the PM stays
-			// readable but nobody can write into it any more.
-			if ou, uerr := s.userRepo.GetByID(ctx, other); uerr == nil && (ou == nil || ou.IsDeleted()) {
-				return nil, ErrRecipientDeleted
-			}
-			blocked, berr := s.blockedBetween(ctx, userID, other)
-			if berr != nil {
-				return nil, berr
-			}
-			if blocked {
-				return nil, ErrBlocked
-			}
-			// An official DM is one-way: the instance account never reads, so a reply would
-			// be a dead letter. Refuse it unless the sender IS the official account.
-			if ou, uerr := s.userRepo.GetByID(ctx, other); uerr == nil && ou != nil && ou.System {
-				return nil, ErrSystemReadOnly
-			}
-		}
+	if err := s.checkPMRecipient(ctx, userID, room, participants); err != nil {
+		return nil, err
 	}
 	// Attachments are claimed before content validation so an attachment-only message
 	// (no text) is valid in a plaintext room; E2EE rooms always carry ciphertext because

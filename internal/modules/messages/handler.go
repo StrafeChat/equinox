@@ -261,15 +261,9 @@ func WriteRefusal(c fiber.Ctx, status int, body fiber.Map) error {
 // not be asked (channels of spaces hosted elsewhere).
 func originError(c fiber.Ctx, err error) (error, bool) {
 	var oe *OriginError
-	if errors.As(err, &oe) {
-		body := fiber.Map{"error": oe.Message}
-		for k, v := range oe.Body {
-			body[k] = v
-		}
-		return WriteRefusal(c, oe.Status, body), true
-	}
-	if errors.Is(err, ErrOriginUnavailable) {
-		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": err.Error()}), true
+	if errors.As(err, &oe) || errors.Is(err, ErrOriginUnavailable) {
+		status, body := Refusal(err)
+		return WriteRefusal(c, status, body), true
 	}
 	return nil, false
 }

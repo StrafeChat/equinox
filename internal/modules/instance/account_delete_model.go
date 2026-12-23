@@ -118,6 +118,11 @@ type AccountFederation interface {
 	AfterAccountDeleted(ctx context.Context, u *auth.User, domains map[string]struct{})
 }
 
+// AccountScheduled is the messages the account wrote to be sent later (scheduled.Service).
+type AccountScheduled interface {
+	PurgeUser(ctx context.Context, userID int64) error
+}
+
 // AccountPartitions drops the per-user partitions nothing else deletes (account_delete_repo.go).
 type AccountPartitions interface {
 	DeleteUserPartitions(ctx context.Context, userID int64) error
@@ -125,13 +130,14 @@ type AccountPartitions interface {
 
 // AccountDeletionDeps is everything the deletion pipeline needs beyond ModerationDeps. Set
 // with SetAccountDeletion; without it the endpoints answer ErrDeletionUnavailable. Voice,
-// Federation, Partitions and the func fields may be nil.
+// Federation, Scheduled, Partitions and the func fields may be nil.
 type AccountDeletionDeps struct {
 	Spaces        AccountSpaces
 	Rooms         AccountRooms
 	Groups        GroupLeaver
 	Relationships AccountRelationships
 	Devices       AccountDevices
+	Scheduled     AccountScheduled
 	OAuth         AccountOAuth
 	Push          AccountPush
 	Connections   AccountConnections

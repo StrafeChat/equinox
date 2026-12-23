@@ -619,6 +619,9 @@ func (s *Service) purgeAccountData(ctx context.Context, actorID int64, u *auth.U
 	if _, err := s.del.Relationships.PurgeUser(ctx, u); err != nil {
 		warn("relationships", err)
 	}
+	if s.del.Scheduled != nil {
+		warn("scheduled_messages", s.del.Scheduled.PurgeUser(ctx, u.ID))
+	}
 	if _, err := s.del.Devices.PurgeUser(ctx, u.ID); err != nil {
 		warn("devices", err)
 	}

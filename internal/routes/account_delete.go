@@ -65,6 +65,7 @@ func wireAccountDeletion(d Deps, svc *instance.Service, userRepo auth.UserReposi
 		Groups:        roomSvc,
 		Relationships: relSvc,
 		Devices:       devices.NewService(devices.NewRepository(d.Scylla), d.Redis, d.Config),
+		Scheduled:     newScheduledService(d, messages.NewService(messages.NewRepository(d.Scylla), roomRepo, userRepo, d.Redis, d.Config, spaceSvc)),
 		OAuth:         oauth.NewService(oauth.NewRepository(d.Scylla), appRepo, userRepo),
 		Push:          push.NewPurger(push.NewRepository(d.Scylla), d.Redis),
 		Connections:   newConnectionsService(d, userRepo),

@@ -305,6 +305,15 @@ Go identifiers, error strings, docs:
   apply as ever. Reminders wait in hourly buckets (`saved_message_reminders`); one API replica
   sweeps them and `Store.Fire` (a conditional update) makes each go off once. The push is a
   `msg` payload marked `rem`, which apps that do not know the flag still show and open.
+- **Scheduled messages (`internal/modules/scheduled`)**: in a plaintext room the server keeps the
+  text and sends it through `messages.Create` at its time, so every check is made then. For an
+  end-to-end encrypted room it holds only a copy encrypted to the author's own devices, sends
+  `SCHEDULED_MESSAGE_DUE`, and a device hands in the message encrypted for the room; never accept
+  plaintext for one, and a message is refused if the room's encryption changed since it was
+  written. Every write is conditional on `rev`: claiming one (`state` sending) is what makes it go
+  out once, and an interrupted attempt is shown, not retried. Sending also asks `BanChecker`,
+  since a ban ends sessions but not what was scheduled. `HoldUploads` keeps the files from the
+  orphan sweep.
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code

@@ -47,6 +47,7 @@ func SetupMessagesRoutes(d Deps) {
 	registerWebhookRoutes(d, requireAuth, msgSvc, roomRepo, spaceSvc, userRepo)
 
 	registerSavedRoutes(d, requireAuth, msgSvc)
+	registerScheduledRoutes(d, requireAuth, msgSvc)
 
 	r := d.App.Group("/rooms", requireAuth)
 	// Uploads are the one message action that costs disk: cap them per account so a flood
