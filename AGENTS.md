@@ -165,7 +165,8 @@ Go identifiers, error strings, docs:
   bot token, `SESSION_REVOKED {"reason":"deleted"}`), everything that was only the account's
   goes through each module's own leave / unfriend / revoke path (owned spaces only with
   `take_down_spaces`, owned applications and their bots only with `delete_applications`; a
-  space owned on another instance always blocks), peers get `POST /users/delete`, and last
+  space owned on another instance always blocks), every peer this instance has met gets
+  `POST /users/delete` (former contacts hold shadows too), and last
   `UserRepository.DeleteAccount` removes the `users` row with its `users_by_username` and
   `users_by_email` claims in one logged batch, so the name and address are free at once.
   Messages stay and serialize with a `deleted: true` placeholder author; a 1:1 PM keeps the

@@ -156,6 +156,7 @@ func (h *Handler) LookupUser(c fiber.Ctx) error {
 	if u == nil || u.IsRemote() {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 	}
+	h.svc.meetPeer(c.Context(), RequesterDomain(c))
 	return c.JSON(h.svc.ProfileOf(u))
 }
 
@@ -172,6 +173,7 @@ func (h *Handler) GetUser(c fiber.Ctx) error {
 	if u == nil || u.IsRemote() {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 	}
+	h.svc.meetPeer(c.Context(), RequesterDomain(c))
 	return c.JSON(h.svc.ProfileOf(u))
 }
 

@@ -32,8 +32,8 @@ import (
 // resurrected or renamed (EnsureShadow). A third instance's word that an account is deleted
 // is only a hint: the account's home is asked, and only its 404 makes a tombstone.
 
-// DeletionAudience is every peer that may hold a shadow of a local account about to be
-// deleted: the audience of a profile update (the homes of everyone it shares a PM or group
+// DeletionAudience is every peer known to hold a shadow of a local account about to be
+// deleted (what the person deleting is shown): the audience of a profile update (the homes of everyone it shares a PM or group
 // with, the homes of its remote friends, every instance sharing a space with it) plus the
 // homes of the remote accounts it has a pending friend request with either way. Computed
 // before anything is torn down - afterwards nothing would say where the account was known.
@@ -48,14 +48,28 @@ func (s *Service) DeletionAudience(ctx context.Context, u *auth.User, requestCou
 	return domains
 }
 
-// AfterAccountDeleted tells each peer in domains that the local account u was deleted, one
-// POST /users/delete each through the durable outbox. The per-peer outbox delivers in order,
-// so the notice arrives after the relays the deletion already queued (leaves, unfriends).
+// AfterAccountDeleted tells each peer in domains, and every other peer this instance has met,
+// that the local account u was deleted, one POST /users/delete each through the durable
+// outbox. The per-peer outbox delivers in order, so the notice arrives after the relays the
+// deletion already queued (leaves, unfriends).
+//
+// Every peer, because domains only has the account's current contacts: an instance it has
+// since left (a space, a friendship) still holds its shadow, and anything kept about it such
+// as moderator notes. Remembering per account where it has been would be a log of its
+// contacts; telling a peer that never met it says only that an opaque id is gone, which that
+// peer ignores (UserDeleted).
 func (s *Service) AfterAccountDeleted(ctx context.Context, u *auth.User, domains map[string]struct{}) {
-	if u == nil || u.IsRemote() || len(domains) == 0 {
+	if u == nil || u.IsRemote() {
 		return
 	}
-	s.fanOut(ctx, domains, http.MethodPost, "/users/delete", UserDeletedNotice{User: s.LocalFID(u.ID)})
+	told := make(map[string]struct{}, len(domains))
+	for d := range domains {
+		told[d] = struct{}{}
+	}
+	for _, d := range s.PeerDomains(ctx) {
+		told[d] = struct{}{}
+	}
+	s.fanOut(ctx, told, http.MethodPost, "/users/delete", UserDeletedNotice{User: s.LocalFID(u.ID)})
 }
 
 // DropMirrorIfEmpty drops a mirrored space nobody here is a member of any more (the spaces

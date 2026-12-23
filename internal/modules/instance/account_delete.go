@@ -536,8 +536,9 @@ func (s *Service) purgeAccount(ctx context.Context, actorID int64, u *auth.User,
 	// 11. Everything else that was only the account's.
 	s.purgeAccountData(ctx, actorID, u, res, warn)
 
-	// 12. Peers, through the durable outbox: after the relays the steps above queued.
-	if s.del.Federation != nil && len(snap.audience) > 0 {
+	// 12. Peers, through the durable outbox: after the relays the steps above queued. Every
+	// peer this instance has met, not only the current contacts in the audience.
+	if s.del.Federation != nil {
 		s.del.Federation.AfterAccountDeleted(ctx, u, snap.audience)
 	}
 

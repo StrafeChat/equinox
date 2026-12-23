@@ -139,6 +139,23 @@ func (r *adRooms) RemoveParticipant(_ context.Context, roomID, userID int64) err
 type adFedRepo struct {
 	Repository
 	outbox []OutboxEntry
+	peers  []Peer
+}
+
+func (r *adFedRepo) ListPeers(context.Context) ([]Peer, error) { return r.peers, nil }
+
+func (r *adFedRepo) GetPeer(_ context.Context, domain string) (*Peer, error) {
+	for i := range r.peers {
+		if r.peers[i].Domain == domain {
+			return &r.peers[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *adFedRepo) UpsertPeer(_ context.Context, p *Peer) error {
+	r.peers = append(r.peers, *p)
+	return nil
 }
 
 func (r *adFedRepo) PutOutbox(_ context.Context, e *OutboxEntry, _ time.Duration) error {
@@ -452,5 +469,62 @@ func TestDeletionAudienceAndNotice(t *testing.T) {
 	w.s.AfterAccountDeleted(ctx, w.users.byID[adShadow], map[string]struct{}{"a.example": {}})
 	if len(repo.outbox) != 1 {
 		t.Fatalf("a shadow's deletion was announced: %+v", repo.outbox)
+	}
+}
+
+// An instance the account has left (no shared space, room or friendship any more) still holds
+// its shadow, so every peer on record is told, each once, and a blocked one never.
+func TestAccountDeletedTellsFormerContacts(t *testing.T) {
+	w := adPeer(t, nil)
+	repo := w.s.repo.(*adFedRepo)
+	repo.peers = []Peer{{Domain: "a.example"}, {Domain: "c.example"}, {Domain: "blocked.example", Blocked: true}}
+	told := func(audience map[string]struct{}) map[string]int {
+		repo.outbox = nil
+		w.s.AfterAccountDeleted(context.Background(), w.users.byID[adBob], audience)
+		out := map[string]int{}
+		for _, e := range repo.outbox {
+			if e.Path != "/users/delete" || e.Body != `{"user":"@501:b.example"}` {
+				t.Fatalf("unexpected relay %+v", e)
+			}
+			out[e.Domain]++
+		}
+		return out
+	}
+	for name, audience := range map[string]map[string]struct{}{
+		"with a current contact": {"a.example": {}},
+		"with none left":         nil,
+	} {
+		if got := told(audience); len(got) != 2 || got["a.example"] != 1 || got["c.example"] != 1 {
+			t.Errorf("%s: told %v", name, got)
+		}
+	}
+}
+
+// A peer that only fetches a profile gets no relay, so being given one puts it on record.
+func TestGivingAProfileRecordsThePeer(t *testing.T) {
+	w := adPeer(t, func(c fiber.Ctx) error { return c.SendStatus(http.StatusNotFound) })
+	w.s.discovery = w.s.client.discovery
+	repo := w.s.repo.(*adFedRepo)
+	app := fiber.New()
+	app.Get("/users/:id", func(c fiber.Ctx) error {
+		c.Locals(localsKeyDomain, "c.example")
+		return NewHandler(w.s).GetUser(c)
+	})
+	get := func(path string, want int) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, path, nil)
+		res, err := app.Test(req)
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("%s: %v, %v", path, res, err)
+		}
+	}
+	get("/users/999999", http.StatusNotFound)
+	if len(repo.peers) != 0 {
+		t.Fatalf("recorded without being given anything: %+v", repo.peers)
+	}
+	get("/users/501", http.StatusOK)
+	get("/users/501", http.StatusOK)
+	if len(repo.peers) != 1 || repo.peers[0].Domain != "c.example" {
+		t.Fatalf("peers %+v", repo.peers)
 	}
 }

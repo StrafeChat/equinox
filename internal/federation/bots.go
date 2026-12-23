@@ -148,6 +148,7 @@ func (h *Handler) BotGet(c fiber.Ctx) error {
 	if app == nil {
 		return noSuchBot(c)
 	}
+	h.svc.meetPeer(c.Context(), RequesterDomain(c))
 	return c.JSON(BotApplication{
 		ApplicationID:      id.Format(app.ID),
 		Name:               app.Name,
@@ -183,6 +184,7 @@ func (h *Handler) BotAccept(c fiber.Ctx) error {
 	if app == nil {
 		return noSuchBot(c)
 	}
+	h.svc.meetPeer(c.Context(), requester)
 	return c.JSON(BotAcceptReply{
 		Bot:    h.svc.ProfileOf(bot),
 		Ticket: h.svc.signer.botTicket(requester, id.Format(spaceID), bot.ID, time.Now()),

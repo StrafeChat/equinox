@@ -859,6 +859,20 @@ func runRelay(domain string, job func()) {
 	job()
 }
 
+// meetPeer records a peer that is being given a profile, if it is not on record yet. A peer
+// that only ever asks (a handle looked up, an author met through a third instance) is sent no
+// relay, so nothing else would remember that it holds a shadow, and AfterAccountDeleted would
+// not tell it.
+func (s *Service) meetPeer(ctx context.Context, domain string) {
+	if s.repo == nil || domain == "" {
+		return
+	}
+	if p, err := s.repo.GetPeer(ctx, domain); err == nil && p != nil {
+		return
+	}
+	s.touchPeer(ctx, domain)
+}
+
 func (s *Service) touchPeer(ctx context.Context, domain string) {
 	if s.discovery == nil || s.repo == nil {
 		return
