@@ -109,7 +109,7 @@ func (s *Service) RemoveAccount(ctx context.Context, userID, spaceID int64) (str
 		if err := s.removeMemberRow(ctx, spaceID, userID, m); err != nil {
 			return "", err
 		}
-		s.afterMemberRemoved(ctx, spaceID, userID)
+		s.afterMemberRemoved(ctx, spaceID, userID, "left")
 		s.announceLeave(ctx, spaceID, userID, "left")
 		s.fedMemberRemoved(ctx, spaceID, userID, "left")
 	}
@@ -132,7 +132,7 @@ func (s *Service) removeAccountFromMirror(ctx context.Context, userID int64, sp 
 			warning = fmt.Sprintf("%s could not be reached to leave %q; left locally, it will be told", origin, sp.Name)
 		}
 	}
-	if err := s.RemoveMirrorMember(ctx, sp.ID, userID); err != nil {
+	if err := s.RemoveMirrorMember(ctx, sp.ID, userID, "left"); err != nil {
 		return warning, err
 	}
 	if d, ok := s.fed.(mirrorDropper); ok {

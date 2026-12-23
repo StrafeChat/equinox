@@ -333,9 +333,9 @@ func (s *Service) updateBotRole(ctx context.Context, sp *Space, bot *auth.User, 
 
 // afterMemberRemoved is what every removal (kick, ban, leave) does once the member row is
 // gone: a bot's managed roles go with it, then everyone is told.
-func (s *Service) afterMemberRemoved(ctx context.Context, spaceID, userID int64) {
+func (s *Service) afterMemberRemoved(ctx context.Context, spaceID, userID int64, how string) {
 	s.cleanupBotRoles(ctx, spaceID, userID)
-	s.publishMemberRemoved(ctx, spaceID, userID)
+	s.publishMemberRemoved(ctx, spaceID, userID, how)
 	if s.memberRemoved != nil {
 		s.memberRemoved(ctx, spaceID, userID)
 	}

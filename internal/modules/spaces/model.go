@@ -237,6 +237,13 @@ type SpaceBan struct {
 	Reason    string    `db:"reason" json:"reason,omitempty"`
 	BannedBy  int64     `db:"banned_by" json:"banned_by"`
 	CreatedAt time.Time `db:"created_at" json:"created_at"`
+
+	// The banned person's one appeal against this ban (service_appeals.go).
+	AppealText      string     `db:"appeal_text" json:"-"`
+	AppealStatus    string     `db:"appeal_status" json:"-"`
+	AppealAt        *time.Time `db:"appeal_at" json:"-"`
+	AppealDecidedBy int64      `db:"appeal_decided_by" json:"-"`
+	AppealDecidedAt *time.Time `db:"appeal_decided_at" json:"-"`
 }
 
 // CreateSpaceInput is the request body for creating a space.

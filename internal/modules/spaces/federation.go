@@ -62,6 +62,7 @@ type InvitePreview struct {
 // hook is best-effort and must not block.
 type Federator interface {
 	FederationInfo
+	appealFederator
 	AfterSpaceUpdated(ctx context.Context, sp *Space)
 	AfterSpaceDeleted(ctx context.Context, sp *Space)
 	AfterSpaceMemberAdded(ctx context.Context, spaceID int64, m *SpaceMember)
@@ -729,7 +730,7 @@ func (s *Service) reconcileMembersAndEmoji(ctx context.Context, spec *MirrorSpec
 	if spec.MembersComplete {
 		for _, m := range haveMembers {
 			if _, ok := wantMembers[m.UserID]; !ok {
-				if err := s.RemoveMirrorMember(ctx, spaceID, m.UserID); err != nil {
+				if err := s.RemoveMirrorMember(ctx, spaceID, m.UserID, ""); err != nil {
 					return err
 				}
 			}
@@ -953,7 +954,7 @@ func (s *Service) UpdateMirrorMember(ctx context.Context, spaceID int64, m Mirro
 // RemoveMirrorMember applies a removal the origin reported (kick, ban, leave) and tells
 // the member's sessions and the rest of the space, like a local removal. Their space
 // profile goes with the row, and the images this instance stored for it are released.
-func (s *Service) RemoveMirrorMember(ctx context.Context, spaceID, userID int64) error {
+func (s *Service) RemoveMirrorMember(ctx context.Context, spaceID, userID int64, how string) error {
 	existing, err := s.repo.GetMember(ctx, spaceID, userID)
 	if err != nil {
 		return err
@@ -964,7 +965,7 @@ func (s *Service) RemoveMirrorMember(ctx context.Context, spaceID, userID int64)
 	if err := s.removeMemberRow(ctx, spaceID, userID, existing); err != nil {
 		return err
 	}
-	s.publishMemberRemoved(ctx, spaceID, userID)
+	s.publishMemberRemoved(ctx, spaceID, userID, how)
 	// The removal is durable and the voice relay is not, so it must not depend on that relay.
 	if s.memberRemoved != nil {
 		s.memberRemoved(ctx, spaceID, userID)

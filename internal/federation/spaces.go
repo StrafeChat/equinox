@@ -1240,7 +1240,7 @@ func (s *Service) LeaveRemoteSpace(ctx context.Context, origin string, spaceID i
 			return spaceOriginError(err, origin, "/spaces/leave")
 		}
 	}
-	if err := s.spaceSvc.RemoveMirrorMember(ctx, spaceID, user.ID); err != nil {
+	if err := s.spaceSvc.RemoveMirrorMember(ctx, spaceID, user.ID, "left"); err != nil {
 		return err
 	}
 	s.dropMirrorIfEmpty(ctx, m)

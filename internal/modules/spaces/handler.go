@@ -96,7 +96,8 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusBadGateway, err.Error(), true
 	case errors.Is(err, ErrRemoteSpace):
 		return http.StatusForbidden, err.Error(), true
-	case errors.Is(err, ErrFederationOff), errors.Is(err, ErrNotRemoteSpace):
+	case errors.Is(err, ErrFederationOff), errors.Is(err, ErrNotRemoteSpace), errors.Is(err, ErrInvalidBanAppeal),
+		errors.Is(err, ErrInvalidSpaceRef), errors.Is(err, ErrAppealUnsupported):
 		return http.StatusBadRequest, err.Error(), true
 	case errors.Is(err, ErrSpaceNotFound):
 		return http.StatusNotFound, "space not found", true
@@ -104,7 +105,7 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusNotFound, "invite not found", true
 	case errors.Is(err, ErrNotOfficialSpace):
 		return http.StatusForbidden, err.Error(), true
-	case errors.Is(err, ErrVanityTaken):
+	case errors.Is(err, ErrVanityTaken), errors.Is(err, ErrAlreadyAppealed), errors.Is(err, ErrNoOpenBanAppeal), errors.Is(err, ErrNotBanned):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, ErrInvalidVanityCode), errors.Is(err, ErrVanityReserved):
 		return http.StatusBadRequest, err.Error(), true
@@ -652,6 +653,17 @@ func (h *Handler) ListBans(c fiber.Ctx) error {
 		}
 		if u := users[bans[i].BannedBy]; u != nil {
 			m["banned_by_user"] = userSummary(u)
+		}
+		if bans[i].AppealStatus != "" {
+			a := fiber.Map{"status": bans[i].AppealStatus, "text": bans[i].AppealText, "created_at": bans[i].AppealAt}
+			if bans[i].AppealDecidedBy != 0 {
+				a["decided_by"] = id.Format(bans[i].AppealDecidedBy)
+				a["decided_at"] = bans[i].AppealDecidedAt
+				if u := users[bans[i].AppealDecidedBy]; u != nil {
+					a["decided_by_user"] = userSummary(u)
+				}
+			}
+			m["appeal"] = a
 		}
 		out = append(out, m)
 	}

@@ -68,6 +68,8 @@ func SetupFederationRoutes(d Deps) {
 	g.Get("/spaces/invites/:code", s2s, h.SpaceInvitePreview)
 	g.Post("/spaces/join", s2s, h.SpaceJoin)
 	g.Post("/spaces/leave", s2s, h.SpaceLeave)
+	g.Post("/spaces/bans/own", s2s, h.SpaceOwnBan)
+	g.Post("/spaces/bans/appeal", s2s, h.SpaceBanAppeal)
 	g.Post("/spaces/invites", s2s, h.SpaceInviteCreate)
 	g.Post("/spaces/messages", s2s, h.SpaceMessageCreate)
 	g.Patch("/spaces/messages", s2s, h.SpaceMessageEdit)

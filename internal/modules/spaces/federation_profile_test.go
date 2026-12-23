@@ -405,7 +405,7 @@ func TestRemoveMirrorMember(t *testing.T) {
 	r.members[pfPlain].Banner = "https://cdn.elsewhere.org/v1/spaces/members/100/5/banner-0123456789abcdef.png"
 	s := NewService(r, nil, &profileUsers{users: map[int64]*auth.User{}}, nil, cfg)
 
-	if err := s.RemoveMirrorMember(ctx, pfSpace, pfPlain); err != nil {
+	if err := s.RemoveMirrorMember(ctx, pfSpace, pfPlain, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := r.members[pfPlain]; ok || !reflect.DeepEqual(r.removed, []int64{pfPlain}) {
@@ -415,7 +415,7 @@ func TestRemoveMirrorMember(t *testing.T) {
 	expectBlobDeletes(t, deleted, avatarKey)
 
 	// Someone who is not a member is nothing to remove.
-	if err := s.RemoveMirrorMember(ctx, pfSpace, 99); err != nil {
+	if err := s.RemoveMirrorMember(ctx, pfSpace, 99, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.removed) != 1 {

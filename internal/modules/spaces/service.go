@@ -994,8 +994,10 @@ func (s *Service) canModerateMember(ctx context.Context, spaceID, actorID, targe
 
 // publishMemberRemoved notifies the space (member list updates for everyone else) and the
 // removed user directly (so their other sessions drop the space locally), for kick, ban,
-// and voluntary leave alike.
-func (s *Service) publishMemberRemoved(ctx context.Context, spaceID, userID int64) {
+// and voluntary leave alike. how is "kicked", "banned", "left" or "" when it is not known; the
+// removed user is told when it was a ban, with the space's name and a reference that outlives
+// a mirror, so that they can appeal.
+func (s *Service) publishMemberRemoved(ctx context.Context, spaceID, userID int64, how string) {
 	if s.redis == nil {
 		return
 	}
@@ -1004,9 +1006,15 @@ func (s *Service) publishMemberRemoved(ctx context.Context, spaceID, userID int6
 		"space_id": id.Format(spaceID),
 		"user_id":  id.Format(userID),
 	})
-	stargate.PublishToUserIn(ctx, s.redis, userID, sc, "SPACE_LEAVE", map[string]interface{}{
-		"space_id": id.Format(spaceID),
-	}, s.stargateRegion())
+	leave := map[string]interface{}{"space_id": id.Format(spaceID)}
+	if how == "banned" {
+		leave["reason"] = how
+		leave["space_ref"] = s.SpaceRefOf(ctx, spaceID)
+		if sp, err := s.repo.GetByID(ctx, spaceID); err == nil && sp != nil {
+			leave["name"] = sp.Name
+		}
+	}
+	stargate.PublishToUserIn(ctx, s.redis, userID, sc, "SPACE_LEAVE", leave, s.stargateRegion())
 	// Same reasoning as rooms.Service.RemoveParticipant's SESSION_ROTATE: a Megolm
 	// session isn't cryptographically revoked by removing someone from the room list, so
 	// this tells remaining members' clients a membership change happened in this space -
@@ -1031,7 +1039,7 @@ func (s *Service) KickMember(ctx context.Context, actorID, spaceID, targetUserID
 	if err := s.removeMemberRow(ctx, spaceID, targetUserID, nil); err != nil {
 		return err
 	}
-	s.afterMemberRemoved(ctx, spaceID, targetUserID)
+	s.afterMemberRemoved(ctx, spaceID, targetUserID, "kicked")
 	s.audit(ctx, spaceID, actorID, AuditMemberKick, id.Format(targetUserID), nil, "")
 	s.announceLeave(ctx, spaceID, targetUserID, "kicked")
 	s.fedMemberRemoved(ctx, spaceID, targetUserID, "kicked")
@@ -1092,7 +1100,7 @@ func (s *Service) BanMember(ctx context.Context, actorID, spaceID, targetUserID 
 		if err := s.removeMemberRow(ctx, spaceID, targetUserID, nil); err != nil {
 			return err
 		}
-		s.afterMemberRemoved(ctx, spaceID, targetUserID)
+		s.afterMemberRemoved(ctx, spaceID, targetUserID, "banned")
 	}
 	s.audit(ctx, spaceID, actorID, AuditMemberBanAdd, id.Format(targetUserID), nil, reason)
 	if wasMember {
@@ -1111,26 +1119,21 @@ func (s *Service) UnbanMember(ctx context.Context, actorID, spaceID, targetUserI
 	} else if origin != "" {
 		return s.fed.RemoteModerate(ctx, origin, spaceID, actor, "unban", targetUserID, "")
 	}
-	sp, err := s.repo.GetByID(ctx, spaceID)
-	if err != nil {
+	if err := s.assertCanBan(ctx, actorID, spaceID); err != nil {
 		return err
 	}
-	if sp == nil {
-		return ErrSpaceNotFound
-	}
-	if sp.OwnerID != actorID {
-		base, err := s.SpacePermissionBase(ctx, actorID, spaceID)
-		if err != nil {
-			return err
-		}
-		if !permissions.Has(base, permissions.PermBanMembers) && !permissions.Has(base, permissions.PermAdministrator) {
-			return ErrMissingPerm
-		}
+	ban, err := s.repo.GetBan(ctx, spaceID, targetUserID)
+	if err != nil {
+		return err
 	}
 	if err := s.repo.DeleteBan(ctx, spaceID, targetUserID); err != nil {
 		return err
 	}
-	s.audit(ctx, spaceID, actorID, AuditMemberBanRemove, id.Format(targetUserID), nil, "")
+	changes := map[string]change{}
+	if ban != nil && ban.AppealStatus == BanAppealOpen {
+		changes["appeal"] = change{Old: BanAppealOpen, New: "accepted"}
+	}
+	s.audit(ctx, spaceID, actorID, AuditMemberBanRemove, id.Format(targetUserID), changes, "")
 	return nil
 }
 
@@ -1142,21 +1145,8 @@ func (s *Service) ListBans(ctx context.Context, actorID, spaceID int64) ([]Space
 	} else if origin != "" {
 		return s.fed.RemoteListBans(ctx, origin, spaceID, actor)
 	}
-	sp, err := s.repo.GetByID(ctx, spaceID)
-	if err != nil {
+	if err := s.assertCanBan(ctx, actorID, spaceID); err != nil {
 		return nil, nil, err
-	}
-	if sp == nil {
-		return nil, nil, ErrSpaceNotFound
-	}
-	if sp.OwnerID != actorID {
-		base, err := s.SpacePermissionBase(ctx, actorID, spaceID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !permissions.Has(base, permissions.PermBanMembers) && !permissions.Has(base, permissions.PermAdministrator) {
-			return nil, nil, ErrMissingPerm
-		}
 	}
 	bans, err := s.repo.ListBans(ctx, spaceID)
 	if err != nil {
@@ -1165,7 +1155,7 @@ func (s *Service) ListBans(ctx context.Context, actorID, spaceID int64) ([]Space
 	ids := make([]int64, 0, len(bans)*2)
 	seen := map[int64]struct{}{}
 	for _, b := range bans {
-		for _, uid := range []int64{b.UserID, b.BannedBy} {
+		for _, uid := range []int64{b.UserID, b.BannedBy, b.AppealDecidedBy} {
 			if uid == 0 {
 				continue
 			}
@@ -1214,7 +1204,7 @@ func (s *Service) LeaveSpace(ctx context.Context, actorID, spaceID int64) error 
 	if err := s.removeMemberRow(ctx, spaceID, actorID, nil); err != nil {
 		return err
 	}
-	s.afterMemberRemoved(ctx, spaceID, actorID)
+	s.afterMemberRemoved(ctx, spaceID, actorID, "left")
 	s.announceLeave(ctx, spaceID, actorID, "left")
 	s.fedMemberRemoved(ctx, spaceID, actorID, "left")
 	return nil

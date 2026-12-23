@@ -47,6 +47,11 @@ const (
 	AuditMemberVoiceDisconnect = "member_voice_disconnect"
 )
 
+// Ban appeals (service_appeals.go); the target is the banned user. Only a refusal has an
+// entry of its own: an accepted appeal is the AuditMemberBanRemove that lifted the ban, with
+// changes {"appeal": {"old": "open", "new": "accepted"}}.
+const AuditMemberBanAppealDeny = "member_ban_appeal_deny"
+
 // Space profiles (member_profile.go); targets are user ids.
 const (
 	// A moderator changed or cleared another member's nickname: changes are
@@ -83,6 +88,7 @@ var userTargetActions = map[string]bool{
 	AuditMemberKick:            true,
 	AuditMemberBanAdd:          true,
 	AuditMemberBanRemove:       true,
+	AuditMemberBanAppealDeny:   true,
 	AuditMemberRolesUpdate:     true,
 	AuditMemberNickUpdate:      true,
 	AuditMemberProfileReset:    true,

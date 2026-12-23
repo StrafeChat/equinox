@@ -130,7 +130,7 @@ func (s *Service) applySpaceMembers(ctx context.Context, m *SpaceMapping, body S
 		if err != nil {
 			return nil // never known here: nothing to remove
 		}
-		if err := s.spaceSvc.RemoveMirrorMember(ctx, m.SpaceID, uid); err != nil {
+		if err := s.spaceSvc.RemoveMirrorMember(ctx, m.SpaceID, uid, body.How); err != nil {
 			return err
 		}
 		s.dropMirrorIfEmpty(ctx, m)
@@ -627,6 +627,16 @@ type manageBan struct {
 	Reason    string    `json:"reason,omitempty"`
 	BannedBy  *Profile  `json:"banned_by,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+	// The banned person's appeal, if they sent one.
+	Appeal *manageBanAppeal `json:"appeal,omitempty"`
+}
+
+type manageBanAppeal struct {
+	Status    string     `json:"status"`
+	Text      string     `json:"text"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+	DecidedBy *Profile   `json:"decided_by,omitempty"`
+	DecidedAt *time.Time `json:"decided_at,omitempty"`
 }
 
 type manageBans struct {
@@ -899,7 +909,7 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		return nil, err
 	case "member.birthday":
 		return nil, svc.GreetBirthday(ctx, spaceID, actor.ID)
-	case "member.kick", "member.ban", "member.unban":
+	case "member.kick", "member.ban", "member.unban", "member.appeal_deny":
 		var p manageMember
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
@@ -913,6 +923,8 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			return nil, svc.KickMember(ctx, actor.ID, spaceID, target)
 		case "member.ban":
 			return nil, svc.BanMember(ctx, actor.ID, spaceID, target, p.Reason)
+		case "member.appeal_deny":
+			return nil, svc.DenyBanAppeal(ctx, actor.ID, spaceID, target)
 		default:
 			return nil, svc.UnbanMember(ctx, actor.ID, spaceID, target)
 		}
@@ -1004,6 +1016,13 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			if by := users[b.BannedBy]; by != nil {
 				p := s.ProfileOf(by)
 				row.BannedBy = &p
+			}
+			if b.AppealStatus != "" {
+				row.Appeal = &manageBanAppeal{Status: b.AppealStatus, Text: b.AppealText, CreatedAt: b.AppealAt, DecidedAt: b.AppealDecidedAt}
+				if by := users[b.AppealDecidedBy]; by != nil {
+					p := s.ProfileOf(by)
+					row.Appeal.DecidedBy = &p
+				}
 			}
 			out.Bans = append(out.Bans, row)
 		}
@@ -1603,6 +1622,16 @@ func (s *Service) RemoteListBans(ctx context.Context, origin string, spaceID int
 			if by, err := s.resolveProfile(ctx, *b.BannedBy, origin); err == nil {
 				users[by.ID] = by
 				row.BannedBy = by.ID
+			}
+		}
+		if a := b.Appeal; a != nil && (a.Status == spaces.BanAppealOpen || a.Status == spaces.BanAppealDenied) {
+			row.AppealStatus, row.AppealAt, row.AppealDecidedAt = a.Status, a.CreatedAt, a.DecidedAt
+			row.AppealText = clampText(a.Text, spaces.MaxBanAppealRunes)
+			if a.DecidedBy != nil {
+				if by, err := s.resolveProfile(ctx, *a.DecidedBy, origin); err == nil {
+					users[by.ID] = by
+					row.AppealDecidedBy = by.ID
+				}
 			}
 		}
 		bans = append(bans, row)

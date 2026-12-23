@@ -122,6 +122,10 @@ func SetupSpacesRoutes(d Deps) {
 	r.Post("/:id/bans/:userId", spaceHandler.BanMember)
 	r.Delete("/:id/bans/:userId", spaceHandler.UnbanMember)
 	r.Get("/:id/bans", spaceHandler.ListBans)
+	// A banned person's own ban and their one appeal against it; :id may be id@domain.
+	r.Get("/:id/bans/@me", perUserLimiter(30, time.Minute), spaceHandler.OwnBan)
+	r.Post("/:id/bans/@me/appeal", perUserLimiter(5, time.Hour), spaceHandler.AppealBan)
+	r.Post("/:id/bans/:userId/appeal/deny", spaceHandler.DenyBanAppeal)
 	r.Post("/:id/leave", spaceHandler.Leave)
 	r.Post("/:id/transfer-ownership", spaceHandler.TransferOwnership)
 	r.Get("/:id/roles", spaceHandler.ListRoles)

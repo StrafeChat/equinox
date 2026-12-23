@@ -121,7 +121,7 @@ var spaceVanityByCodeTable = table.New(table.Metadata{
 
 var spaceBansTable = table.New(table.Metadata{
 	Name:    "space_bans",
-	Columns: []string{"space_id", "user_id", "reason", "banned_by", "created_at"},
+	Columns: []string{"space_id", "user_id", "reason", "banned_by", "created_at", "appeal_text", "appeal_status", "appeal_at", "appeal_decided_by", "appeal_decided_at"},
 	PartKey: []string{"space_id"},
 	SortKey: []string{"user_id"},
 })
@@ -206,6 +206,10 @@ type Repository interface {
 	CreateBan(ctx context.Context, ban *SpaceBan) error
 	GetBan(ctx context.Context, spaceID, userID int64) (*SpaceBan, error)
 	DeleteBan(ctx context.Context, spaceID, userID int64) error
+	// OpenBanAppeal records the one appeal a ban may have; false when there is no such ban or
+	// it has been appealed already. DenyBanAppeal closes an open one; false when there is none.
+	OpenBanAppeal(ctx context.Context, spaceID, userID int64, text string, at time.Time) (bool, error)
+	DenyBanAppeal(ctx context.Context, spaceID, userID, actorID int64, at time.Time) (bool, error)
 	ListBans(ctx context.Context, spaceID int64) ([]SpaceBan, error)
 
 	InsertSpaceRole(ctx context.Context, r *SpaceRole) error
@@ -933,10 +937,11 @@ func (r *repo) DeleteRoomUserOverride(ctx context.Context, spaceID, roomID, user
 	return q.Bind(spaceID, roomID, userID).Exec()
 }
 
+// CreateBan writes the ban's own columns only: banning someone who is already banned changes
+// the reason but is still the same ban, so an appeal it has stands.
 func (r *repo) CreateBan(ctx context.Context, ban *SpaceBan) error {
-	stmt, names := spaceBansTable.Insert()
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	return q.BindStruct(ban).ExecRelease()
+	return r.session.Query("INSERT INTO space_bans (space_id, user_id, reason, banned_by, created_at) VALUES (?, ?, ?, ?, ?)", nil).
+		WithContext(ctx).Bind(ban.SpaceID, ban.UserID, ban.Reason, ban.BannedBy, ban.CreatedAt).ExecRelease()
 }
 
 func (r *repo) GetBan(ctx context.Context, spaceID, userID int64) (*SpaceBan, error) {
@@ -953,11 +958,22 @@ func (r *repo) GetBan(ctx context.Context, spaceID, userID int64) (*SpaceBan, er
 	return &ban, nil
 }
 
+// DeleteBan is conditional so that it is ordered against OpenBanAppeal: a plain delete racing
+// an appeal could leave a row holding only the appeal, which would read as a ban.
 func (r *repo) DeleteBan(ctx context.Context, spaceID, userID int64) error {
-	stmt, names := spaceBansTable.Delete()
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	defer q.Release()
-	return q.Bind(spaceID, userID).Exec()
+	_, err := r.session.Query("DELETE FROM space_bans WHERE space_id = ? AND user_id = ? IF EXISTS", nil).
+		WithContext(ctx).Bind(spaceID, userID).ExecCASRelease()
+	return err
+}
+
+func (r *repo) OpenBanAppeal(ctx context.Context, spaceID, userID int64, text string, at time.Time) (bool, error) {
+	return r.session.Query("UPDATE space_bans SET appeal_text = ?, appeal_status = ?, appeal_at = ? WHERE space_id = ? AND user_id = ? IF created_at != null AND appeal_status = null", nil).
+		WithContext(ctx).Bind(text, BanAppealOpen, at, spaceID, userID).ExecCASRelease()
+}
+
+func (r *repo) DenyBanAppeal(ctx context.Context, spaceID, userID, actorID int64, at time.Time) (bool, error) {
+	return r.session.Query("UPDATE space_bans SET appeal_status = ?, appeal_decided_by = ?, appeal_decided_at = ? WHERE space_id = ? AND user_id = ? IF appeal_status = ?", nil).
+		WithContext(ctx).Bind(BanAppealDenied, actorID, at, spaceID, userID, BanAppealOpen).ExecCASRelease()
 }
 
 func (r *repo) ListBans(ctx context.Context, spaceID int64) ([]SpaceBan, error) {

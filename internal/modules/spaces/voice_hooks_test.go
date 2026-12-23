@@ -107,14 +107,14 @@ func TestRemovingAMirrorMemberRunsTheVoiceHook(t *testing.T) {
 	ctx := context.Background()
 	w := newHookWorld()
 	w.mirror()
-	if err := w.svc.RemoveMirrorMember(ctx, rfSpace, rfPlainID); err != nil {
+	if err := w.svc.RemoveMirrorMember(ctx, rfSpace, rfPlainID, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !eq64(w.removed, []int64{rfPlainID}) {
 		t.Fatalf("hook saw %v", w.removed)
 	}
 	// A repeat has nothing left to remove, and says so to nobody.
-	if err := w.svc.RemoveMirrorMember(ctx, rfSpace, rfPlainID); err != nil {
+	if err := w.svc.RemoveMirrorMember(ctx, rfSpace, rfPlainID, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(w.removed) != 1 {

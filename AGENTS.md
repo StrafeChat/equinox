@@ -289,6 +289,11 @@ Go identifiers, error strings, docs:
   bound. A message written with embeds warms its images in the background (bounded) and
   writes the sizes learned back with a compare-and-set.
   Proxy URLs are computed at serialize time and never stored.
+- **Ban appeals (`spaces/service_appeals.go`)** are columns on the ban's own `space_bans` row, at
+  the origin: one per ban, opened and denied with a compare-and-set, gone when the ban is.
+  Accepting is `UnbanMember`. A banned person asks about themselves only
+  (`/spaces/:ref/bans/@me`, `:ref` being `id` or `id@domain` because their instance drops its
+  mirror with its last member) and is never shown the ban's reason or who decided.
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code
