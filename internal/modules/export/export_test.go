@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/StrafeChat/equinox/internal/modules/applications"
@@ -553,5 +554,26 @@ func TestDeviceLabel(t *testing.T) {
 		if got := deviceLabel(ua); got != want {
 			t.Errorf("deviceLabel(%q) = %q, want %q", ua, got, want)
 		}
+	}
+}
+
+func TestArchiveInterruptedUpload(t *testing.T) {
+	w := newWorld()
+	open := w.src.Open
+	w.src.Open = func(ctx context.Context, url string) (io.ReadCloser, error) {
+		if url == w.alice.Avatar {
+			return io.NopCloser(io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))), nil
+		}
+		return open(ctx, url)
+	}
+	got := w.archive(t, true)
+	if _, ok := got["files/avatar.png"]; ok {
+		t.Error("interrupted download kept under the final name")
+	}
+	if !strings.Contains(got["export.json"], "files/avatar.png") || !strings.Contains(got["index.html"], "files/avatar.png") {
+		t.Error("missing file not identified")
+	}
+	if got["files/500-.._.._etc_passwd"] == "" {
+		t.Error("lost a readable file")
 	}
 }

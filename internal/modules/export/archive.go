@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"os"
 	"path"
 	"strings"
 	"time"
@@ -185,6 +186,7 @@ func (s *Service) Write(ctx context.Context, w io.Writer, flush func() error, in
 				saved++
 			case errors.As(err, &gone) && ctx.Err() == nil:
 				missing++
+				m.Incomplete = append(m.Incomplete, up.path+" could not be read and is not here.")
 			default:
 				return err
 			}
@@ -355,39 +357,35 @@ type unreadableError struct{ err error }
 
 func (e *unreadableError) Error() string { return e.err.Error() }
 
-// copyFile puts one upload in the archive as it is: most are compressed already.
+// A streamed zip entry cannot be retracted. Finish reading one upload before
+// committing its name, without holding a large attachment in memory. Unlink
+// the private scratch file before writing any bytes so even a crash clears it.
 func (s *Service) copyFile(ctx context.Context, a *archive, now time.Time, up *upload) error {
 	body, err := s.src.Open(ctx, up.url)
 	if err != nil {
 		return &unreadableError{err}
 	}
 	defer body.Close()
+	tmp, err := os.CreateTemp("", "strafe-upload-*")
+	if err != nil {
+		return &unreadableError{err}
+	}
+	defer tmp.Close()
+	if err := os.Remove(tmp.Name()); err != nil {
+		return &unreadableError{err}
+	}
+	if _, err := io.Copy(tmp, body); err != nil {
+		return &unreadableError{err}
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return &unreadableError{err}
+	}
 	w, err := a.create(up.path, zip.Store, now)
 	if err != nil {
 		return err
 	}
-	src := &readErrors{r: body}
-	if _, err := io.Copy(w, src); err != nil {
-		if src.err != nil {
-			return &unreadableError{src.err}
-		}
-		return err
-	}
-	return nil
-}
-
-// readErrors remembers that it was the reading side of a copy that failed.
-type readErrors struct {
-	r   io.Reader
-	err error
-}
-
-func (r *readErrors) Read(p []byte) (int, error) {
-	n, err := r.r.Read(p)
-	if err != nil && err != io.EOF {
-		r.err = err
-	}
-	return n, err
+	_, err = io.Copy(w, tmp)
+	return err
 }
 
 // safeName makes one path segment out of an uploader's file name: no separators, nothing
