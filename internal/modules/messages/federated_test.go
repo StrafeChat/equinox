@@ -969,3 +969,79 @@ func TestInviteRuleWithoutFederation(t *testing.T) {
 		t.Fatal("a code@domain counted as local on an instance with no domain")
 	}
 }
+
+func TestFederatedRoomBody(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name          string
+		room          rooms.Room
+		plain, cipher string
+	}{
+		{"encrypted PM", rooms.Room{Type: rooms.TypePM}, "plain", ""},
+		{"group PM", rooms.Room{Type: rooms.TypeGroupPM}, "plain", "sealed"},
+		{"encrypted room", rooms.Room{Type: rooms.TypeSpaceText, E2EEEnabled: new(true)}, "plain", "sealed"},
+		{"plain room", rooms.Room{Type: rooms.TypeSpaceText}, "", "sealed"},
+		{"plain PM", rooms.Room{Type: rooms.TypePM, E2EEEnabled: new(false)}, "plain", "sealed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newEmbedWorld()
+			w.rooms.room = &tc.room
+			m := &Message{ID: 901, SenderID: carol, Plaintext: tc.plain, Ciphertext: tc.cipher}
+			if err := w.svc.CreateFederated(ctx, mirrorRoom, nil, m); !errors.Is(err, ErrInvalidInput) || len(w.repo.stored) != 0 {
+				t.Errorf("create: %v, stored %d", err, len(w.repo.stored))
+			}
+			before := &Message{ID: 901, SenderID: carol}
+			w.repo.stored[901] = before
+			if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, tc.cipher, tc.plain, nil, nil); !errors.Is(err, ErrInvalidInput) || w.repo.stored[901] != before {
+				t.Errorf("edit: %v", err)
+			}
+		})
+	}
+}
+
+func TestEncryptedRelayMetadata(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		m     Message
+		valid bool
+	}{
+		{"attachment without a body", Message{SenderID: carol, AttachmentsJSON: `[{"url":"https://example.com/file","encrypted":true}]`}, false},
+		{"unknown notice", Message{SystemType: "unknown"}, false},
+		{"notice with a sender", Message{SystemType: SystemMessagePinned, SenderID: carol}, false},
+		{"notice with a ping", Message{SystemType: SystemMessagePinned, MentionEveryone: true}, false},
+		{"pin notice", Message{SystemType: SystemMessagePinned, SystemPayload: `{"actor_id":"4","message_id":"99"}`}, true},
+		{"plaintext attachment", Message{SenderID: carol, Ciphertext: "sealed", AttachmentsJSON: `[{"url":"https://example.com/file","filename":"file"}]`}, false},
+		{"exposed filename", Message{SenderID: carol, Ciphertext: "sealed", AttachmentsJSON: `[{"url":"https://example.com/file","encrypted":true,"filename":"file"}]`}, false},
+		{"opaque attachment", Message{SenderID: carol, Ciphertext: "sealed", AttachmentsJSON: `[{"url":"https://example.com/file","encrypted":true}]`}, true},
+		{"unauthorized mass mention", Message{SenderID: carol, Ciphertext: "sealed", MentionEveryone: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newEmbedWorld()
+			w.rooms.room.E2EEEnabled = new(true)
+			tc.m.ID = 901
+			err := w.svc.CreateFederated(ctx, mirrorRoom, []int64{alice, bob, carol}, &tc.m)
+			if tc.valid {
+				if err != nil || w.repo.stored[901] == nil || w.repo.stored[901].MentionEveryone || len(w.rooms.incremented) != 0 {
+					t.Fatalf("create: %v, notified %v", err, w.rooms.incremented)
+				}
+			} else if !errors.Is(err, ErrInvalidInput) || len(w.repo.stored) != 0 {
+				t.Fatalf("create: %v", err)
+			}
+		})
+	}
+}
+
+func TestEncryptedRelayKeepsAuthorizedMentionsAndEdits(t *testing.T) {
+	ctx := context.Background()
+	w := newEmbedWorld()
+	w.rooms.room.E2EEEnabled = new(true)
+	w.auth.perms[carol] |= permissions.PermMentionEveryone
+	m := &Message{ID: 901, SenderID: carol, Ciphertext: "sealed", MentionEveryone: true}
+	if err := w.svc.CreateFederated(ctx, mirrorRoom, []int64{alice, bob, carol}, m); err != nil || !w.repo.stored[901].MentionEveryone || len(w.rooms.incremented) != 2 {
+		t.Fatalf("create: %v, notified %v", err, w.rooms.incremented)
+	}
+	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "updated", "", nil, nil); err != nil || w.repo.stored[901].Ciphertext != "updated" {
+		t.Fatalf("edit: %v", err)
+	}
+}

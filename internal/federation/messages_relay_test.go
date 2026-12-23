@@ -1217,3 +1217,26 @@ func TestAWebhookMessagesEmbedsCrossInstances(t *testing.T) {
 		t.Fatalf("a person's message kept embeds %+v", got)
 	}
 }
+
+func TestEncryptedMirrorRejectsPlaintext(t *testing.T) {
+	m := msgMirror(t, fiber.New())
+	m.sc.room.E2EEEnabled = new(true)
+	ev := m.event(901, rpMemberB, "plain")
+	h := NewHandler(m.s)
+	if status := post(t, voiceRoute("a.example", h.MessageCreate), ev); status != http.StatusBadRequest || len(m.store.stored) != 0 {
+		t.Errorf("create: status %d, stored %d", status, len(m.store.stored))
+	}
+	if _, err := m.s.messageFromEvent(context.Background(), "a.example", m.sc, ev); !errors.Is(err, messages.ErrInvalidInput) {
+		t.Errorf("history: %v", err)
+	}
+	m.store.stored[901] = &messages.Message{RoomID: mmRoom, ID: 901, SenderID: rpMemberB, Ciphertext: "sealed"}
+	edit := MessageEdit{Room: ev.Room, Message: ev.Message, Plaintext: "plain"}
+	if status := post(t, voiceRoute("a.example", h.MessageEdit), edit); status != http.StatusBadRequest {
+		t.Errorf("edit: status %d", status)
+	}
+	ev = m.event(902, rpMemberB, "")
+	ev.Ciphertext = "sealed"
+	if status := post(t, voiceRoute("a.example", h.MessageCreate), ev); status != http.StatusCreated || m.store.stored[902] == nil {
+		t.Errorf("encrypted create: status %d", status)
+	}
+}

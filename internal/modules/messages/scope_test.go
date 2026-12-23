@@ -75,7 +75,7 @@ func TestMessageEventsNameTheirSpaceAndRoom(t *testing.T) {
 			ctx := context.Background()
 			w := newMirrorWorld()
 			if tc.pm {
-				w.rooms.room = &rooms.Room{ID: mirrorRoom, Type: rooms.TypePM}
+				w.rooms.room = &rooms.Room{ID: mirrorRoom, Type: rooms.TypePM, E2EEEnabled: new(false)}
 			}
 			w.svc.repo = editableMessages{w.repo}
 			rdb, published := redistest.New()
@@ -86,7 +86,6 @@ func TestMessageEventsNameTheirSpaceAndRoom(t *testing.T) {
 			if err := w.svc.CreateFederated(ctx, mirrorRoom, []int64{alice, bob, carol}, m); err != nil {
 				t.Fatal(err)
 			}
-			// The edit path has no room loaded: it reads one to learn the space.
 			if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "hi again", nil, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +130,8 @@ func TestAFailedRoomReadStillPublishes(t *testing.T) {
 	w.svc.rooms = unreadableRooms{w.rooms}
 	rdb, published := redistest.New()
 	w.svc.redis = rdb
-	if _, err := w.svc.EditFederated(context.Background(), mirrorRoom, 901, "", "edited", nil, nil); err != nil {
+	m := w.repo.stored[901]
+	if err := w.svc.publishRoom(context.Background(), nil, mirrorRoom, "MESSAGE_UPDATE", w.svc.messageEventPayload(m)); err != nil {
 		t.Fatal(err)
 	}
 	evs := eventsOf(published, "MESSAGE_UPDATE")
@@ -139,4 +139,20 @@ func TestAFailedRoomReadStillPublishes(t *testing.T) {
 		t.Fatalf("events %+v", published.Published())
 	}
 	wantScope(t, evs[0], id.Format(mirrorRoom), "", "", id.Format(mirrorRoom))
+}
+
+func TestFederatedWriteNeedsRoomPolicy(t *testing.T) {
+	ctx := context.Background()
+	w := newEmbedWorld()
+	w.svc.rooms = unreadableRooms{w.rooms}
+	rdb, published := redistest.New()
+	w.svc.redis = rdb
+	if err := w.svc.CreateFederated(ctx, mirrorRoom, nil, &Message{ID: 901, SenderID: carol, Plaintext: "plain"}); err == nil || len(w.repo.stored) != 0 {
+		t.Fatalf("create without room policy: %v", err)
+	}
+	before := &Message{ID: 901, RoomID: mirrorRoom, SenderID: carol, Ciphertext: "sealed"}
+	w.repo.stored[901] = before
+	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "plain", nil, nil); err == nil || w.repo.stored[901] != before || len(published.Published()) != 0 {
+		t.Fatalf("edit without room policy: %v, events %+v", err, published.Published())
+	}
 }

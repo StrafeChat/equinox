@@ -221,10 +221,9 @@ func TestAMirrorKeepsTheEmbedsTheLocalRulesKeep(t *testing.T) {
 		{"a notice", func(_ *mirrorMsgs, ev *MessageEvent) {
 			ev.Sender, ev.SystemType, ev.Plaintext = nil, "space_member_join", ""
 		}},
-		{"ciphertext", func(_ *mirrorMsgs, ev *MessageEvent) { ev.Plaintext, ev.Ciphertext = "", "opaque" }},
-		{"an encrypted room", func(m *mirrorMsgs, _ *MessageEvent) {
-			on := true
-			m.sc.room.E2EEEnabled = &on
+		{"an encrypted room", func(m *mirrorMsgs, ev *MessageEvent) {
+			m.sc.room.E2EEEnabled = new(true)
+			ev.Plaintext, ev.Ciphertext = "", "opaque"
 		}},
 		{"an attachment:// from a peer", func(_ *mirrorMsgs, ev *MessageEvent) {
 			ev.Embeds = []messages.Embed{{Image: &messages.EmbedImage{URL: "attachment://chart.png"}}}

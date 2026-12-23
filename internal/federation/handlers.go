@@ -388,6 +388,9 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 	if utf8.RuneCountInString(ev.Plaintext) > messages.MaxPlaintextRunes || len(ev.Ciphertext) > messages.MaxCiphertextBytes {
 		return nil, messages.ErrContentTooLong
 	}
+	if err := messages.ValidateFederatedBody(sc.room, ev.Plaintext, ev.Ciphertext, ev.SystemType); err != nil {
+		return nil, err
+	}
 	// The emoji the text uses are recorded before the text is read anywhere, so the first
 	// render can already resolve them; mentions come in as <@FID> and leave as local ids.
 	s.recordEmojiRefs(ctx, ev.Emojis)
@@ -486,6 +489,9 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 		if !msg.IsWebhookMessage() {
 			msg.SetComponents(s.acceptComponents(sc.room, sender, ev.Ciphertext, ev.Components))
 		}
+	}
+	if err := messages.ValidateFederatedMessage(sc.room, msg); err != nil {
+		return nil, err
 	}
 	return msg, nil
 }
@@ -815,7 +821,7 @@ func (h *Handler) MessageCreate(c fiber.Ctx) error {
 	case errors.Is(err, errNotInRoom):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "sender is not in this room"})
 	case errors.Is(err, messages.ErrInvalidInput):
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "message needs a sender or a system_type"})
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid message for this room"})
 	}
 	return fail(c, err, map[string]any{"room_id": sc.room.ID})
 }
@@ -844,6 +850,12 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 	msgID := h.localMessageID(c, sc, body.Message)
 	if msgID == 0 {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
+	}
+	// Flag-only relays carry no edit to the body.
+	if body.Ciphertext != "" || body.Plaintext != "" || body.Embeds != nil || body.Components != nil {
+		if err := messages.ValidateFederatedBody(sc.room, body.Plaintext, body.Ciphertext, ""); err != nil {
+			return fail(c, err, nil)
+		}
 	}
 	h.svc.recordEmojiRefs(c.Context(), body.Emojis)
 	// The edit carries the message's whole list; one from before embeds carries none, and

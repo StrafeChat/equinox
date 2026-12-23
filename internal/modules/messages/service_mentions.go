@@ -15,6 +15,34 @@ import (
 // mention badge; a role can be held by most of a large space.
 const roleMentionUpdateTimeout = 30 * time.Second
 
+func (s *Service) canMassMention(ctx context.Context, room *rooms.Room, senderID int64) bool {
+	if room.SpaceID == nil || s.spaceAuth == nil {
+		return false
+	}
+	perms, err := s.spaceAuth.EffectiveChannelPermissions(ctx, senderID, *room.SpaceID, room.ID)
+	return err == nil && permissions.Has(perms, permissions.PermMentionEveryone)
+}
+
+// A relay can declare mentions even in an encrypted room. Check them against
+// the mirror's copy of the permissions before storing or notifying anyone.
+func (s *Service) filterRelayMentions(ctx context.Context, room *rooms.Room, m *Message) {
+	if !m.MentionEveryone && len(m.MentionRoles) == 0 {
+		return
+	}
+	wide := s.canMassMention(ctx, room, m.SenderID)
+	m.MentionEveryone = m.MentionEveryone && wide
+	if len(m.MentionRoles) == 0 {
+		return
+	}
+	roles := m.MentionRoles
+	m.MentionRoles = nil
+	if room.SpaceID != nil && s.spaceAuth != nil {
+		if allowed, err := s.spaceAuth.PingableRoles(ctx, *room.SpaceID, roles, wide); err == nil {
+			m.MentionRoles = allowed
+		}
+	}
+}
+
 // roleMentionHolders expands a stored or relayed message's role mentions into the members
 // holding those roles. Whether the sender could ping roles that are not mentionable is not
 // kept with the message; their current permission in the room is the closest stand-in, and
@@ -24,10 +52,7 @@ func (s *Service) roleMentionHolders(ctx context.Context, room *rooms.Room, send
 	if len(roleIDs) == 0 || room == nil || room.SpaceID == nil || s.spaceAuth == nil {
 		return nil
 	}
-	canMassMention := false
-	if perms, err := s.spaceAuth.EffectiveChannelPermissions(ctx, senderID, *room.SpaceID, room.ID); err == nil {
-		canMassMention = permissions.Has(perms, permissions.PermMentionEveryone)
-	}
+	canMassMention := s.canMassMention(ctx, room, senderID)
 	held, err := s.spaceAuth.ListSpaceMemberUserIDsByRoles(ctx, *room.SpaceID, roleIDs, canMassMention)
 	if err != nil {
 		return nil

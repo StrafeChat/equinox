@@ -359,18 +359,25 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 	if err := validateContent(m.Plaintext, m.Ciphertext); err != nil {
 		return err
 	}
+	room, err := s.federatedRoom(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	if err := ValidateFederatedMessage(room, m); err != nil {
+		return err
+	}
 	if len(m.Mentions) > MaxMentionsPerMessage {
 		m.Mentions = m.Mentions[:MaxMentionsPerMessage]
 	}
+	s.filterRelayMentions(ctx, room, m)
 	m.RoomID = roomID
 	m.SetAttachments(s.dropOwnCDN(m.Attachments(), func(a Attachment) bool { return s.senderUpload(ctx, roomID, m, a) }))
-	if err := s.relayedEmbeds(ctx, roomID, m); err != nil {
+	if err := relayedEmbeds(room, m); err != nil {
 		return err
 	}
-	if err := s.relayedComponents(ctx, roomID, m); err != nil {
+	if err := relayedComponents(room, m); err != nil {
 		return err
 	}
-	room, _ := s.rooms.GetByID(ctx, roomID)
 	// A relayed PM crosses a block exactly where a local send would be refused. The
 	// sending instance never learns of the block (FEDERATION.md), so it is dropped here.
 	if m.SenderID != 0 && len(participants) == 2 {
@@ -434,11 +441,18 @@ func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, cipher
 	if err := validateContent(plaintext, ciphertext); err != nil {
 		return nil, err
 	}
+	room, err := s.federatedRoom(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateFederatedBody(room, plaintext, ciphertext, ""); err != nil {
+		return nil, err
+	}
 	var stored *string
 	if embeds != nil {
 		m := &Message{}
 		m.SetEmbeds(*embeds)
-		if err := s.relayedEmbeds(ctx, roomID, m); err != nil {
+		if err := relayedEmbeds(room, m); err != nil {
 			return nil, err
 		}
 		stored = &m.EmbedsJSON
@@ -447,7 +461,7 @@ func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, cipher
 	if components != nil {
 		m := &Message{RoomID: roomID, Ciphertext: ciphertext}
 		m.SetComponents(*components)
-		if err := s.relayedComponents(ctx, roomID, m); err != nil {
+		if err := relayedComponents(room, m); err != nil {
 			return nil, err
 		}
 		storedComponents = &m.ComponentsJSON
@@ -463,7 +477,7 @@ func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, cipher
 		s.warmEmbeds(updated)
 	}
 	if s.redis != nil && s.cfg != nil {
-		s.publishRoom(ctx, nil, roomID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, updated))
+		s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, updated))
 	}
 	return updated, nil
 }
@@ -473,38 +487,26 @@ func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, cipher
 // resolved URLs) - and drops them in an end-to-end encrypted room, where the server stores
 // none whatever a peer says. Every image keeps its source URL: this instance's own proxy
 // serves the ones not on its CDN when the message is read.
-func (s *Service) relayedEmbeds(ctx context.Context, roomID int64, m *Message) error {
+func relayedEmbeds(room *rooms.Room, m *Message) error {
 	list, err := NormalizeEmbeds(m.Embeds(), nil)
 	if err != nil {
 		return err
 	}
-	if len(list) > 0 {
-		room, rerr := s.rooms.GetByID(ctx, roomID)
-		if rerr != nil {
-			return rerr
-		}
-		if !EmbedsAllowedIn(room) || m.Ciphertext != "" {
-			list = nil
-		}
+	if !EmbedsAllowedIn(room) || m.Ciphertext != "" {
+		list = nil
 	}
 	m.SetEmbeds(list)
 	return nil
 }
 
 // relayedComponents is relayedEmbeds for components.
-func (s *Service) relayedComponents(ctx context.Context, roomID int64, m *Message) error {
+func relayedComponents(room *rooms.Room, m *Message) error {
 	list, err := NormalizeComponents(m.Components())
 	if err != nil {
 		return err
 	}
-	if len(list) > 0 {
-		room, rerr := s.rooms.GetByID(ctx, roomID)
-		if rerr != nil {
-			return rerr
-		}
-		if !ComponentsAllowedIn(room) {
-			list = nil
-		}
+	if !ComponentsAllowedIn(room) {
+		list = nil
 	}
 	m.SetComponents(list)
 	return nil
@@ -899,7 +901,7 @@ func (s *Service) senderUpload(ctx context.Context, roomID int64, m *Message, a 
 	if err != nil || row == nil {
 		return false
 	}
-	return row.URL == a.URL && row.UploaderID == m.SenderID && (row.MessageID == nil || *row.MessageID == m.ID)
+	return row.URL == a.URL && row.Encrypted == a.Encrypted && row.UploaderID == m.SenderID && (row.MessageID == nil || *row.MessageID == m.ID)
 }
 
 // claimUploads links uploads to the message that uses them, which is what keeps the orphan
@@ -1006,6 +1008,11 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// the attachment metadata itself lives inside it.
 	timing.Mark(ctx, "msg_pm_checks")
 	attachments := given
+	if given != nil && !roomE2EEOff(room) {
+		if err := validateEncryptedFiles(given); err != nil {
+			return nil, err
+		}
+	}
 	if attachments == nil {
 		attachments, err = s.claimAttachments(ctx, userID, roomID, in.Attachments, !roomE2EEOff(room))
 		if err != nil {
@@ -1091,12 +1098,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// check any member could mass-notify the whole space just by setting the flag. The same
 	// bit is Discord's licence to ping any role: with it a role mention notifies the role's
 	// holders even when the role is not marked mentionable.
-	canMassMention := false
-	if (mentionEveryone || len(mentionRoleIDs) > 0) && room.SpaceID != nil && s.spaceAuth != nil {
-		if perms, permErr := s.spaceAuth.EffectiveChannelPermissions(ctx, userID, *room.SpaceID, roomID); permErr == nil {
-			canMassMention = permissions.Has(perms, permissions.PermMentionEveryone)
-		}
-	}
+	canMassMention := (mentionEveryone || len(mentionRoleIDs) > 0) && s.canMassMention(ctx, room, userID)
 	if mentionEveryone && room.SpaceID != nil && s.spaceAuth != nil && !canMassMention {
 		// Sender lacks the permission: the literal "@everyone"/"@here" text is still
 		// sent as content, it just doesn't notify anyone - matches Discord.

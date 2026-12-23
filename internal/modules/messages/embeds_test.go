@@ -761,7 +761,9 @@ func TestRelayedEmbeds(t *testing.T) {
 	w = newEmbedWorld()
 	on := true
 	w.rooms.room.E2EEEnabled = &on
-	if err := w.svc.CreateFederated(ctx, mirrorRoom, nil, relayed(Embed{Title: "t"})); err != nil {
+	encrypted := relayed(Embed{Title: "t"})
+	encrypted.Plaintext, encrypted.Ciphertext = "", "sealed"
+	if err := w.svc.CreateFederated(ctx, mirrorRoom, nil, encrypted); err != nil {
 		t.Fatal(err)
 	}
 	if w.repo.stored[901].EmbedsJSON != "" {
