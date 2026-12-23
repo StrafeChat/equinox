@@ -23,8 +23,13 @@ func reminderOf(e *SpaceEvent, d EventDue, now time.Time) (minutes int, start ti
 	if err != nil {
 		return 0, start, false
 	}
-	start, _ = e.Occurrence(now)
-	return minutes, start, !e.Over(now) && start.Add(-time.Duration(minutes)*time.Minute).Equal(d.At)
+	want := d.At.Add(time.Duration(minutes) * time.Minute)
+	start, end := e.Occurrence(now)
+	if e.Recurrence == RecurrenceWeekly && want.After(start) {
+		// The previous occurrence may still be running when we remind.
+		start, end = e.Occurrence(end)
+	}
+	return minutes, start, end.After(now) && start.Equal(want)
 }
 
 // reminderText is a message from the instance's official account, about names other people

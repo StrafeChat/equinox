@@ -797,23 +797,34 @@ func (s *Service) DropMirrorEvent(ctx context.Context, spaceID, eventID int64) e
 // queueEvent queues what the event has coming up. Rows queued for an earlier version of it
 // stay and are dropped when due.
 func (s *Service) queueEvent(ctx context.Context, e *SpaceEvent, now time.Time) error {
+	queue := func(kind string, at time.Time) error {
+		if !at.After(now) {
+			return nil
+		}
+		return s.events.QueueEvent(ctx, EventDue{At: at, SpaceID: e.SpaceID, EventID: e.ID, Kind: kind})
+	}
 	start, end := e.Occurrence(now)
-	due := map[string]time.Time{eventEnds: end}
-	if e.Recurrence == "" {
-		due = map[string]time.Time{eventPurge: end.Add(EventKeep)}
+	var next time.Time
+	if e.Recurrence == RecurrenceWeekly {
+		next, _ = e.Occurrence(end)
 	}
 	for _, m := range EventReminders {
-		due[reminderKind(m)] = start.Add(-time.Duration(m) * time.Minute)
-	}
-	for kind, at := range due {
-		if !at.After(now) {
-			continue
-		}
-		if err := s.events.QueueEvent(ctx, EventDue{At: at, SpaceID: e.SpaceID, EventID: e.ID, Kind: kind}); err != nil {
+		offset := time.Duration(m) * time.Minute
+		if err := queue(reminderKind(m), start.Add(-offset)); err != nil {
 			return err
 		}
+		// The end sweep normally schedules next week. A long event can still
+		// be running when next week's reminder is due, even at the same hour.
+		if !next.IsZero() && !next.Add(-offset).After(end.Add(eventSweepEvery)) {
+			if err := queue(reminderKind(m), next.Add(-offset)); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+	if e.Recurrence == "" {
+		return queue(eventPurge, end.Add(EventKeep))
+	}
+	return queue(eventEnds, end)
 }
 
 // StartEventWorker sends the reminders people asked for, moves weekly events on to their next

@@ -481,6 +481,35 @@ func TestEventReminders(t *testing.T) {
 	}
 }
 
+func TestWeeklyReminderBeforePreviousOccurrenceEnds(t *testing.T) {
+	w := newEventWorld(t)
+	// Paris moves the clocks forward between these two Mondays.
+	w.now = time.Date(2027, 3, 22, 12, 0, 0, 0, time.UTC)
+	in := w.input(5*time.Minute, "")
+	in.Recurrence = ptr(RecurrenceWeekly)
+	in.EndAt = ptr(in.StartAt.Add(week))
+	e := w.create(t, in)
+	for user, minutes := range map[int64]int{rfPlainID: 1440, rfOwnerID: 10} {
+		if _, err := w.svc.AnswerEvent(context.Background(), person(user), rfSpace, e.ID, RSVPGoing, ptr(minutes)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := e.StartAt.Add(week - time.Hour)
+	w.sweepAt(next.Add(-24 * time.Hour))
+	if got := w.sent[rfPlainID]; len(got) != 1 || !strings.Contains(got[0], "starts in 24 hours") {
+		t.Fatalf("day before: %v", got)
+	}
+	w.sweepAt(next.Add(-10 * time.Minute))
+	if got := w.sent[rfOwnerID]; len(got) != 1 || !strings.Contains(got[0], "starts in 10 minutes") {
+		t.Fatalf("ten minutes before: %v", got)
+	}
+	w.sweepAt(e.EndAt)
+	w.sweepAt(next.Add(week - 24*time.Hour))
+	if len(w.sent[rfPlainID]) != 2 || len(w.sent[rfOwnerID]) != 1 {
+		t.Fatalf("reminders across weeks: %v", w.sent)
+	}
+}
+
 func TestWeeklyEventGoesOn(t *testing.T) {
 	ctx := context.Background()
 	w := newEventWorld(t)
