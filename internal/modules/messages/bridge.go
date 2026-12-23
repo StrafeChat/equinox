@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
@@ -149,25 +148,6 @@ type BridgeSend struct {
 	ReplyPing bool
 }
 
-// puppetSlowmode applies the room's slowmode to a puppet: no exemption (a puppet holds no
-// role), its own window keyed by the puppet.
-func (s *Service) puppetSlowmode(ctx context.Context, room *rooms.Room, puppetID int64) error {
-	if room.SlowmodeSeconds <= 0 || s.redis == nil {
-		return nil
-	}
-	key := "slow:" + strconv.FormatInt(room.ID, 10) + ":p" + strconv.FormatInt(puppetID, 10)
-	window := time.Duration(room.SlowmodeSeconds) * time.Second
-	set, err := s.redis.SetNX(ctx, key, "1", window).Result()
-	if err != nil || set {
-		return nil
-	}
-	retry, _ := s.redis.TTL(ctx, key).Result()
-	if retry <= 0 {
-		retry = window
-	}
-	return &SlowmodeError{RetryAfter: retry}
-}
-
 // puppetAutomod runs the space's content rules on what a puppet says, as for a member with no
 // role: foreign invite links and repeated text (per puppet). The verification level does not
 // apply (a puppet has no Strafe account to be young) and the mention cap cannot fire (a
@@ -224,9 +204,6 @@ func (s *Service) CreateFromBridge(ctx context.Context, in *BridgeSend) (*Messag
 	if err != nil {
 		return nil, err
 	}
-	if err := s.puppetSlowmode(ctx, room, in.PuppetID); err != nil {
-		return nil, err
-	}
 	attachments, err := s.claimAttachments(ctx, in.BridgeID, room.ID, in.Attachments, false)
 	if err != nil {
 		return nil, err
@@ -271,7 +248,7 @@ func (s *Service) CreateFromBridge(ctx context.Context, in *BridgeSend) (*Messag
 	m.SetMasquerade(&mq)
 	m.SetAttachments(attachments)
 	m.SetEmbeds(embeds)
-	if err := s.repo.Create(ctx, m); err != nil {
+	if err := s.createWithSlowmode(ctx, room, m, in.PuppetID); err != nil {
 		return nil, err
 	}
 	s.warmEmbeds(m)

@@ -10,7 +10,6 @@ import (
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -727,34 +726,47 @@ func strayBody(room *rooms.Room, plaintext, ciphertext string) bool {
 	return p != plaintext || c != ciphertext
 }
 
-// enforceSlowmode applies a space text room's slowmode to the sender: one message per
-// SlowmodeSeconds, except for members who may manage messages or manage rooms, the two
-// permissions Discord exempts. The window is a Redis key that expires on its own.
-func (s *Service) enforceSlowmode(ctx context.Context, userID, roomID int64, room *rooms.Room) error {
+// createWithSlowmode reserves a window only after verification, content checks
+// and automod have accepted the send. SET NX still admits just one concurrent
+// send. A failed insert may only release the window that it reserved.
+func (s *Service) createWithSlowmode(ctx context.Context, room *rooms.Room, m *Message, puppetID int64) error {
 	if room.SlowmodeSeconds <= 0 || room.SpaceID == nil || (room.Type != rooms.TypeSpaceText && room.Type != rooms.TypeThread) || s.redis == nil {
-		return nil
+		return s.repo.Create(ctx, m)
 	}
-	if s.spaceAuth != nil {
-		if perms, err := s.spaceAuth.EffectiveChannelPermissions(ctx, userID, *room.SpaceID, roomID); err == nil &&
-			(permissions.Has(perms, permissions.PermManageMessages) || permissions.Has(perms, permissions.PermManageRooms)) {
-			return nil
+	var key string
+	if puppetID != 0 {
+		// A puppet has its own window and never inherits the driver's exemptions.
+		key = "slow:" + id.Format(room.ID) + ":p" + id.Format(puppetID)
+	} else {
+		if s.spaceAuth != nil {
+			if perms, err := s.spaceAuth.EffectiveChannelPermissions(ctx, m.SenderID, *room.SpaceID, room.ID); err == nil &&
+				(permissions.Has(perms, permissions.PermManageMessages) || permissions.Has(perms, permissions.PermManageRooms)) {
+				return s.repo.Create(ctx, m)
+			}
 		}
+		key = "slowmode:" + id.Format(m.SenderID) + ":" + id.Format(room.ID)
 	}
-	key := "slowmode:" + strconv.FormatInt(userID, 10) + ":" + strconv.FormatInt(roomID, 10)
 	window := time.Duration(room.SlowmodeSeconds) * time.Second
-	set, err := s.redis.SetNX(ctx, key, "1", window).Result()
+	owner := rand.Text()
+	set, err := s.redis.SetNX(ctx, key, owner, window).Result()
 	if err != nil {
-		// Redis trouble must not block chat; the limit is a courtesy, not a security gate.
-		return nil
+		// As before, a Redis outage alone should not block chat.
+		return s.repo.Create(ctx, m)
 	}
-	if set {
-		return nil
+	if !set {
+		retry, _ := s.redis.TTL(ctx, key).Result()
+		if retry <= 0 {
+			retry = window
+		}
+		return &SlowmodeError{RetryAfter: retry}
 	}
-	retry, _ := s.redis.TTL(ctx, key).Result()
-	if retry <= 0 {
-		retry = window
+	if err := s.repo.Create(ctx, m); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = s.redis.Eval(cleanup, `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0`, []string{key}, owner).Err()
+		return err
 	}
-	return &SlowmodeError{RetryAfter: retry}
+	return nil
 }
 
 // remoteOrigin names the instance hosting a space channel when it is not this one.
@@ -989,9 +1001,6 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		}
 		return m, nil
 	}
-	if err := s.enforceSlowmode(ctx, userID, roomID, room); err != nil {
-		return nil, err
-	}
 	// Raid protection and automod for a space channel: what the space asks of members
 	// its moderators have not vouched for. Both live in automod.go.
 	policy := s.sendPolicy(ctx, userID, roomID, room)
@@ -1093,7 +1102,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		m.SetReference(fref)
 	}
 	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
-	if err := s.repo.Create(ctx, m); err != nil {
+	if err := s.createWithSlowmode(ctx, room, m, 0); err != nil {
 		return nil, err
 	}
 	timing.Mark(ctx, "msg_db_insert")
