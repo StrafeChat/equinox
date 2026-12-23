@@ -916,9 +916,6 @@ func (s *Service) PutBackupKeys(ctx context.Context, userID, version int64, in *
 	if err != nil {
 		return 0, "", err
 	}
-	if count+total > maxSessionsPerAccount {
-		return 0, "", ErrBackupFull
-	}
 
 	now := time.Now().UTC()
 	var toWrite []KeyBackupSession
@@ -971,6 +968,11 @@ func (s *Service) PutBackupKeys(ctx context.Context, userID, version int64, in *
 		}
 	}
 
+	// Retries and better copies need no new slots, even at capacity.
+	// Check the whole batch before writing any of it.
+	if added > 0 && count+added > maxSessionsPerAccount {
+		return 0, "", ErrBackupFull
+	}
 	if err := s.repo.PutBackupSessions(ctx, toWrite); err != nil {
 		return 0, "", err
 	}

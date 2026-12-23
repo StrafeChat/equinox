@@ -333,6 +333,7 @@ func TestArchive(t *testing.T) {
 	w := newWorld()
 	got := w.archive(t, true)
 	for name, want := range map[string][]string{
+		"export.json":                  {"Reactions you added to messages."},
 		"account.json":                 {`"alice@test"`},
 		"relationships.json":           {"bob@b.test", "Bobby", "incoming_requests"},
 		"spaces.json":                  {"Garden", "Gardener"},

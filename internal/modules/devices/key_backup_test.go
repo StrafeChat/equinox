@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gofiber/fiber/v3"
+
+	"github.com/StrafeChat/equinox/internal/modules/auth"
 )
 
 // The whole point of keeping first_message_index and is_verified in the clear is so a second
@@ -607,4 +612,50 @@ func TestBackupPassphrase(t *testing.T) {
 	if !got.HasPassphrase() {
 		t.Fatal("passphrase added later was not stored")
 	}
+}
+
+func TestBackupCapacityOnlyCountsNewSessions(t *testing.T) {
+	svc, repo := newBackupService()
+	v := mustCreateBackup(t, svc)
+	rows := make([]KeyBackupSession, maxSessionsPerAccount)
+	rows[0] = KeyBackupSession{RoomID: "room", SessionID: "known", FirstMessageIndex: 20}
+	repo.sessions[testBackupUser] = map[int64][]KeyBackupSession{v.Version: rows}
+	batch := backupKeysInput(t, "room", "known")
+	app := fiber.New()
+	app.Use(func(c fiber.Ctx) error {
+		c.Locals(auth.LocalsKeyUser, &auth.User{ID: testBackupUser})
+		return c.Next()
+	})
+	app.Put("/devices/backup/keys", NewHandler(svc, nil).PutBackupKeys)
+	put := func(want int) {
+		t.Helper()
+		body, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("PUT", fmt.Sprintf("/devices/backup/keys?version=%d", v.Version), strings.NewReader(string(body)))
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("status %d, want %d", res.StatusCode, want)
+		}
+		if want == 200 {
+			var out struct{ Count int }
+			if err := json.NewDecoder(res.Body).Decode(&out); err != nil || out.Count != maxSessionsPerAccount {
+				t.Fatalf("count %d, err %v", out.Count, err)
+			}
+		}
+	}
+	put(200) // better copy
+	put(200) // retry
+	if !rows[0].IsVerified {
+		t.Fatal("better copy was not stored")
+	}
+	batch.Rooms["room"].Sessions["new"] = batch.Rooms["room"].Sessions["known"]
+	put(413) // mixed batch needs one slot
+	repo.sessions[testBackupUser][v.Version] = rows[:len(rows)-1]
+	put(200)
 }

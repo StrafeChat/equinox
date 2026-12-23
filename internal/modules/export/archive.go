@@ -57,6 +57,7 @@ type manifest struct {
 var notHere = []string{
 	"Secrets: your password, two-factor and recovery codes, passkeys, session tokens, bot tokens and encryption keys.",
 	"The text of end-to-end encrypted messages, which the server cannot read. A signed-in device can: in StrafeChat, open Settings, Security, and save your encrypted messages.",
+	"Reactions you added to messages.",
 	"What other people wrote to you, and messages of yours in group PMs you have left.",
 	"Notes that a space's moderators or this instance's administrators keep, and reports you sent. Ask them.",
 	"Copies other instances hold of what you posted in spaces shared with them.",
