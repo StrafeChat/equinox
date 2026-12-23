@@ -337,7 +337,11 @@ func (h *Handler) CreatePost(c fiber.Ctx) error {
 	return h.threadResponse(c, http.StatusCreated, t)
 }
 
-// ListPosts GET /rooms/:id/posts?archived=&sort=activity|creation&before=<post id>&tags=<id,id>&q=&limit=
+func (p postPosition) cursor() string {
+	return id.Format(p.id) + "," + strconv.FormatBool(p.pinned) + "," + p.at.UTC().Format(time.RFC3339Nano)
+}
+
+// ListPosts GET /rooms/:id/posts?archived=&sort=activity|creation&before=<cursor>&tags=<id,id>&q=&limit=
 func (h *Handler) ListPosts(c fiber.Ctx) error {
 	user := auth.GetUser(c)
 	if user == nil {
@@ -352,8 +356,20 @@ func (h *Handler) ListPosts(c fiber.Ctx) error {
 		in.Sort = 1
 	}
 	if raw := c.Query("before"); raw != "" {
-		if in.Before, err = id.Parse(raw); err != nil {
+		post, rest, full := strings.Cut(raw, ",")
+		postID, err := id.Parse(post)
+		if err != nil || postID <= 0 {
 			return badID(c, "post")
+		}
+		if full {
+			pin, stamp, _ := strings.Cut(rest, ",")
+			at, err := time.Parse(time.RFC3339Nano, stamp)
+			if err != nil || (pin != "true" && pin != "false") {
+				return badID(c, "post")
+			}
+			in.cursor = &postPosition{pin == "true", at, postID}
+		} else {
+			in.Before = postID
 		}
 	}
 	if raw := c.Query("tags"); raw != "" {
@@ -393,7 +409,11 @@ func (h *Handler) ListPosts(c fiber.Ctx) error {
 		}
 		out = append(out, m)
 	}
-	return c.JSON(fiber.Map{"posts": out, "has_more": hasMore})
+	page := fiber.Map{"posts": out, "has_more": hasMore}
+	if hasMore {
+		page["next_before"] = in.position(posts[len(posts)-1].Thread.Room).cursor()
+	}
+	return c.JSON(page)
 }
 
 func postErrorCode(err error) string {

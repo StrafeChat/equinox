@@ -2,11 +2,17 @@ package threads
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v3"
+
+	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
@@ -240,5 +246,98 @@ func TestListPosts(t *testing.T) {
 	}
 	if got := names(ListPostsInput{Archived: true}); len(got) != 0 {
 		t.Fatalf("archived %v", got)
+	}
+}
+
+func TestPostsAfterArchivedCursor(t *testing.T) {
+	ctx := context.Background()
+	s, repo, _ := forumWorld(t, &rooms.ForumSettings{})
+	var posts []*rooms.Room
+	for i, name := range []string{"first", "second", "third"} {
+		p, err := s.CreatePost(ctx, 1, testForum, PostInput{Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := repo.byID[p.Room.ID]
+		at := time.Unix(100-int64(i), 0)
+		r.ThreadLastActiveAt = &at
+		posts = append(posts, r)
+	}
+	yes := true
+	posts[1].ThreadArchived = &yes
+	page, more, err := s.ListPosts(ctx, 1, testForum, ListPostsInput{Before: posts[1].ID, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 1 || page[0].Thread.Room.ID != posts[2].ID || more {
+		t.Fatalf("after archiving second, got %v, more=%t", page, more)
+	}
+}
+
+func TestPostCursorHTTP(t *testing.T) {
+	for _, query := range []string{"sort=activity", "sort=creation", "archived=true"} {
+		t.Run(query, func(t *testing.T) {
+			s, repo, _ := forumWorld(t, &rooms.ForumSettings{})
+			at := time.Unix(100, 123)
+			yes := true
+			for _, name := range []string{"last", "second", "first"} {
+				p, err := s.CreatePost(context.Background(), 1, testForum, PostInput{Name: name})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := repo.byID[p.Room.ID]
+				r.ThreadLastActiveAt = &at
+				r.CreatedAt = at
+				if query == "archived=true" {
+					r.ThreadArchived = &yes
+					r.ThreadArchivedAt = &at
+				}
+			}
+			app := fiber.New()
+			app.Use(func(c fiber.Ctx) error { c.Locals(auth.LocalsKeyUser, &auth.User{ID: 1}); return c.Next() })
+			app.Get("/rooms/:id/posts", NewHandler(s).ListPosts)
+			get := func(before string, status int) (string, string) {
+				t.Helper()
+				res, err := app.Test(httptest.NewRequest("GET", "/rooms/300/posts?limit=1&"+query+"&before="+url.QueryEscape(before), nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				if res.StatusCode != status {
+					t.Fatalf("status %d want %d", res.StatusCode, status)
+				}
+				if status != 200 {
+					return "", ""
+				}
+				var page struct {
+					Posts []struct{ ID, Name string }
+					More  bool   `json:"has_more"`
+					Next  string `json:"next_before"`
+				}
+				if err := json.NewDecoder(res.Body).Decode(&page); err != nil {
+					t.Fatal(err)
+				}
+				if len(page.Posts) != 1 || page.More != (page.Next != "") {
+					t.Fatalf("bad page %+v", page)
+				}
+				if page.Posts[0].Name == "second" {
+					id, err := strconv.ParseInt(page.Posts[0].ID, 10, 64)
+					if err != nil {
+						t.Fatal(err)
+					}
+					delete(repo.byID, id)
+				}
+				return page.Posts[0].Name, page.Next
+			}
+			before := ""
+			for _, want := range []string{"first", "second", "last"} {
+				name, next := get(before, 200)
+				if name != want || (next == "") != (want == "last") {
+					t.Fatalf("got %q, next %q, want %q", name, next, want)
+				}
+				before = next
+			}
+			get("1,false,broken", 400)
+		})
 	}
 }

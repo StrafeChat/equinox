@@ -258,12 +258,41 @@ type ListPostsInput struct {
 	// Sort is rooms.ForumSortLatestActivity or rooms.ForumSortCreation (active posts only;
 	// archived ones come most recently archived first).
 	Sort int
-	// Before pages: the last post of the previous page.
+	// Before is the last post ID for older clients. New clients return its full sort position.
 	Before int64
+	cursor *postPosition
 	// Tags keeps posts with any of these tags.
 	Tags  []int64
 	Query string
 	Limit int
+}
+
+// A position survives the post being archived, deleted or moved by a reply.
+// The ID breaks ties between posts with the same timestamp.
+type postPosition struct {
+	pinned bool
+	at     time.Time
+	id     int64
+}
+
+func (in ListPostsInput) position(r *rooms.Room) postPosition {
+	at := lastActive(r)
+	if in.Archived {
+		at = archivedAt(r)
+	} else if in.Sort == rooms.ForumSortCreation {
+		at = r.CreatedAt
+	}
+	return postPosition{!in.Archived && r.Post.Pinned, at, r.ID}
+}
+
+func (p postPosition) precedes(q postPosition) bool {
+	if p.pinned != q.pinned {
+		return p.pinned
+	}
+	if !p.at.Equal(q.at) {
+		return p.at.After(q.at)
+	}
+	return p.id > q.id
 }
 
 // ListPosts is a page of a forum's posts as the viewer sees them, each with its first message.
@@ -298,41 +327,35 @@ func (s *Service) ListPosts(ctx context.Context, userID, forumID int64, in ListP
 	}
 	var list []*rooms.Room
 	for _, r := range all {
-		if !r.IsForumPost() || r.ParentID == nil || *r.ParentID != forumID || r.ThreadIsArchived() != in.Archived {
+		if !r.IsForumPost() || r.ParentID == nil || *r.ParentID != forumID {
 			continue
 		}
-		if !wantTag(r) || (query != "" && !strings.Contains(strings.ToLower(r.Name), query)) {
+		// Resolve a legacy ID before filtering, even if the post just left this list.
+		if in.Before != 0 && r.ID == in.Before {
+			pos := in.position(r)
+			in.cursor = &pos
+		}
+		// An unpinned post may now sort below its own cursor.
+		if in.cursor != nil && r.ID == in.cursor.id {
+			continue
+		}
+		if r.ThreadIsArchived() != in.Archived || !wantTag(r) || (query != "" && !strings.Contains(strings.ToLower(r.Name), query)) {
 			continue
 		}
 		list = append(list, r)
 	}
-	key := func(r *rooms.Room) time.Time {
-		switch {
-		case in.Archived:
-			return archivedAt(r)
-		case in.Sort == rooms.ForumSortCreation:
-			return r.CreatedAt
-		default:
-			return lastActive(r)
-		}
+	if in.Before != 0 && in.cursor == nil {
+		// The old ID alone cannot place a deleted post. Never repeat page one.
+		return []Post{}, false, nil
 	}
-	sort.SliceStable(list, func(i, j int) bool {
-		if !in.Archived && list[i].Post.Pinned != list[j].Post.Pinned {
-			return list[i].Post.Pinned
-		}
-		ki, kj := key(list[i]), key(list[j])
-		if !ki.Equal(kj) {
-			return ki.After(kj)
-		}
-		return list[i].ID > list[j].ID
+	sort.Slice(list, func(i, j int) bool {
+		return in.position(list[i]).precedes(in.position(list[j]))
 	})
-	if in.Before != 0 {
-		for i, r := range list {
-			if r.ID == in.Before {
-				list = list[i+1:]
-				break
-			}
-		}
+	if in.cursor != nil {
+		start := sort.Search(len(list), func(i int) bool {
+			return in.cursor.precedes(in.position(list[i]))
+		})
+		list = list[start:]
 	}
 	limit := in.Limit
 	if limit <= 0 || limit > 50 {
