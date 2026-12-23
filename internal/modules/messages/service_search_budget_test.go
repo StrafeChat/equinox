@@ -83,3 +83,28 @@ func TestSearchSpaceScanBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestRoomFilterOmitsSystemNotices(t *testing.T) {
+	w := newMirrorWorld()
+	w.svc.federator = nil
+	w.repo.stored[8] = &Message{ID: 8, RoomID: mirrorRoom, SystemType: SystemMessagePinned}
+	w.repo.stored[7] = &Message{ID: 7, RoomID: mirrorRoom, SenderID: bob, Plaintext: "hello"}
+	app := fiber.New()
+	app.Get("/spaces/:id/messages/search", func(c fiber.Ctx) error {
+		c.Locals(auth.LocalsKeyUser, &auth.User{ID: alice})
+		return (&Handler{svc: w.svc}).SearchSpace(c)
+	})
+	res, err := app.Test(httptest.NewRequest("GET", "/spaces/7/messages/search?in=100", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var page struct {
+		Messages []struct {
+			ID string `json:"id"`
+		} `json:"messages"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&page); err != nil || res.StatusCode != 200 || len(page.Messages) != 1 || page.Messages[0].ID != "7" {
+		t.Fatalf("room filter: HTTP %d, messages %+v, err %v", res.StatusCode, page.Messages, err)
+	}
+}

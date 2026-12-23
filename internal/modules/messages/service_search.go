@@ -77,6 +77,11 @@ func matchesHas(atts []Attachment, plaintext, embedsJSON, has string) bool {
 }
 
 func matchesSearch(m *Message, opts *SearchOptions, q string) bool {
+	// System notices have no searchable body. A room-only filter would
+	// otherwise return blank hits and spend the page limit on them.
+	if m.SystemType != "" {
+		return false
+	}
 	if opts.FromUserID != nil && m.SenderID != *opts.FromUserID {
 		return false
 	}
