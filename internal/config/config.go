@@ -41,9 +41,13 @@ type Config struct {
 	Connections ConnectionsConfig
 	// SSO is sign-in through the operator's own OpenID Connect provider
 	// (internal/modules/sso). Off unless SSO_MODE says otherwise.
-	SSO      SSOConfig
-	Database DatabaseConfig
-	Log      LogConfig
+	SSO SSOConfig
+	// Regions are the places people can choose to connect to (REGIONS_JSON); empty for an
+	// instance that runs in one place.
+	Regions    []Region
+	regionsErr error
+	Database   DatabaseConfig
+	Log        LogConfig
 }
 
 // MediaProxyConfig is the image proxy (internal/modules/media) that serves the external
@@ -661,7 +665,10 @@ type RedisConfig struct {
 }
 
 func Load() (*Config, error) {
+	regions, regionsErr := parseRegions(getEnvString("REGIONS_JSON", ""))
 	cfg := &Config{
+		Regions:    regions,
+		regionsErr: regionsErr,
 		App: AppConfig{
 			CommunityInviteURL: strings.TrimSpace(getEnvString("COMMUNITY_INVITE_URL", "")),
 			Version:            buildinfo.Version(),
@@ -874,6 +881,9 @@ func validate(cfg *Config) error {
 	}
 	if err := validateVoice(cfg.Voice); err != nil {
 		return err
+	}
+	if cfg.regionsErr != nil {
+		return cfg.regionsErr
 	}
 	if err := validateTwoFactor(cfg.TwoFactor); err != nil {
 		return err

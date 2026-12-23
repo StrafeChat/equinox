@@ -50,6 +50,9 @@ func CORS(origins []string) fiber.Handler {
 		c.Set("Access-Control-Allow-Credentials", "true")
 
 		if c.Method() == http.MethodOptions {
+			// A client on another origin (a chosen region, the desktop app) otherwise asks
+			// again before nearly every request, doubling the wait for each one.
+			c.Set("Access-Control-Max-Age", "7200")
 			return c.SendStatus(http.StatusNoContent)
 		}
 		return c.Next()

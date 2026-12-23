@@ -131,6 +131,9 @@ type Strafe struct {
 	Version  string `json:"version"`
 	Revision string `json:"revision"`
 	Region   string `json:"region,omitempty"`
+	// Regions are the places a client may choose to connect to instead of taking the
+	// operator's routing. Omitted by an instance that runs in one place.
+	Regions []config.Region `json:"regions,omitempty"`
 }
 
 // Federation tells clients whether this instance federates and, if so, its domain -
@@ -230,6 +233,7 @@ func (h *Handler) Index(c fiber.Ctx) error {
 			Version:  h.cfg.App.Version,
 			Revision: buildinfo.Commit(),
 			Region:   strings.TrimSpace(h.cfg.Stargate.Region),
+			Regions:  h.cfg.Regions,
 		},
 		Features: Features{
 			Captcha:          captchaFeature(h.cfg),
