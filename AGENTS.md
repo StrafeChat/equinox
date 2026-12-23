@@ -289,6 +289,12 @@ Go identifiers, error strings, docs:
   bound. A message written with embeds warms its images in the background (bounded) and
   writes the sizes learned back with a compare-and-set.
   Proxy URLs are computed at serialize time and never stored.
+- **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
+  beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
+  refuse nothing, and neither the ignored person nor another instance is ever told. New code
+  that counts mentions passes its notify set through `messages.Service.withoutIgnorers`, which
+  also records who was left out so a delete takes back only what was counted; push reads
+  `UserInfo.silences`. Never put the set in a user payload.
 - **Room webhooks (`internal/modules/webhooks`, messages in `messages/webhook.go`)**:
   Discord-compatible incoming webhooks for a space's text rooms (and a voice room's text),
   made with **Manage Webhooks** (bit 31, room-scoped) or managed by the bot of the

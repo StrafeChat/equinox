@@ -290,13 +290,35 @@ func (h *Handler) BulkDelete(c fiber.Ctx) error {
 	return c.SendStatus(http.StatusNoContent)
 }
 
-// PutIgnore ignores a user. Not implemented yet: answer honestly instead of a 204 that
-// would make a client believe the user is now ignored.
+// PutIgnore ignores a user: private, one-way, and leaves any friendship as it is.
 func (h *Handler) PutIgnore(c fiber.Ctx) error {
-	return c.Status(http.StatusNotImplemented).JSON(fiber.Map{"error": "ignoring users is not implemented yet"})
+	return h.setIgnored(c, h.svc.Ignore)
 }
 
-// DeleteIgnore unignores a user. See PutIgnore.
+// DeleteIgnore stops ignoring a user.
 func (h *Handler) DeleteIgnore(c fiber.Ctx) error {
-	return c.Status(http.StatusNotImplemented).JSON(fiber.Map{"error": "ignoring users is not implemented yet"})
+	return h.setIgnored(c, h.svc.Unignore)
+}
+
+func (h *Handler) setIgnored(c fiber.Ctx, apply func(ctx context.Context, actorID, targetID int64) error) error {
+	user := auth.GetUser(c)
+	if user == nil {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+	}
+	targetID, err := id.Parse(c.Params("user_id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid user id"})
+	}
+	if err := apply(c.Context(), user.ID, targetID); err != nil {
+		switch err {
+		case ErrSelfRequest:
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "cannot ignore yourself"})
+		case ErrUserNotFound:
+			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
+		default:
+			logger.Err("relationships", err, map[string]any{"actor_id": user.ID})
+			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+		}
+	}
+	return c.SendStatus(http.StatusNoContent)
 }

@@ -408,7 +408,7 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 		notifyUserIDs = append(append([]int64{}, m.Mentions...), fromRoles...)
 	}
 	var roleMentioned []int64
-	if notify := resolveMentionNotifySet(m.SenderID, participants, notifyUserIDs, m.MentionEveryone); len(notify) > 0 {
+	if notify := s.withoutIgnorers(ctx, m.SenderID, m.ID, resolveMentionNotifySet(m.SenderID, participants, notifyUserIDs, m.MentionEveryone)); len(notify) > 0 {
 		if err := s.rooms.IncrementMentionCounts(ctx, roomID, notify); err == nil {
 			roleMentioned = roleMentionRecipients(notify, fromRoles)
 			s.markMentionsCounted(ctx, m.ID)
@@ -1149,7 +1149,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		}
 	}
 	var roleMentioned []int64
-	if notify := resolveMentionNotifySet(userID, participants, notifyUserIDs, mentionEveryone); len(notify) > 0 {
+	if notify := s.withoutIgnorers(ctx, userID, msgID, resolveMentionNotifySet(userID, participants, notifyUserIDs, mentionEveryone)); len(notify) > 0 {
 		if err := s.rooms.IncrementMentionCounts(ctx, roomID, notify); err != nil {
 			// non-fatal: message is stored, mention badges just won't reflect this one
 		} else {
@@ -1675,7 +1675,7 @@ func (s *Service) rollbackDeletedMentionsSync(ctx context.Context, room *rooms.R
 	if fromRoles := s.roleMentionHolders(ctx, room, msg.SenderID, msg.MentionRoles); len(fromRoles) > 0 {
 		notifyUserIDs = append(append([]int64{}, msg.Mentions...), fromRoles...)
 	}
-	notify := resolveMentionNotifySet(msg.SenderID, fanout, notifyUserIDs, msg.MentionEveryone)
+	notify := s.withoutUncounted(ctx, msg.ID, resolveMentionNotifySet(msg.SenderID, fanout, notifyUserIDs, msg.MentionEveryone))
 	if len(notify) == 0 {
 		return
 	}

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/gocql/gocql"
@@ -57,11 +58,14 @@ type User struct {
 	BirthdayOptIn bool     `db:"birthday_opt_in" json:"birthday_opt_in"`
 	// BlockBotPMs refuses new PMs that a bot starts with this account (Discord's "Allow
 	// direct messages from apps" turned off). A PM the person opened themselves is unaffected.
-	BlockBotPMs   bool         `db:"block_bot_pms" json:"block_bot_pms"`
-	Flags         int          `db:"flags" json:"flags"`
-	Relationships []int64      `db:"relationships" json:"relationships"`
-	Spaces        []int64      `db:"spaces" json:"spaces"`
-	Blocks        []int64      `db:"blocks" json:"blocks,omitempty"`
+	BlockBotPMs   bool    `db:"block_bot_pms" json:"block_bot_pms"`
+	Flags         int     `db:"flags" json:"flags"`
+	Relationships []int64 `db:"relationships" json:"relationships"`
+	Spaces        []int64 `db:"spaces" json:"spaces"`
+	Blocks        []int64 `db:"blocks" json:"blocks,omitempty"`
+	// Ignores is who this account ignores (relationships.Service.Ignore). Never serialized:
+	// only the owner may learn of it, through their relationships.
+	Ignores       []int64      `db:"ignores" json:"-"`
 	DateOfBirth   time.Time    `db:"date_of_birth" json:"date_of_birth"`
 	VerifiedEmail bool         `db:"verified_email" json:"verified_email"`
 	AboutMe       string       `db:"about_me" json:"about_me"`
@@ -196,4 +200,9 @@ func MergeProfilePublicExtras(dst map[string]interface{}, u *User) map[string]in
 		dst[k] = v
 	}
 	return dst
+}
+
+// IgnoresUser reports whether this account ignores other.
+func (u *User) IgnoresUser(other int64) bool {
+	return u != nil && slices.Contains(u.Ignores, other)
 }

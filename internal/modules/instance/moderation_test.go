@@ -217,6 +217,7 @@ func (f *fakeUsers) UsernameTaken(_ context.Context, name string) (bool, error) 
 }
 func (f *fakeUsers) UpdateRelationships(context.Context, int64, []int64, []int64) error { return nil }
 func (f *fakeUsers) UpdateBlocks(context.Context, int64, []int64, []int64) error        { return nil }
+func (f *fakeUsers) UpdateIgnores(context.Context, int64, []int64, []int64) error       { return nil }
 func (f *fakeUsers) UpdateProfile(context.Context, int64, *auth.ProfileUpdate) (*auth.User, error) {
 	return nil, nil
 }

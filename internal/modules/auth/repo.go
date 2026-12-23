@@ -53,6 +53,7 @@ type UserRepository interface {
 	UsernameTaken(ctx context.Context, username string) (bool, error)
 	UpdateRelationships(ctx context.Context, userID int64, add, remove []int64) error
 	UpdateBlocks(ctx context.Context, userID int64, add, remove []int64) error
+	UpdateIgnores(ctx context.Context, userID int64, add, remove []int64) error
 	UpdateProfile(ctx context.Context, userID int64, upd *ProfileUpdate) (*User, error)
 	SetBirthdayIndex(ctx context.Context, userID int64, month, day int, present bool) error
 	ListBirthdaysOn(ctx context.Context, month, day int) ([]int64, error)
@@ -110,6 +111,7 @@ var userTable = table.New(table.Metadata{
 		"relationships",
 		"spaces",
 		"blocks",
+		"ignores",
 		"date_of_birth",
 		"verified_email",
 		"about_me",
@@ -369,6 +371,26 @@ func (r *scyllaUserRepo) UpdateBlocks(ctx context.Context, userID int64, add, re
 			"UPDATE users SET blocks = blocks - ? WHERE id = ?",
 			[]int64{blockedID}, userID,
 		).WithContext(ctx)
+		err := q.Exec()
+		q.Release()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *scyllaUserRepo) UpdateIgnores(ctx context.Context, userID int64, add, remove []int64) error {
+	if len(add) > 0 {
+		q := r.session.Session.Query("UPDATE users SET ignores = ignores + ? WHERE id = ?", add, userID).WithContext(ctx)
+		err := q.Exec()
+		q.Release()
+		if err != nil {
+			return err
+		}
+	}
+	if len(remove) > 0 {
+		q := r.session.Session.Query("UPDATE users SET ignores = ignores - ? WHERE id = ?", remove, userID).WithContext(ctx)
 		err := q.Exec()
 		q.Release()
 		if err != nil {

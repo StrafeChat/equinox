@@ -59,7 +59,7 @@ func (d *Directory) User(ctx context.Context, userID int64) (*push.UserInfo, err
 	}
 	return &push.UserInfo{
 		ID: u.ID, Username: u.Username, DisplayName: u.DisplayName, Avatar: u.Avatar,
-		Status: u.Presence.Status, Blocks: u.Blocks,
+		Status: u.Presence.Status, Blocks: u.Blocks, Ignores: u.Ignores,
 	}, nil
 }
 

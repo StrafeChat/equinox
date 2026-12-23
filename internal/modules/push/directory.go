@@ -2,6 +2,7 @@ package push
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -39,6 +40,8 @@ type UserInfo struct {
 	// Status is the presence the user chose ("dnd" silences notifications).
 	Status string
 	Blocks []int64
+	// Ignores is who the account ignores: their messages and calls never notify it.
+	Ignores []int64
 }
 
 // Name is how the user is shown: display name, else username.
@@ -49,13 +52,9 @@ func (u *UserInfo) Name() string {
 	return u.Username
 }
 
-func (u *UserInfo) blocked(other int64) bool {
-	for _, b := range u.Blocks {
-		if b == other {
-			return true
-		}
-	}
-	return false
+// silences reports whether the account blocked or ignores other.
+func (u *UserInfo) silences(other int64) bool {
+	return slices.Contains(u.Blocks, other) || slices.Contains(u.Ignores, other)
 }
 
 // RoomInfo is a room's identity and name.

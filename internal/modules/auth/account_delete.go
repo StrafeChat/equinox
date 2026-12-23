@@ -150,7 +150,7 @@ func (r *scyllaUserRepo) TombstoneShadow(ctx context.Context, userID int64) erro
 	q := r.session.Session.Query(
 		`UPDATE users SET username = '', display_name = '', avatar = '', banner = '', bio = '',
 		 about_me = '', pronouns = '', accent_color = '', presence = ?, relationships = null,
-		 spaces = null, blocks = null, flags = 0, deleted_at = ?, updated_at = ?
+		 spaces = null, blocks = null, ignores = null, flags = 0, deleted_at = ?, updated_at = ?
 		 WHERE id = ? IF EXISTS`,
 		UserPresence{Status: "offline"}, now, now, userID,
 	).WithContext(ctx)

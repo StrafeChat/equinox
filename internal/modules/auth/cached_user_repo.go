@@ -42,6 +42,7 @@ type cachedUser struct {
 	Relationships []int64        `json:"relationships"`
 	Spaces        []int64        `json:"spaces"`
 	Blocks        []int64        `json:"blocks,omitempty"`
+	Ignores       []int64        `json:"ignores,omitempty"`
 	DateOfBirth   time.Time      `json:"date_of_birth"`
 	VerifiedEmail bool           `json:"verified_email"`
 	AboutMe       string         `json:"about_me"`
@@ -82,6 +83,7 @@ func userToCached(u *User) *cachedUser {
 		Relationships: u.Relationships,
 		Spaces:        u.Spaces,
 		Blocks:        u.Blocks,
+		Ignores:       u.Ignores,
 		DateOfBirth:   u.DateOfBirth,
 		VerifiedEmail: u.VerifiedEmail,
 		AboutMe:       u.AboutMe,
@@ -123,6 +125,7 @@ func cachedToUser(c *cachedUser, passwordHash string) *User {
 		Relationships: c.Relationships,
 		Spaces:        c.Spaces,
 		Blocks:        c.Blocks,
+		Ignores:       c.Ignores,
 		DateOfBirth:   c.DateOfBirth,
 		VerifiedEmail: c.VerifiedEmail,
 		AboutMe:       c.AboutMe,
@@ -327,6 +330,14 @@ func (r *CachedUserRepository) UsernameTaken(ctx context.Context, username strin
 
 func (r *CachedUserRepository) UpdateBlocks(ctx context.Context, userID int64, add, remove []int64) error {
 	if err := r.repo.UpdateBlocks(ctx, userID, add, remove); err != nil {
+		return err
+	}
+	r.invalidateUser(context.Background(), userID)
+	return nil
+}
+
+func (r *CachedUserRepository) UpdateIgnores(ctx context.Context, userID int64, add, remove []int64) error {
+	if err := r.repo.UpdateIgnores(ctx, userID, add, remove); err != nil {
 		return err
 	}
 	r.invalidateUser(context.Background(), userID)

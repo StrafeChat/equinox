@@ -5,7 +5,7 @@ import "time"
 // The notify decision for a message mirrors what the web client does when a message
 // arrives while it is open (web.strafe.chat/src/lib/notifications.ts maybeNotifyMessage
 // and lib/roomNotify.ts), so a phone with the app closed rings for exactly the messages
-// the open app would have: never your own, not from someone you blocked, nothing while
+// the open app would have: never your own, not from someone you blocked or ignore, nothing while
 // you are Do Not Disturb, nothing from a muted room, and otherwise per the room's own
 // notify mode, falling back to the space/PM default.
 
@@ -59,7 +59,7 @@ func (d *messageDecision) recipientWants() bool {
 	if d.recipient == nil || d.recipient.ID == d.senderID {
 		return false
 	}
-	if d.recipient.blocked(d.senderID) {
+	if d.recipient.silences(d.senderID) {
 		return false
 	}
 	// Do Not Disturb silences message notifications (web: notificationsSuppressedByStatus);
@@ -87,11 +87,11 @@ func (d *messageDecision) notify() bool {
 
 // notifyCall is the decision for an incoming call. The web client rings whatever the
 // status (its incoming-call prompt does not consult Do Not Disturb), so this only honours
-// the device's own calls switch and a block - a call can only be placed in a PM or group
+// the device's own calls switch, a block and an ignore - a call can only be placed in a PM or group
 // PM the recipient is in, and a muted conversation still rings, as it does on the web.
 func notifyCall(recipient *UserInfo, callerID int64, prefs Prefs) bool {
 	if recipient == nil || recipient.ID == callerID || !prefs.Calls {
 		return false
 	}
-	return !recipient.blocked(callerID)
+	return !recipient.silences(callerID)
 }

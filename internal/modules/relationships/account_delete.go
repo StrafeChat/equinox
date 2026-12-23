@@ -83,12 +83,12 @@ func (s *Service) relayRemovedBy(ctx context.Context, actor, other *auth.User) {
 	s.federator.AfterRelationshipRemoved(ctx, actor, other)
 }
 
-// pruneDeleted drops friend and block ids whose user row no longer exists (an account an
+// pruneDeleted drops friend, block and ignore ids whose user row no longer exists (an account an
 // administrator deleted; ids never recur) from the account's own sets. Called only after a
 // successful read showed them missing, and only ever removes - a removal writes a tombstone
 // and cannot recreate a deleted row.
 func (s *Service) pruneDeleted(ctx context.Context, u *auth.User, byID map[int64]*auth.User) {
-	var friends, blocks []int64
+	var friends, blocks, ignores []int64
 	for _, fid := range u.Relationships {
 		if byID[fid] == nil {
 			friends = append(friends, fid)
@@ -99,6 +99,11 @@ func (s *Service) pruneDeleted(ctx context.Context, u *auth.User, byID map[int64
 			blocks = append(blocks, bid)
 		}
 	}
+	for _, iid := range u.Ignores {
+		if byID[iid] == nil {
+			ignores = append(ignores, iid)
+		}
+	}
 	if len(friends) > 0 {
 		if err := s.user.UpdateRelationships(ctx, u.ID, nil, friends); err != nil {
 			logger.Err("relationships", err, map[string]any{"stage": "prune_friends", "user_id": u.ID})
@@ -107,6 +112,11 @@ func (s *Service) pruneDeleted(ctx context.Context, u *auth.User, byID map[int64
 	if len(blocks) > 0 {
 		if err := s.user.UpdateBlocks(ctx, u.ID, nil, blocks); err != nil {
 			logger.Err("relationships", err, map[string]any{"stage": "prune_blocks", "user_id": u.ID})
+		}
+	}
+	if len(ignores) > 0 {
+		if err := s.user.UpdateIgnores(ctx, u.ID, nil, ignores); err != nil {
+			logger.Err("relationships", err, map[string]any{"stage": "prune_ignores", "user_id": u.ID})
 		}
 	}
 }

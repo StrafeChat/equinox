@@ -277,7 +277,7 @@ func (s *Service) CreateFromBridge(ctx context.Context, in *BridgeSend) (*Messag
 	s.warmEmbeds(m)
 	s.claimUploads(ctx, room.ID, m.ID, attachments)
 	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, lastMessageParticipants(room, participants), m.ID)
-	if notify := resolveMentionNotifySet(in.DriverID, participants, mentions, false); len(notify) > 0 {
+	if notify := s.withoutIgnorers(ctx, in.DriverID, m.ID, resolveMentionNotifySet(in.DriverID, participants, mentions, false)); len(notify) > 0 {
 		_ = s.rooms.IncrementMentionCounts(ctx, room.ID, notify)
 	}
 	s.pushMessage(ctx, room, m, participants, mentions, false, len(attachments))

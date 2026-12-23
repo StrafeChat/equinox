@@ -127,6 +127,7 @@ func (m *memUsers) UsernameTaken(ctx context.Context, name string) (bool, error)
 
 func (m *memUsers) UpdateRelationships(context.Context, int64, []int64, []int64) error { return nil }
 func (m *memUsers) UpdateBlocks(context.Context, int64, []int64, []int64) error        { return nil }
+func (m *memUsers) UpdateIgnores(context.Context, int64, []int64, []int64) error       { return nil }
 func (m *memUsers) UpdateProfile(ctx context.Context, id int64, _ *ProfileUpdate) (*User, error) {
 	return m.GetByID(ctx, id)
 }

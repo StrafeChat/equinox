@@ -20,6 +20,7 @@ func TestMessageDecision(t *testing.T) {
 		{"PM, default prefs", func(d *messageDecision) {}, true},
 		{"own message", func(d *messageDecision) { d.senderID = 2 }, false},
 		{"no such recipient", func(d *messageDecision) { d.recipient = nil }, false},
+		{"recipient ignores the sender", func(d *messageDecision) { d.recipient.Ignores = []int64{9, alice} }, false},
 		{"recipient blocked the sender", func(d *messageDecision) { d.recipient.Blocks = []int64{9, alice} }, false},
 		{"do not disturb", func(d *messageDecision) { d.recipient.Status = "dnd" }, false},
 		{"idle still notifies", func(d *messageDecision) { d.recipient.Status = "idle" }, true},
@@ -94,6 +95,9 @@ func TestCallDecision(t *testing.T) {
 	}
 	if notifyCall(&UserInfo{ID: 2, Blocks: []int64{1}}, 1, DefaultPrefs()) {
 		t.Error("blocked caller rung")
+	}
+	if notifyCall(&UserInfo{ID: 2, Ignores: []int64{1}}, 1, DefaultPrefs()) {
+		t.Error("ignored caller rung")
 	}
 	if notifyCall(&UserInfo{ID: 1}, 1, DefaultPrefs()) {
 		t.Error("caller rung themselves")

@@ -2,6 +2,7 @@ package relationships
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -124,6 +125,13 @@ func (m *memUsers) UpdateBlocks(_ context.Context, userID int64, add, remove []i
 		}
 		u.Blocks = keep
 	}
+	return nil
+}
+
+func (m *memUsers) UpdateIgnores(_ context.Context, userID int64, add, remove []int64) error {
+	u := m.byID[userID]
+	u.Ignores = append(u.Ignores, add...)
+	u.Ignores = slices.DeleteFunc(u.Ignores, func(id int64) bool { return slices.Contains(remove, id) })
 	return nil
 }
 

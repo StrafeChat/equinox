@@ -276,6 +276,10 @@ func (s *Service) publishRequest(ctx context.Context, from, to *auth.User) {
 		"created_at":   time.Now().UTC(),
 		"from":         partialUser(from),
 	}
+	if to.IgnoresUser(from.ID) {
+		// Still listed under their pending requests, but nothing should ring for it.
+		payload["user_ignored"] = true
+	}
 	stargate.PublishToUser(ctx, s.redis, to.ID, "RELATIONSHIP_REQUEST", payload, s.cfg.Stargate.Region)
 }
 
@@ -284,7 +288,9 @@ func (s *Service) publishAdd(ctx context.Context, to, about *auth.User, relType 
 	if to.IsRemote() {
 		return
 	}
-	stargate.PublishToUser(ctx, s.redis, to.ID, "RELATIONSHIP_ADD", relationshipAddPayload(ctx, about, relType), s.cfg.Stargate.Region)
+	payload := relationshipAddPayload(ctx, about, relType)
+	payload["user_ignored"] = to.IgnoresUser(about.ID)
+	stargate.PublishToUser(ctx, s.redis, to.ID, "RELATIONSHIP_ADD", payload, s.cfg.Stargate.Region)
 }
 
 // relationshipAddPayload is RELATIONSHIP_ADD's data. A new friend's presence carries what
@@ -303,9 +309,21 @@ func relationshipAddPayload(ctx context.Context, about *auth.User, relType int) 
 
 // publishRemoveTo sends toID a RELATIONSHIP_REMOVE about aboutID. `to` is the row for toID
 // when the caller has it; nil means "unknown", which is delivered rather than dropped.
+//
+// An ignore outlives the tie: when toID ignores aboutID, the entry stays with no relationship
+// (type 0), so a RELATIONSHIP_ADD saying that goes out instead.
 func (s *Service) publishRemoveTo(ctx context.Context, toID int64, to *auth.User, aboutID int64) {
+	if to == nil {
+		to, _ = s.user.GetByID(ctx, toID)
+	}
 	if to != nil && to.IsRemote() {
 		return
+	}
+	if to.IgnoresUser(aboutID) {
+		if about, err := s.user.GetByID(ctx, aboutID); err == nil && about != nil && !about.IsDeleted() {
+			s.publishAdd(ctx, to, about, TypeNone)
+			return
+		}
 	}
 	stargate.PublishToUser(ctx, s.redis, toID, "RELATIONSHIP_REMOVE", map[string]interface{}{"id": id.Format(aboutID)}, s.cfg.Stargate.Region)
 }
@@ -450,7 +468,7 @@ func (s *Service) Unblock(ctx context.Context, actorID, targetID int64) error {
 	if err := s.user.UpdateBlocks(ctx, actorID, nil, []int64{targetID}); err != nil {
 		return err
 	}
-	stargate.PublishToUser(ctx, s.redis, actorID, "RELATIONSHIP_REMOVE", map[string]interface{}{"id": id.Format(targetID)}, s.cfg.Stargate.Region)
+	s.publishRemoveTo(ctx, actorID, nil, targetID)
 	return nil
 }
 
@@ -522,6 +540,7 @@ func (s *Service) ListRelationships(ctx context.Context, actorID int64) ([]Relat
 	var ids []int64
 	ids = append(ids, u.Relationships...)
 	ids = append(ids, u.Blocks...)
+	ids = append(ids, u.Ignores...)
 
 	inReqs, err := s.repo.GetIncoming(ctx, actorID)
 	if err != nil {
@@ -571,22 +590,36 @@ func (s *Service) ListRelationships(ctx context.Context, actorID int64) ([]Relat
 		if n, ok := nicknames[friendID]; ok {
 			nick = &n
 		}
-		if r := buildRelationshipFromUser(byID[friendID], friendID, TypeFriend, nil, nick, false, acts[friendID]); r != nil {
+		if r := buildRelationshipFromUser(byID[friendID], friendID, TypeFriend, nil, nick, u.IgnoresUser(friendID), acts[friendID]); r != nil {
 			out = append(out, *r)
 		}
 	}
 	for _, blockedID := range u.Blocks {
-		if r := buildRelationshipFromUser(byID[blockedID], blockedID, TypeBlocked, nil, nil, false, nil); r != nil {
+		if r := buildRelationshipFromUser(byID[blockedID], blockedID, TypeBlocked, nil, nil, u.IgnoresUser(blockedID), nil); r != nil {
 			out = append(out, *r)
 		}
 	}
 	for _, req := range inReqs {
-		if r := buildRelationshipFromUser(byID[req.FromUserID], req.FromUserID, TypeIncomingRequest, &req.CreatedAt, nil, false, nil); r != nil {
+		if r := buildRelationshipFromUser(byID[req.FromUserID], req.FromUserID, TypeIncomingRequest, &req.CreatedAt, nil, u.IgnoresUser(req.FromUserID), nil); r != nil {
 			out = append(out, *r)
 		}
 	}
 	for _, req := range outReqs {
-		if r := buildRelationshipFromUser(byID[req.ToUserID], req.ToUserID, TypeOutgoingRequest, &req.CreatedAt, nil, false, nil); r != nil {
+		if r := buildRelationshipFromUser(byID[req.ToUserID], req.ToUserID, TypeOutgoingRequest, &req.CreatedAt, nil, u.IgnoresUser(req.ToUserID), nil); r != nil {
+			out = append(out, *r)
+		}
+	}
+	// Someone ignored with no other tie is listed too, as no relationship (type 0).
+	listed := make(map[string]struct{}, len(out))
+	for _, r := range out {
+		listed[r.ID] = struct{}{}
+	}
+	for _, ignoredID := range u.Ignores {
+		about := byID[ignoredID]
+		if _, ok := listed[id.Format(ignoredID)]; ok || about == nil || about.IsDeleted() {
+			continue
+		}
+		if r := buildRelationshipFromUser(about, ignoredID, TypeNone, nil, nil, true, nil); r != nil {
 			out = append(out, *r)
 		}
 	}
@@ -630,6 +663,7 @@ func (s *Service) Patch(ctx context.Context, actorID, targetID int64, nickname *
 	}
 	if target, err := s.user.GetByID(ctx, targetID); err == nil && target != nil && s.redis != nil && s.cfg != nil {
 		payload := relationshipAddPayload(ctx, target, TypeFriend)
+		payload["user_ignored"] = u.IgnoresUser(targetID)
 		if *nickname != "" {
 			payload["nickname"] = *nickname
 		}
