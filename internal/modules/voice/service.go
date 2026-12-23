@@ -202,6 +202,10 @@ func (s *Service) PermsFor(ctx context.Context, userID int64, room *rooms.Room) 
 	if err != nil {
 		return Perms{}, err
 	}
+	return voicePerms(mask), nil
+}
+
+func voicePerms(mask int64) Perms {
 	has := func(bit int64) bool { return permissions.Has(mask, bit) }
 	return Perms{
 		Connect:       has(permissions.PermConnect),
@@ -212,7 +216,7 @@ func (s *Service) PermsFor(ctx context.Context, userID int64, room *rooms.Room) 
 		MoveMembers:   has(permissions.PermMoveMembers),
 		VAD:           has(permissions.PermUseVAD),
 		Priority:      has(permissions.PermPrioritySpeaker),
-	}, nil
+	}
 }
 
 // isOfficialPM reports whether room is a 1:1 PM with the instance's official account. That
@@ -249,6 +253,26 @@ func (s *Service) pmPartnerDeleted(ctx context.Context, room *rooms.RoomWithPart
 		}
 	}
 	return false
+}
+
+// checkCapacity applies the same limit to joins and moderator moves. The
+// member being moved must be able to rejoin and get a token in the new room.
+func (s *Service) checkCapacity(ctx context.Context, room *rooms.RoomWithParticipants, userID int64, perms Perms) (int, error) {
+	others, err := s.store.RoomStates(ctx, room.ID)
+	if err != nil {
+		return 0, err
+	}
+	othersCount := 0
+	for _, st := range others {
+		if st.UserID != userID {
+			othersCount++
+		}
+	}
+	// The member's own Move Members permission bypasses the room limit.
+	if room.Type == rooms.TypeSpaceVoice && room.UserLimit > 0 && othersCount >= room.UserLimit && !perms.MoveMembers {
+		return 0, ErrRoomFull
+	}
+	return othersCount, nil
 }
 
 // Join issues a token for room and records the user's voice state there. Joining while
@@ -301,20 +325,9 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 	if err != nil {
 		return nil, err
 	}
-	others, err := s.store.RoomStates(ctx, roomID)
+	othersCount, err := s.checkCapacity(ctx, room, user.ID, perms)
 	if err != nil {
 		return nil, err
-	}
-	othersCount := 0
-	for _, st := range others {
-		if st.UserID != user.ID {
-			othersCount++
-		}
-	}
-	// The cap counts people, and Move Members gets past it (a moderator can always
-	// get into a full room), as on Discord.
-	if room.Type == rooms.TypeSpaceVoice && room.UserLimit > 0 && othersCount >= room.UserLimit && !perms.MoveMembers {
-		return nil, ErrRoomFull
 	}
 	if cur, ok, _ := s.store.UserRoom(ctx, user.ID); ok && cur != roomID {
 		if err := s.leave(ctx, user.ID, cur, true); err != nil {
@@ -799,82 +812,68 @@ func (s *Service) Moderate(ctx context.Context, actor *auth.User, spaceID, targe
 	if err != nil {
 		return err
 	}
-	targetPerms, err := s.PermsFor(ctx, targetID, &room.Room)
-	if err != nil {
-		return err
+	// Check every requested change before publishing or persisting any of them.
+	mute := in.Mute != nil && *in.Mute != st.Mute
+	deaf := in.Deaf != nil && *in.Deaf != st.Deaf
+	if (mute && !actorPerms.MuteMembers) || (deaf && !actorPerms.DeafenMembers) || (in.RoomID != nil && !actorPerms.MoveMembers) {
+		return ErrMissingPerm
 	}
-	roomName := RoomName(room.ID)
-	if in.Mute != nil && *in.Mute != st.Mute {
-		if !actorPerms.MuteMembers {
-			return ErrMissingPerm
+	var dest *rooms.RoomWithParticipants
+	var destPerms Perms
+	if in.RoomID != nil {
+		destID, err := id.Parse(strings.TrimSpace(*in.RoomID))
+		if err != nil {
+			return ErrInvalidTarget
 		}
-		st.Mute = *in.Mute
+		if destID != room.ID {
+			dest, destPerms, err = s.moveDestination(ctx, actor.ID, spaceID, targetID, destID)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if mute || deaf {
+		targetPerms, err := s.PermsFor(ctx, targetID, &room.Room)
+		if err != nil {
+			return err
+		}
+		if mute {
+			st.Mute = *in.Mute
+		}
+		if deaf {
+			st.Deaf = *in.Deaf
+		}
 		if err := s.store.PutState(ctx, st); err != nil {
 			return err
 		}
 		if err := s.store.SetModFlags(ctx, spaceID, targetID, st.Mute, st.Deaf); err != nil {
-			logger.Warn("voice", "persist server mute for %d: %v", targetID, err)
+			logger.Warn("voice", "persist moderation flags for %d: %v", targetID, err)
 		}
 		if lk, _, lkErr := s.lkForRoom(ctx, st.RoomID); lkErr == nil && lk != nil {
+			roomName := RoomName(room.ID)
 			if err := lk.SetPermission(ctx, roomName, st.Identity(), !st.Deaf, sourcesFor(targetPerms.Speak, targetPerms.Video, st.Mute)); err != nil {
 				logger.Warn("voice", "set permission for %s: %v", st.Identity(), err)
 			}
-			if st.Mute {
+			if mute && st.Mute {
 				if err := lk.MuteSource(ctx, roomName, st.Identity(), livekit.TrackSource_MICROPHONE); err != nil {
 					logger.Warn("voice", "server mute %s: %v", st.Identity(), err)
 				}
 			}
 		}
 		s.publishState(ctx, room, st, false)
-		s.spaces.RecordAudit(ctx, spaceID, actor.ID, spaces.AuditMemberVoiceMute, id.Format(targetID), map[string]spaces.AuditChange{
-			"mute": {Old: !st.Mute, New: st.Mute},
-		}, "")
+		if mute {
+			s.spaces.RecordAudit(ctx, spaceID, actor.ID, spaces.AuditMemberVoiceMute, id.Format(targetID), map[string]spaces.AuditChange{
+				"mute": {Old: !st.Mute, New: st.Mute},
+			}, "")
+		}
+		if deaf {
+			s.spaces.RecordAudit(ctx, spaceID, actor.ID, spaces.AuditMemberVoiceDeafen, id.Format(targetID), map[string]spaces.AuditChange{
+				"deaf": {Old: !st.Deaf, New: st.Deaf},
+			}, "")
+		}
 	}
-	if in.Deaf != nil && *in.Deaf != st.Deaf {
-		if !actorPerms.DeafenMembers {
-			return ErrMissingPerm
-		}
-		st.Deaf = *in.Deaf
-		if err := s.store.PutState(ctx, st); err != nil {
-			return err
-		}
-		if err := s.store.SetModFlags(ctx, spaceID, targetID, st.Mute, st.Deaf); err != nil {
-			logger.Warn("voice", "persist server deafen for %d: %v", targetID, err)
-		}
-		if lk, _, lkErr := s.lkForRoom(ctx, st.RoomID); lkErr == nil && lk != nil {
-			if err := lk.SetPermission(ctx, roomName, st.Identity(), !st.Deaf, sourcesFor(targetPerms.Speak, targetPerms.Video, st.Mute)); err != nil {
-				logger.Warn("voice", "set permission for %s: %v", st.Identity(), err)
-			}
-		}
-		s.publishState(ctx, room, st, false)
-		s.spaces.RecordAudit(ctx, spaceID, actor.ID, spaces.AuditMemberVoiceDeafen, id.Format(targetID), map[string]spaces.AuditChange{
-			"deaf": {Old: !st.Deaf, New: st.Deaf},
-		}, "")
-	}
-	if in.RoomID != nil {
-		if !actorPerms.MoveMembers {
-			return ErrMissingPerm
-		}
-		destID, err := id.Parse(strings.TrimSpace(*in.RoomID))
-		if err != nil {
-			return ErrInvalidTarget
-		}
-		if destID == room.ID {
-			return nil
-		}
-		dest, err := s.rooms.LoadRoom(ctx, destID)
-		if err != nil || dest.Type != rooms.TypeSpaceVoice || dest.SpaceID == nil || *dest.SpaceID != spaceID {
-			return ErrInvalidTarget
-		}
-		destMask, err := s.spaces.EffectiveChannelPermissions(ctx, actor.ID, spaceID, dest.ID)
-		if err != nil || !permissions.Has(destMask, permissions.PermViewRoom) {
-			// Return ErrInvalidTarget (not ErrMissingPerm) so private voice room IDs cannot be probed.
-			return ErrInvalidTarget
-		}
-		if !permissions.Has(destMask, permissions.PermMoveMembers) {
-			return ErrMissingPerm
-		}
-		if err := s.move(ctx, st, room, dest); err != nil {
+	if dest != nil {
+		if err := s.move(ctx, st, room, dest, destPerms); err != nil {
 			return err
 		}
 		s.spaces.RecordAudit(ctx, spaceID, actor.ID, spaces.AuditMemberVoiceMove, id.Format(targetID), map[string]spaces.AuditChange{
@@ -884,20 +883,44 @@ func (s *Service) Moderate(ctx context.Context, actor *auth.User, spaceID, targe
 	return nil
 }
 
+func (s *Service) moveDestination(ctx context.Context, actorID, spaceID, targetID, destID int64) (*rooms.RoomWithParticipants, Perms, error) {
+	dest, err := s.rooms.LoadRoom(ctx, destID)
+	if err != nil || dest == nil || dest.Type != rooms.TypeSpaceVoice || dest.SpaceID == nil || *dest.SpaceID != spaceID {
+		return nil, Perms{}, ErrInvalidTarget
+	}
+	actor, err := s.spaces.EffectiveChannelPermissions(ctx, actorID, spaceID, destID)
+	if err != nil || !permissions.Has(actor, permissions.PermViewRoom) {
+		// Do not reveal a private destination to the moderator.
+		return nil, Perms{}, ErrInvalidTarget
+	}
+	if !permissions.Has(actor, permissions.PermMoveMembers) {
+		return nil, Perms{}, ErrMissingPerm
+	}
+	target, err := s.spaces.EffectiveChannelPermissions(ctx, targetID, spaceID, destID)
+	if err != nil || !permissions.Has(target, permissions.PermViewRoom|permissions.PermConnect) {
+		return nil, Perms{}, ErrInvalidTarget
+	}
+	perms := voicePerms(target)
+	if dest.UserLimit > 0 {
+		if _, err := s.checkCapacity(ctx, dest, targetID, perms); err != nil {
+			return nil, Perms{}, err
+		}
+	}
+	return dest, perms, nil
+}
+
 // move re-homes a state into dest. The old room's "left" event carries moved_to, which
 // is the client's cue to rejoin there (it asks for a fresh token like any join); the
 // old LiveKit participant is dropped so audio stops at once. The new state is written
 // before anything is published, so a client that rejoins immediately finds it.
-func (s *Service) move(ctx context.Context, st *State, from, dest *rooms.RoomWithParticipants) error {
+func (s *Service) move(ctx context.Context, st *State, from, dest *rooms.RoomWithParticipants, perms Perms) error {
 	old := *st
 	st.RoomID = dest.ID
 	st.Connected = false
 	st.SelfVideo, st.SelfStream = false, false
 	st.IssuedAt = time.Now().UTC()
-	if perms, err := s.PermsFor(ctx, st.UserID, &dest.Room); err == nil {
-		st.Suppress = !perms.Speak
-		st.Priority = perms.Priority
-	}
+	st.Suppress = !perms.Speak
+	st.Priority = perms.Priority
 	if err := s.store.PutState(ctx, st); err != nil {
 		return err
 	}

@@ -115,8 +115,9 @@ func TestMirrorDoesNotRelayStates(t *testing.T) {
 
 func TestMoveNamesTheDestination(t *testing.T) {
 	w := newWorld(t)
-	st := w.put(w.state(wLounge, wRemote, "s1"))
-	if err := w.svc.move(context.Background(), st, w.room(wLounge), w.room(wStage)); err != nil {
+	w.put(w.state(wLounge, wRemote, "s1"))
+	dest := "11"
+	if err := w.svc.Moderate(t.Context(), w.users.byID[wOwner], wSpace, wRemote, ModerateInput{RoomID: &dest}); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"moved:10:4:11", "state:11:4"}; !eq(w.fed.relays, want) {

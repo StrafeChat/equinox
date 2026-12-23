@@ -48,15 +48,17 @@ const (
 // fakeLiveKit is a stub of LiveKit's room service: it says who is in a room and records who it
 // was told to remove.
 type fakeLiveKit struct {
-	mu      sync.Mutex
-	present map[string][]string // LiveKit room name -> identities
-	removed []string
-	listed  int
+	mu       sync.Mutex
+	present  map[string][]string // LiveKit room name -> identities
+	removed  []string
+	listed   int
+	requests int
 }
 
 func (f *fakeLiveKit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.requests++
 	w.Header().Set("Content-Type", "application/protobuf")
 	body := make([]byte, 0, 256)
 	buf := make([]byte, 256)
@@ -164,9 +166,15 @@ type worldRepo struct {
 	roles    []spaces.SpaceRole
 	overs    map[int64][]spaces.SpaceRoomRoleOverride
 	failRead bool
+	audits   []string
 }
 
 var errRepoDown = errors.New("scylla: read failed")
+
+func (r *worldRepo) InsertAuditEntry(_ context.Context, entry *spaces.SpaceAuditEntry) error {
+	r.audits = append(r.audits, entry.ActionType)
+	return nil
+}
 
 func (r *worldRepo) GetByID(context.Context, int64) (*spaces.Space, error) {
 	if r.failRead {
