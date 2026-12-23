@@ -1123,3 +1123,53 @@ func TestDeletingAnEmptyRoomIsNothing(t *testing.T) {
 		t.Fatal("did something for an empty room")
 	}
 }
+
+// ---- refreshing one room -------------------------------------------------------------------
+
+func TestRefreshRoomAsksTheOriginOnce(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t).mirror()
+	w.put(w.state(wLounge, wAlice, "s1"))
+	asks := 0
+	answer := answerWith(map[int64][]State{wLounge: {*w.state(wLounge, wAlice, "s1"), *w.state(wLounge, wRemote, "s9")}})
+	w.fed.answer = func(list []*rooms.RoomWithParticipants) ([]RoomSync, error) { asks++; return answer(list) }
+	if !w.svc.RefreshRoom(ctx, wLounge) {
+		t.Fatal("not refreshed")
+	}
+	if got := w.held(wLounge); !eq(got, []string{"2:s1", "4:s9"}) {
+		t.Fatalf("held %v", got)
+	}
+	if !w.svc.RefreshRoom(ctx, wLounge) || asks != 1 {
+		t.Fatalf("asked %d times within a second, want 1", asks)
+	}
+}
+
+func TestRefreshRoomLeavesARoomHostedHereAlone(t *testing.T) {
+	w := newWorld(t)
+	w.fed.answer = func([]*rooms.RoomWithParticipants) ([]RoomSync, error) {
+		t.Fatal("asked about a room hosted here")
+		return nil, nil
+	}
+	if w.svc.RefreshRoom(context.Background(), wLounge) {
+		t.Fatal("a room hosted here is always current")
+	}
+}
+
+// A bot joins a space voice room wherever the space is hosted, and never a PM call.
+func TestBotsJoinSpaceVoiceRoomsOnly(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t).mirror()
+	bot := &auth.User{ID: wAlice, Username: "alice", Bot: true}
+	w.fed.join = func() (*RemoteJoin, error) {
+		st := w.state(wLounge, wAlice, "s1")
+		return &RemoteJoin{Result: &JoinResult{State: st, States: []State{*st}}}, nil
+	}
+	if _, err := w.svc.Join(ctx, bot, wLounge, JoinInput{}); err != nil {
+		t.Fatalf("a room of a space hosted elsewhere: %v", err)
+	}
+	w.rooms.byID[900] = &rooms.Room{ID: 900, Type: rooms.TypePM}
+	w.rooms.participants = map[int64][]int64{900: {wAlice, wCarol}}
+	if _, err := w.svc.Join(ctx, bot, 900, JoinInput{}); !errors.Is(err, ErrBotRoom) {
+		t.Fatalf("a PM call: %v", err)
+	}
+}

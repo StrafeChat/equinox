@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -114,6 +115,9 @@ func newService(cfg *config.Config, session gocqlx.Session, rdb *redis.Client, s
 	roomRepo := rooms.NewRepository(session, rooms.WithMessagePreviewRecovery(cfg.Stargate.RoomPreviewRecovery))
 	spaceSvc := spaces.NewService(spaces.NewRepository(session), roomRepo, users, rdb, cfg)
 	roomSvc := rooms.NewService(roomRepo, users, rdb, cfg, nil, spaceSvc)
+	// PMAllowed judges a peer's announcement by the same rule a local PM meets, sharing a
+	// space included.
+	roomSvc.SetSharedSpaceChecker(spaceSvc)
 	msgRepo := messages.NewRepository(session)
 	msgSvc := messages.NewService(msgRepo, roomRepo, users, rdb, cfg, spaceSvc)
 	devSvc := devices.NewService(devices.NewRepository(session), rdb, cfg)
@@ -645,6 +649,12 @@ func (s *Service) EnsureShadow(ctx context.Context, domain string, p Profile) (*
 		// domain, the instance vouching).
 		return s.tombstoneFor(ctx, domain, originID, existing)
 	}
+	if existing != nil && existing.Bot != p.Bot {
+		p.Bot, err = s.settledBotFlag(ctx, existing, p.Bot)
+		if err != nil {
+			return nil, err
+		}
+	}
 	u := existing
 	if u == nil {
 		rid := originID
@@ -669,6 +679,35 @@ func (s *Service) EnsureShadow(ctx context.Context, domain string, p Profile) (*
 		return nil, err
 	}
 	return u, nil
+}
+
+// settledBotFlag is whether a shadow whose home now says otherwise is a bot. An account never
+// changes kind (a bot is created as one), and PMs with a bot are plaintext, so a home that
+// turned one of its people into a "bot" would open conversations held end-to-end encrypted.
+// A bot stays a bot; an account first seen without the flag (a peer that did not send it)
+// may still gain it, but not once anyone here has a PM or group with them.
+func (s *Service) settledBotFlag(ctx context.Context, u *auth.User, claimed bool) (bool, error) {
+	if !claimed {
+		return true, nil
+	}
+	rows, err := s.roomRepo.ListByUser(ctx, u.ID)
+	if err != nil {
+		return false, err
+	}
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.RoomID)
+	}
+	list, err := s.roomRepo.GetByIDs(ctx, ids)
+	if err != nil {
+		return false, err
+	}
+	// The rows also cover space rooms they have written in, which prove nothing.
+	if slices.ContainsFunc(list, func(r *rooms.Room) bool { return r != nil && r.SpaceID == nil }) {
+		logger.Warn("federation", "%s says %s is a bot; people here have PMs with that account, so it stays a person", u.HomeDomain, s.FIDOf(u))
+		return false, nil
+	}
+	return true, nil
 }
 
 // resolveProfile turns a profile in an inbound payload into a local row. Profiles the

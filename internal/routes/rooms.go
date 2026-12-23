@@ -21,7 +21,7 @@ func SetupRoomsRoutes(d Deps) {
 	onSystemEvent := newSystemMessenger(d, roomRepo, msgRepo)
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, d.Redis, d.Config)
 	roomSvc := rooms.NewService(roomRepo, userRepo, d.Redis, d.Config, onSystemEvent, spaceSvc)
-	roomSvc.SetSharedSpaceChecker(&sharedSpaceChecker{spaces: spaceSvc})
+	roomSvc.SetSharedSpaceChecker(spaceSvc)
 	// Removal from a group PM hangs the person up and stops ringing them.
 	if ev := newVoiceEvictor(d, roomSvc, spaceSvc, userRepo, onSystemEvent); ev != nil {
 		roomSvc.SetParticipantRemovedHook(ev.OnRoomParticipantRemoved)

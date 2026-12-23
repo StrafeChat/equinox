@@ -352,7 +352,7 @@ func (s *Service) botShadow(ctx context.Context, home string, p Profile) (*auth.
 	if err != nil {
 		return nil, err
 	}
-	if bot.IsDeleted() {
+	if bot.IsDeleted() || !bot.Bot { // settledBotFlag: known here as a person
 		return nil, errNoSuchBot
 	}
 	return bot, nil

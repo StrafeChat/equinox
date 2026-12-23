@@ -213,9 +213,10 @@ func (r *worldRepo) MemberRoleIDs(_ context.Context, _, userID int64) ([]int64, 
 // worldRooms is the slice of rooms.Repository LoadRoom and the snapshot read.
 type worldRooms struct {
 	rooms.Repository
-	mu      sync.Mutex
-	byID    map[int64]*rooms.Room
-	failFor map[int64]bool
+	participants map[int64][]int64
+	mu           sync.Mutex
+	byID         map[int64]*rooms.Room
+	failFor      map[int64]bool
 }
 
 func (r *worldRooms) GetByID(_ context.Context, roomID int64) (*rooms.Room, error) {
@@ -243,7 +244,15 @@ func (r *worldRooms) GetByIDs(_ context.Context, ids []int64) ([]*rooms.Room, er
 	return out, nil
 }
 
-func (r *worldRooms) GetParticipants(context.Context, int64) ([]int64, error) { return nil, nil }
+func (r *worldRooms) GetParticipants(_ context.Context, roomID int64) ([]int64, error) {
+	return r.participants[roomID], nil
+}
+
+func (r *worldRooms) GetRoomRow(context.Context, int64, int64) (*rooms.RoomRow, error) {
+	return nil, nil
+}
+
+func (r *worldRooms) GetMentionCount(context.Context, int64, int64) (int, error) { return 0, nil }
 
 func (r *worldRooms) ListBySpace(context.Context, int64) ([]rooms.RoomBySpaceRow, error) {
 	out := make([]rooms.RoomBySpaceRow, 0, len(r.byID))

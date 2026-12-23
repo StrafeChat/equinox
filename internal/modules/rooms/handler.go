@@ -286,6 +286,9 @@ func (h *Handler) CreatePM(c fiber.Ctx) error {
 			if isPMRefusal(err) {
 				return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error()})
 			}
+			if err == ErrBotPMUnsupported || err == ErrBotPMUnreachable {
+				return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+			}
 			if err == ErrUserNotFound {
 				return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 			}
@@ -310,7 +313,7 @@ func (h *Handler) CreatePM(c fiber.Ctx) error {
 		room, err := h.svc.CreateGroupPM(c.Context(), user.ID, name, ids)
 		if err != nil {
 			switch err {
-			case ErrBlocked, ErrPMNotAllowed, ErrBotToBot, ErrBotPMRemote, ErrBotPMsOff, ErrBotGroupPM:
+			case ErrBlocked, ErrPMNotAllowed, ErrBotToBot, ErrBotPMsOff, ErrBotGroupPM:
 				return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error()})
 			case ErrMinParticipants, ErrTooManyParticipants, ErrInvalidName:
 				return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
@@ -356,7 +359,7 @@ func (h *Handler) AddParticipant(c fiber.Ctx) error {
 	}
 	if err := h.svc.AddParticipant(c.Context(), user.ID, roomID, targetID); err != nil {
 		switch err {
-		case ErrBlocked, ErrPMNotAllowed, ErrBotToBot, ErrBotPMRemote, ErrBotPMsOff, ErrBotGroupPM:
+		case ErrBlocked, ErrPMNotAllowed, ErrBotToBot, ErrBotPMsOff, ErrBotGroupPM:
 			return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error()})
 		case ErrRoomNotFound:
 			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "room not found"})
@@ -548,7 +551,7 @@ func recipientIDsToJSON(ids []int64) []string {
 // isPMRefusal: the reasons a PM may not be started, all answered 403 with their message.
 func isPMRefusal(err error) bool {
 	switch err {
-	case ErrBlocked, ErrPMNotAllowed, ErrBotToBot, ErrBotPMRemote, ErrBotPMsOff, ErrBotGroupPM:
+	case ErrBlocked, ErrPMNotAllowed, ErrBotToBot, ErrBotPMsOff, ErrBotGroupPM:
 		return true
 	}
 	return false

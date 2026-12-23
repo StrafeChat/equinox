@@ -566,6 +566,13 @@ func (h *Handler) RoomCreate(c fiber.Ctx) error {
 		if _, dup := seen[u.ID]; dup {
 			continue
 		}
+		if u.Bot {
+			// Never in a group, and a PM with one is opened through /rooms/bot_pm.
+			if body.Type == rooms.TypePM {
+				return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": errBotPMRoute.Error()})
+			}
+			continue
+		}
 		seen[u.ID] = struct{}{}
 		ids = append(ids, u.ID)
 		local[u.ID] = !u.IsRemote()
@@ -611,7 +618,8 @@ func (h *Handler) RoomCreate(c fiber.Ctx) error {
 	if body.Type == rooms.TypePM && len(ids) != 2 {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "a PM needs exactly two participants"})
 	}
-	e2ee := body.E2EEEnabled
+	// Encryption is a group's setting. A PM between two people always has it, whatever is said.
+	e2ee := body.E2EEEnabled || body.Type == rooms.TypePM
 	room := &rooms.Room{
 		ID:          id.Next(),
 		Type:        body.Type,
@@ -671,6 +679,9 @@ func (h *Handler) RoomParticipants(c fiber.Ctx) error {
 			continue
 		}
 		seen[u.ID] = struct{}{}
+		if _, already := current[u.ID]; !already && u.Bot {
+			continue // bots are never in group PMs
+		}
 		// Someone newly added who lives here goes through the same gate a local add does
 		// (blocks, PM_POLICY) - see RoomCreate.
 		if _, already := current[u.ID]; !already && !u.IsRemote() && actor != 0 && u.ID != actor {

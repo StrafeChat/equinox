@@ -14,6 +14,7 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/id"
+	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/push"
@@ -137,15 +138,13 @@ func (s *Service) checkPMAllowed(ctx context.Context, actorID, targetID int64) e
 // checkBotPM is the extra gate on a PM with a bot, Discord's rules: never bot to bot; a bot
 // starts one only with someone it shares a space with (whatever PM_POLICY says - an
 // instance with open PMs must not let a bot message every account on it) who has not
-// turned PMs from bots off; and only on this instance, because a bot PM is plaintext and a
-// peer's copy of the room has no way to agree to that (ApplyRoomPatch never takes a 1:1 PM
-// to plaintext from the wire). A person starting a PM with a bot goes on to the usual rules.
+// turned PMs from bots off. A person starting a PM with a bot goes on to the usual rules.
+// When the two live on different instances both run this, each with what it knows: only the
+// person's home has their setting and their blocks, so it has the last word
+// (announceBotPM).
 func (s *Service) checkBotPM(ctx context.Context, actor, target *auth.User) error {
 	if actor.Bot && target.Bot {
 		return ErrBotToBot
-	}
-	if actor.IsRemote() || target.IsRemote() {
-		return ErrBotPMRemote
 	}
 	if !actor.Bot {
 		return nil
@@ -166,23 +165,35 @@ func (s *Service) checkBotPM(ctx context.Context, actor, target *auth.User) erro
 	return nil
 }
 
-// isBotPM reports whether a 1:1 PM between a and b has a bot on one side. Such a PM is
-// plaintext: a bot has no keys for text rooms (clients leave bots out of Megolm shares), so
-// an encrypted one could never be read or answered.
-func (s *Service) isBotPM(ctx context.Context, a, b int64) (bool, error) {
+// isBotPM reports whether a 1:1 PM between a and b has a bot on one side, and whether one
+// of the two lives on another instance. Such a PM is plaintext: a bot has no keys for text
+// rooms (clients leave bots out of Megolm shares), so an encrypted one could never be read or
+// answered. For an account from elsewhere the flag is its home's word, and it is settled
+// when this instance first meets the account: a person here has been talking to cannot be
+// declared a bot later (federation.EnsureShadow), which would open their encrypted PMs.
+func (s *Service) isBotPM(ctx context.Context, a, b int64) (botPM, remote bool, err error) {
 	if a == b {
-		return false, nil
+		return false, false, nil
 	}
 	users, err := s.user.GetByIDs(ctx, []int64{a, b})
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	for _, u := range users {
-		if u != nil && u.Bot {
-			return true, nil
+		if u == nil {
+			continue
 		}
+		botPM = botPM || u.Bot
+		remote = remote || u.IsRemote()
 	}
-	return false, nil
+	return botPM, remote, nil
+}
+
+// PMIsPlaintext is isBotPM for federation: whether this instance, by its own records, keeps
+// a PM between these two in plaintext. What a peer says about it is never asked.
+func (s *Service) PMIsPlaintext(ctx context.Context, a, b int64) (bool, error) {
+	botPM, _, err := s.isBotPM(ctx, a, b)
+	return botPM, err
 }
 
 // refuseBotsInGroups keeps bots out of group PMs, as Discord does: a group PM is end-to-end
@@ -201,12 +212,15 @@ func (s *Service) refuseBotsInGroups(ctx context.Context, ids []int64) error {
 }
 
 var (
-	ErrRoomNotFound        = errors.New("room not found")
-	ErrNotParticipant      = errors.New("not a participant of this room")
-	ErrBlocked             = errors.New("you cannot message this user")
-	ErrPMNotAllowed        = errors.New("you can only message friends and people you share a space with")
-	ErrBotToBot            = errors.New("bots cannot message other bots")
-	ErrBotPMRemote         = errors.New("bots can only message people on their own instance")
+	ErrRoomNotFound   = errors.New("room not found")
+	ErrNotParticipant = errors.New("not a participant of this room")
+	ErrBlocked        = errors.New("you cannot message this user")
+	ErrPMNotAllowed   = errors.New("you can only message friends and people you share a space with")
+	ErrBotToBot       = errors.New("bots cannot message other bots")
+	// ErrBotPMUnsupported and ErrBotPMUnreachable: the other account's instance could not be
+	// asked to open a PM with a bot, being too old to or not answering.
+	ErrBotPMUnsupported    = errors.New("the other instance does not support PMs with bots from other instances yet")
+	ErrBotPMUnreachable    = errors.New("the other instance could not be reached - try again later")
 	ErrBotPMsOff           = errors.New("this user does not accept messages from bots")
 	ErrBotGroupPM          = errors.New("bots cannot be in group PMs")
 	ErrNotGroupRoom        = errors.New("not a group room")
@@ -250,6 +264,10 @@ type FederationInfo interface {
 type Federator interface {
 	FederationInfo
 	AfterRoomCreated(ctx context.Context, room *RoomWithParticipants)
+	// AnnounceBotPM asks the other participant's instance to open a PM with a bot, before it
+	// exists here. It answers with the identity the PM goes by - the other side's own when it
+	// had one already - and the id this instance is to give the room, or with a PM refusal.
+	AnnounceBotPM(ctx context.Context, room *RoomWithParticipants) (roomID int64, fed *Federation, err error)
 	AfterParticipantsChanged(ctx context.Context, room *RoomWithParticipants, removed []int64)
 	AfterRoomUpdated(ctx context.Context, room *RoomWithParticipants)
 	AfterTyping(ctx context.Context, roomID, userID int64)
@@ -640,7 +658,7 @@ func (s *Service) CreatePM(ctx context.Context, actorID, targetID int64) (*RoomW
 	if err != nil {
 		return nil, false, err
 	}
-	botPM, err := s.isBotPM(ctx, actorID, targetID)
+	botPM, remote, err := s.isBotPM(ctx, actorID, targetID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -650,14 +668,21 @@ func (s *Service) CreatePM(ctx context.Context, actorID, targetID int64) (*RoomW
 		if botPM && existing.E2EEOn() {
 			// A PM with a bot opened before bot PMs became plaintext: it could never be
 			// answered. Switch it now, and tell both sides so the client shows the notice
-			// and sends in the clear. Messages already in it stay encrypted.
-			off := false
-			if err := s.repo.UpdateRoomE2EEEnabled(ctx, existing.ID, false); err != nil {
+			// and sends in the clear. Messages already in it stay encrypted. Across instances
+			// both copies switch or neither does.
+			if remote {
+				off := false
+				ask := *rwp
+				ask.E2EEEnabled = &off
+				if _, _, err := s.announceBotPM(ctx, &ask); err != nil {
+					logger.Warn("rooms", "bot PM %d stays encrypted: %v", existing.ID, err)
+					s.enrich(ctx, rwp)
+					return rwp, false, nil
+				}
+			}
+			if err := s.SwitchBotPM(ctx, rwp); err != nil {
 				return nil, false, err
 			}
-			rwp.E2EEEnabled = &off
-			s.enrich(ctx, rwp)
-			s.PublishRoomEvent(ctx, rwp, "ROOM_UPDATE", ids)
 			return rwp, false, nil
 		}
 		s.enrich(ctx, rwp)
@@ -683,15 +708,27 @@ func (s *Service) CreatePM(ctx context.Context, actorID, targetID int64) (*RoomW
 	if actorID == targetID {
 		participantIDs = []int64{actorID}
 	}
-	if err := s.repo.Create(ctx, room, participantIDs); err != nil {
-		return nil, false, err
-	}
 	rwp := &RoomWithParticipants{
 		Room:           *room,
 		ParticipantIDs: participantIDs,
 	}
+	announced := botPM && remote
+	if announced {
+		// Asked first and waited for, unlike a PM between people: the person's own instance
+		// holds their "PMs from bots" setting and their blocks, and a bot must be told no
+		// rather than be left posting into a room nobody else has.
+		roomID, fed, err := s.announceBotPM(ctx, rwp)
+		if err != nil {
+			return nil, false, err
+		}
+		room.ID, rwp.ID, rwp.Federation = roomID, roomID, fed
+	}
+	if err := s.repo.Create(ctx, room, participantIDs); err != nil {
+		return nil, false, err
+	}
+	rwp.Room = *room // Create stamps it
 	s.enrich(ctx, rwp)
-	if actorID != targetID {
+	if actorID != targetID && !announced {
 		s.fedRoomCreated(ctx, rwp)
 	}
 	// Real-time: the new PM with the full room goes to both participants - the creator's
@@ -699,6 +736,33 @@ func (s *Service) CreatePM(ctx context.Context, actorID, targetID int64) (*RoomW
 	// the creator alone for their notes room.
 	s.PublishRoomEvent(ctx, rwp, "ROOM_CREATE", participantIDs)
 	return rwp, true, nil
+}
+
+func (s *Service) announceBotPM(ctx context.Context, rwp *RoomWithParticipants) (int64, *Federation, error) {
+	if s.federator == nil {
+		return 0, nil, ErrBotPMUnreachable
+	}
+	return s.federator.AnnounceBotPM(ctx, rwp)
+}
+
+// SwitchBotPM turns an encrypted PM with a bot to plaintext and tells its people. The caller
+// has established that it is one (isBotPM).
+func (s *Service) SwitchBotPM(ctx context.Context, rwp *RoomWithParticipants) error {
+	if err := s.repo.UpdateRoomE2EEEnabled(ctx, rwp.ID, false); err != nil {
+		return err
+	}
+	off := false
+	rwp.E2EEEnabled = &off
+	if len(rwp.Participants) == 0 {
+		s.enrich(ctx, rwp)
+	}
+	s.PublishRoomEvent(ctx, rwp, "ROOM_UPDATE", rwp.ParticipantIDs)
+	return nil
+}
+
+// ExistingPM is the 1:1 PM between two users, or nil.
+func (s *Service) ExistingPM(ctx context.Context, a, b int64) (*Room, error) {
+	return s.repo.GetPMRoom(ctx, a, b)
 }
 
 // EnsureSystemPM returns the plain-text direct message between the instance's official

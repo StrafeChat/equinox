@@ -85,6 +85,46 @@ func (s *Service) pullOrigins(ctx context.Context, remote map[string][]*rooms.Ro
 	wg.Wait()
 }
 
+const (
+	// roomRefreshEvery is how often one room is asked about outside the sweep.
+	roomRefreshEvery = time.Second
+	// roomRefreshWait is how long someone who was not the one to ask waits for the answer.
+	roomRefreshWait = 400 * time.Millisecond
+	// roomRefreshTimeout bounds the question: a person's client is waiting on it.
+	roomRefreshTimeout = 3 * time.Second
+)
+
+// RefreshRoom brings one mirrored room up to date with its origin right away, for a caller
+// about to refuse something because of who is not in it. It reports whether the room may have
+// changed; a room hosted here is always current. The question is asked at most once a second
+// per room, however many ask.
+func (s *Service) RefreshRoom(ctx context.Context, roomID int64) bool {
+	room, err := s.rooms.LoadRoom(ctx, roomID)
+	if err != nil {
+		return false
+	}
+	origin := s.remoteOrigin(room)
+	if origin == "" || s.store.syncHeldOff(ctx, origin) {
+		return false
+	}
+	if !s.store.claimRoomRefresh(ctx, roomID, roomRefreshEvery) {
+		select {
+		case <-time.After(roomRefreshWait):
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	askCtx, cancel := context.WithTimeout(ctx, roomRefreshTimeout)
+	defer cancel()
+	if err := s.pullRooms(askCtx, origin, []*rooms.RoomWithParticipants{room}); err != nil {
+		// The sweep keeps the record of origins that do not answer.
+		logger.Warn("voice", "refresh room %d from %s: %v", roomID, origin, err)
+		return false
+	}
+	return true
+}
+
 func (s *Service) pullOrigin(ctx context.Context, origin string, list []*rooms.RoomWithParticipants) {
 	if !s.store.claimSync(ctx, origin, syncLockFor) || s.store.syncHeldOff(ctx, origin) {
 		return

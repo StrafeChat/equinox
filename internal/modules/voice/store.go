@@ -280,6 +280,12 @@ func (s *Store) claimSync(ctx context.Context, origin string, ttl time.Duration)
 	return err == nil && ok
 }
 
+// claimRoomRefresh takes the right to ask about one room outside the sweep, for ttl.
+func (s *Store) claimRoomRefresh(ctx context.Context, roomID int64, ttl time.Duration) bool {
+	ok, err := s.rdb.SetNX(ctx, s.syncKey("room", strconv.FormatInt(roomID, 10)), "1", ttl).Result()
+	return err == nil && ok
+}
+
 // syncHeldOff reports whether an origin is not to be asked for now: it failed moments ago,
 // or it is too old to answer.
 func (s *Store) syncHeldOff(ctx context.Context, origin string) bool {

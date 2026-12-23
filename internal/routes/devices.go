@@ -28,31 +28,86 @@ type relationshipChecker struct {
 	// voiceRoom is the voice room a user is connected to (ok false when none). Nil when
 	// voice is off, which leaves bots with no one to exchange keys with.
 	voiceRoom func(ctx context.Context, userID int64) (int64, bool, error)
+	// inVoiceRoom reports whether a user has a state in one voice room. voiceRoom follows the
+	// latest join; this also finds someone from another instance whose earlier call elsewhere
+	// has not been reported over yet.
+	inVoiceRoom func(ctx context.Context, roomID, userID int64) (bool, error)
+	// refreshVoice asks the instance hosting a mirrored voice room who is in it now, and
+	// reports whether it is worth looking again. Nil without federation.
+	refreshVoice func(ctx context.Context, roomID int64) bool
 }
 
 // newRelationshipChecker is the key-exchange gate the device and federation routes share.
 func newRelationshipChecker(d Deps, roomRepo rooms.Repository, spaceSvc *spaces.Service, userRepo auth.UserRepository) *relationshipChecker {
 	c := &relationshipChecker{rooms: roomRepo, spaces: spaceSvc, users: userRepo}
 	if d.Config.Voice.Enabled && d.Redis != nil {
-		c.voiceRoom = voice.NewStore(d.Redis, d.Config.Database.Redis.CachePrefix).UserRoom
+		store := voice.NewStore(d.Redis, d.Config.Database.Redis.CachePrefix)
+		c.voiceRoom = store.UserRoom
+		c.inVoiceRoom = func(ctx context.Context, roomID, userID int64) (bool, error) {
+			st, err := store.GetState(ctx, roomID, userID)
+			return st != nil, err
+		}
+		if d.Federation != nil {
+			c.refreshVoice = d.Federation.RefreshVoiceRoom
+		}
 	}
 	return c
 }
 
 // sameVoiceRoom reports whether both users are connected to the same voice room now.
+//
+// In a room hosted elsewhere this instance only has a copy of who is there, and a call's keys
+// move the moment someone joins, often before the relay about them lands: the other side
+// would be refused and never hear them. So before saying no it asks the host once.
 func (c *relationshipChecker) sameVoiceRoom(ctx context.Context, userA, userB int64) (bool, error) {
 	if c.voiceRoom == nil {
 		return false, nil
 	}
+	same, known, err := c.voiceRoomsShared(ctx, userA, userB)
+	if err != nil || same || c.refreshVoice == nil {
+		return same, err
+	}
+	for _, roomID := range known {
+		if !c.refreshVoice(ctx, roomID) {
+			continue
+		}
+		if same, _, err := c.voiceRoomsShared(ctx, userA, userB); err != nil || same {
+			return same, err
+		}
+	}
+	return false, nil
+}
+
+// voiceRoomsShared is sameVoiceRoom from what is known here, with the rooms either is in.
+func (c *relationshipChecker) voiceRoomsShared(ctx context.Context, userA, userB int64) (same bool, known []int64, err error) {
 	ra, okA, err := c.voiceRoom(ctx, userA)
-	if err != nil || !okA {
-		return false, err
+	if err != nil {
+		return false, nil, err
 	}
 	rb, okB, err := c.voiceRoom(ctx, userB)
-	if err != nil || !okB {
-		return false, err
+	if err != nil {
+		return false, nil, err
 	}
-	return ra == rb, nil
+	if okA && okB && ra == rb {
+		return true, nil, nil
+	}
+	for _, x := range []struct {
+		room  int64
+		ok    bool
+		other int64
+	}{{ra, okA, userB}, {rb, okB, userA}} {
+		if !x.ok {
+			continue
+		}
+		known = append(known, x.room)
+		if c.inVoiceRoom == nil {
+			continue
+		}
+		if there, err := c.inVoiceRoom(ctx, x.room, x.other); err != nil || there {
+			return there, known, err
+		}
+	}
+	return false, known, nil
 }
 
 func (c *relationshipChecker) CanExchangeKeys(ctx context.Context, userA, userB int64) (bool, error) {

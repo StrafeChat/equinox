@@ -72,12 +72,74 @@ func botPMService(t *testing.T, policy string, existing *Room) (*Service, *botPM
 	cfg.Flags.PMPolicy = policy
 	svc := NewService(repo, botPMUsers{}, rdb, cfg, nil, nil)
 	svc.SetSharedSpaceChecker(botPMShared{})
+	svc.SetFederator(&botPMFed{})
 	return svc, repo, rec
 }
 
+// botPMFed answers for the other instance: err refuses, and a known origin is the name the PM
+// already has there.
+type botPMFed struct {
+	Federator
+	err      error
+	origin   *Federation
+	asked    []*RoomWithParticipants
+	announce int
+}
+
+func (f *botPMFed) RoomFederation(context.Context, int64) *Federation { return nil }
+func (f *botPMFed) AfterRoomCreated(context.Context, *RoomWithParticipants) {
+	f.announce++
+}
+
+func (f *botPMFed) AnnounceBotPM(_ context.Context, rwp *RoomWithParticipants) (int64, *Federation, error) {
+	f.asked = append(f.asked, rwp)
+	if f.err != nil {
+		return 0, nil, f.err
+	}
+	if f.origin != nil {
+		return rwp.ID, f.origin, nil
+	}
+	return rwp.ID, &Federation{OriginDomain: "here.example", OriginID: "1"}, nil
+}
+
+// A PM with a bot across instances exists here only once the other instance agreed, and it
+// is not announced a second time as a PM between people would be.
+func TestBotPMAcrossInstancesAsksFirst(t *testing.T) {
+	ctx := context.Background()
+	for _, refusal := range []error{ErrBotPMsOff, ErrBlocked, ErrBotPMUnsupported, ErrBotPMUnreachable} {
+		svc, repo, rec := botPMService(t, "shared", nil)
+		svc.SetFederator(&botPMFed{err: refusal})
+		if _, _, err := svc.CreatePM(ctx, 10, 30); !errors.Is(err, refusal) {
+			t.Fatalf("err %v, want %v", err, refusal)
+		}
+		if len(repo.rooms) != 0 || len(rec.Published()) != 0 {
+			t.Fatalf("%v: a refused PM left %d rooms and %d events", refusal, len(repo.rooms), len(rec.Published()))
+		}
+	}
+	svc, repo, _ := botPMService(t, "shared", nil)
+	fed := &botPMFed{origin: &Federation{OriginDomain: "other.example", OriginID: "77"}}
+	svc.SetFederator(fed)
+	rwp, created, err := svc.CreatePM(ctx, 10, 30)
+	if err != nil || !created || len(repo.rooms) != 1 {
+		t.Fatalf("created %v rooms %d: %v", created, len(repo.rooms), err)
+	}
+	if rwp.E2EEOn() || rwp.Federation != fed.origin || fed.announce != 0 || len(fed.asked) != 1 {
+		t.Fatalf("room %+v federation %+v, announced %d times", rwp.Room, rwp.Federation, fed.announce)
+	}
+}
+
+// Without federation there is no one to ask.
+func TestBotPMToAnotherInstanceWithoutFederation(t *testing.T) {
+	svc, _, _ := botPMService(t, "open", nil)
+	svc.federator = nil
+	if _, _, err := svc.CreatePM(context.Background(), 10, 30); !errors.Is(err, ErrBotPMUnreachable) {
+		t.Fatalf("err %v", err)
+	}
+}
+
 // Who may start a PM with a bot, under both PM policies: a bot reaches only people it shares
-// a space with who allow it (open PMs do not widen that), never another bot or another
-// instance; a person may PM a bot by the usual rules.
+// a space with who allow it (open PMs do not widen that), never another bot; a person may PM
+// a bot by the usual rules. Living on different instances changes none of it.
 func TestBotPMRules(t *testing.T) {
 	for _, policy := range []string{"shared", "open"} {
 		for _, tc := range []struct {
@@ -91,8 +153,8 @@ func TestBotPMRules(t *testing.T) {
 			{"person who turned bot PMs off opens one", 21, 10, nil},
 			{"bot to a stranger", 10, 22, ErrPMNotAllowed},
 			{"bot to bot", 10, 11, ErrBotToBot},
-			{"bot to another instance", 10, 30, ErrBotPMRemote},
-			{"another instance to bot", 30, 10, ErrBotPMRemote},
+			{"bot to another instance", 10, 30, nil},
+			{"another instance to bot", 30, 10, nil},
 		} {
 			t.Run(policy+"/"+tc.name, func(t *testing.T) {
 				svc, _, _ := botPMService(t, policy, nil)

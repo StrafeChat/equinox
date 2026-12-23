@@ -55,6 +55,7 @@ func SetupFederationRoutes(d Deps) {
 	g.Post("/rooms/voice/state", s2s, h.VoiceState)
 	g.Post("/rooms/voice/call", s2s, h.VoiceCall)
 	g.Post("/rooms", s2s, h.RoomCreate)
+	g.Post("/rooms/bot_pm", s2s, perPeerLimiter(600, time.Minute), h.BotPMOpen)
 	g.Put("/rooms/participants", s2s, h.RoomParticipants)
 	g.Patch("/rooms", s2s, h.RoomPatch)
 	g.Post("/rooms/typing", s2s, h.RoomTyping)

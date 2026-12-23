@@ -158,6 +158,12 @@ type VoiceRing struct {
 // SetVoice wires the voice service federation serves remote users through.
 func (s *Service) SetVoice(v *voice.Service) { s.voice = v }
 
+// RefreshVoiceRoom is voice.Service.RefreshRoom for the key gate, which is built before the
+// voice service is.
+func (s *Service) RefreshVoiceRoom(ctx context.Context, roomID int64) bool {
+	return s.voice != nil && s.voice.RefreshRoom(ctx, roomID)
+}
+
 func (s *Service) voiceStateToWire(ctx context.Context, st *voice.State) (VoiceState, error) {
 	u, err := s.users.GetByID(ctx, st.UserID)
 	if err != nil {
