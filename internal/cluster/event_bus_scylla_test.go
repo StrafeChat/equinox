@@ -3,6 +3,7 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -76,5 +77,48 @@ func TestLiveScyllaEventBusPublishAndIncrementalPoll(t *testing.T) {
 	evs, err = bus.Poll(ctx, EventBusBucket(nextMin), gocql.UUID{})
 	if err != nil || len(evs) != 1 || evs[0].EventID != id3 {
 		t.Fatalf("Poll next bucket: evs=%+v err=%v", evs, err)
+	}
+}
+
+// What Send queues arrives whole and in order, large payloads and a minute change included.
+func TestLiveScyllaEventBusSendInBackground(t *testing.T) {
+	session := liveEventBusScylla(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bus := NewScyllaEventBus(session)
+	bus.Start(ctx)
+	start := time.Now().UTC()
+
+	const n = 1000
+	big := bytes.Repeat([]byte("x"), 150<<10) // more than a batch holds
+	for i := 0; i < n; i++ {
+		payload := []byte(strconv.Itoa(i))
+		if i%250 == 0 {
+			payload = append(append(payload, ' '), big...)
+		}
+		if err := bus.Send(ctx, "stargate:user:1", payload, "dallas"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fctx, stop := context.WithTimeout(ctx, 20*time.Second)
+	defer stop()
+	bus.Flush(fctx)
+
+	var got []GatewayBusEvent
+	for b := EventBusBucket(start); b <= EventBusBucket(time.Now()); b++ {
+		evs, err := bus.PollLocal(ctx, b, gocql.UUID{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, evs...)
+	}
+	if len(got) != n {
+		t.Fatalf("%d of %d events arrived", len(got), n)
+	}
+	for i, ev := range got {
+		num, _, _ := bytes.Cut(ev.Payload, []byte(" "))
+		if string(num) != strconv.Itoa(i) || ev.OriginRegion != "dallas" {
+			t.Fatalf("event %d is %q from %s", i, num, ev.OriginRegion)
+		}
 	}
 }

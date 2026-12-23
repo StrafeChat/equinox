@@ -108,6 +108,11 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	if cfg.App.ScyllaEventBus {
 		cluster.SetScyllaEventBusAuthority(scylla)
+		// Message recovery clears a message's marker once its event is durable, so it has to
+		// wait for each one; nothing else does.
+		if !cfg.Stargate.MessageRecovery {
+			cluster.ScyllaEventBusAuthority().Start(context.Background())
+		}
 	}
 
 	// Before anything makes an id: this process's snowflake node id, leased so no other API
@@ -239,6 +244,9 @@ func (a *App) Start() error {
 	// Drain in-flight HTTP requests before closing ScyllaDB and Redis so active
 	// handlers don't fail mid-flight during deploys or restarts.
 	err := a.Fiber.ShutdownWithContext(ctx)
+	if bus := cluster.ScyllaEventBusAuthority(); bus != nil {
+		bus.Flush(ctx)
+	}
 	if a.releaseNode != nil {
 		a.releaseNode()
 	}

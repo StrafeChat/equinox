@@ -488,11 +488,13 @@ func main() {
 	if cfg.App.ScyllaLimits {
 		cluster.SetScyllaLimitsAuthority(scylla)
 		connCap = cluster.ScyllaConnCapAuthority()
+		presenceNotifier.SetConnectionLeases(connCap)
 	}
 	var eventBus *cluster.ScyllaEventBus
 	if cfg.App.ScyllaEventBus {
 		cluster.SetScyllaEventBusAuthority(scylla)
 		eventBus = cluster.ScyllaEventBusAuthority()
+		eventBus.Start(context.Background())
 	}
 	hub := stargate.NewHubWithConfig(stargate.HubConfig{
 		AutomaticIdle:    idle,
@@ -597,6 +599,9 @@ func main() {
 		log.Printf("stargate shutdown: %v", err)
 	}
 
+	if eventBus != nil {
+		eventBus.Flush(shutdownCtx)
+	}
 	scylla.Close()
 	_ = redis.Close()
 }

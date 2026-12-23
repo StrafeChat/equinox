@@ -140,6 +140,16 @@ func TestLiveScyllaConnCapCrossNodeConcurrentAndExpiry(t *testing.T) {
 		t.Fatalf("back-at-cap Acquire dallas: ok=%v err=%v", ok, err)
 	}
 
+	// Each region sees the other's connections, never its own.
+	for _, n := range nodes {
+		if held, err := capStore.HeldElsewhere(ctx, userID, n); err != nil || !held {
+			t.Fatalf("HeldElsewhere(%s) = %v, %v", n, held, err)
+		}
+	}
+	if held, err := capStore.HeldElsewhere(ctx, userID+1, nodes[0]); err != nil || held {
+		t.Fatalf("HeldElsewhere for a user nobody holds = %v, %v", held, err)
+	}
+
 	// Renew Germany at +20s, let Dallas expire at +31s (simulating Dallas crash):
 	// Dallas's slots are freed while Germany's renewed slots stay counted.
 	capStore.now = func() time.Time { return now.Add(20 * time.Second) }

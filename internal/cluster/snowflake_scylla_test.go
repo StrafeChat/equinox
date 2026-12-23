@@ -146,7 +146,6 @@ func TestLiveScyllaSnowflakeTakeoverPauseAndClockSkew(t *testing.T) {
 	cfgA := defaultScyllaSnowflakeConfig()
 	cfgA.leaseTTL = 10 * time.Second
 	cfgA.wait = 100 * time.Millisecond
-	cfgA.batchSize = 16
 	cfgA.ownerToken = "holder-A"
 	cfgA.now = func() time.Time { return clockA }
 
@@ -176,7 +175,6 @@ func TestLiveScyllaSnowflakeTakeoverPauseAndClockSkew(t *testing.T) {
 	cfgB := defaultScyllaSnowflakeConfig()
 	cfgB.leaseTTL = 10 * time.Second
 	cfgB.wait = 100 * time.Millisecond
-	cfgB.batchSize = 16
 	cfgB.ownerToken = "holder-B"
 	cfgB.now = func() time.Time { return clockB }
 
@@ -226,7 +224,6 @@ func TestLiveScyllaSnowflakeCleanReleaseAndSeqRollover(t *testing.T) {
 
 	frozen := time.Now().UTC().Truncate(time.Millisecond)
 	cfgA := defaultScyllaSnowflakeConfig()
-	cfgA.batchSize = 256
 	cfgA.ownerToken = "rollover-A"
 	cfgA.now = func() time.Time { return frozen }
 
@@ -252,7 +249,6 @@ func TestLiveScyllaSnowflakeCleanReleaseAndSeqRollover(t *testing.T) {
 	// Immediate re-claim at the exact same frozen clock must continue strictly above prev.
 	cfgB := defaultScyllaSnowflakeConfig()
 	cfgB.wait = 100 * time.Millisecond
-	cfgB.batchSize = 32
 	cfgB.ownerToken = "rollover-B"
 	cfgB.now = func() time.Time { return frozen }
 
@@ -275,54 +271,118 @@ func TestLiveScyllaSnowflakeCleanReleaseAndSeqRollover(t *testing.T) {
 	}
 }
 
+// A reservation whose answer was lost may have been made: nothing is made from it, and the
+// next owner starts above it.
 func TestLiveScyllaSnowflakeUncertainReplySkipsWithoutDuplicate(t *testing.T) {
 	session := liveClusterScylla(t)
 	ctx := context.Background()
 
-	frozen := time.Now().UTC().Truncate(time.Millisecond)
+	clock := time.Now().UTC().Truncate(time.Millisecond)
 	cfg := defaultScyllaSnowflakeConfig()
-	cfg.batchSize = 16
 	cfg.ownerToken = "uncertain-A"
-	cfg.now = func() time.Time { return frozen }
-
+	cfg.now = func() time.Time { return clock }
 	alloc, err := acquireScyllaSnowflake(ctx, session, SnowflakeNodes{Fixed: 11}, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := alloc.Next(ctx)
+	if _, err := alloc.Next(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lost := clock.Add(time.Hour).UnixMilli()
+	if err := session.Session.Query("UPDATE snowflake_nodes SET last_ms = ?, lease_expires_at = ? WHERE node_id = 11", lost, clock).WithContext(ctx).Exec(); err != nil {
+		t.Fatal(err)
+	}
+	last, err := alloc.Next(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an uncertain/timed-out batch reservation that actually committed [16..31]
-	// in Scylla without reaching the client's local batch state.
-	if err := session.Session.Query(
-		"UPDATE snowflake_nodes SET last_seq = 31 WHERE node_id = 11",
-	).WithContext(ctx).Exec(); err != nil {
+	if ms := (last >> 22) + snowflakeEpoch; ms != clock.UnixMilli() {
+		t.Fatalf("made an ID for %d from a reservation nobody confirmed", ms)
+	}
+	cfg.ownerToken, cfg.wait = "uncertain-B", 100*time.Millisecond
+	next, err := acquireScyllaSnowflake(ctx, session, SnowflakeNodes{Fixed: 11}, cfg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	alloc.mu.Lock()
-	alloc.endSeq = -1
-	alloc.mu.Unlock()
+	v, err := next.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ms := (v >> 22) + snowflakeEpoch; ms <= lost {
+		t.Fatalf("the next owner started at %d, inside the uncertain reservation up to %d", ms, lost)
+	}
+}
 
-	nextID, err := alloc.Next(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotSeq := nextID & 0xfff
-	if nextID <= first || gotSeq != 32 {
-		t.Fatalf("expected retry after uncertain commit to skip to seq 32, got id=%d seq=%d", nextID, gotSeq)
-	}
+// IDs are made from memory: with the database gone, the ones already reserved still come,
+// carry the current time, and stop with the lease.
+func TestLiveScyllaSnowflakeMakesIDsWithoutTheDatabase(t *testing.T) {
+	session := liveClusterScylla(t)
+	ctx := context.Background()
 
-	// Advancing wall-clock time must refresh the reservation so a later ID never carries
-	// a stale millisecond from an earlier cached batch.
-	later := frozen.Add(5 * time.Second)
-	alloc.now = func() time.Time { return later }
-	laterID, err := alloc.Next(ctx)
+	start := time.Now().UTC().Truncate(time.Millisecond)
+	clock := start
+	cfg := defaultScyllaSnowflakeConfig()
+	cfg.now = func() time.Time { return clock }
+	alloc, err := acquireScyllaSnowflake(ctx, session, SnowflakeNodes{Fixed: 12}, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotMS := (laterID >> 22) + snowflakeEpoch
-	if gotMS != later.UnixMilli() {
-		t.Fatalf("later ID carried stale timestamp %d, want %d", gotMS, later.UnixMilli())
+	if ok, err := alloc.Renew(ctx); err != nil || !ok {
+		t.Fatalf("Renew = %v, %v", ok, err)
 	}
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	var prev int64
+	for clock.Before(start.Add(cfg.leaseTTL)) {
+		v, err := alloc.Next(gone)
+		if err != nil {
+			t.Fatalf("at %s: %v", clock.Sub(start), err)
+		}
+		if ms := (v >> 22) + snowflakeEpoch; v <= prev || ms != clock.UnixMilli() {
+			t.Fatalf("at %s: id %d carries %d after %d", clock.Sub(start), v, ms, prev)
+		}
+		prev = v
+		clock = clock.Add(500 * time.Millisecond)
+	}
+	if v, err := alloc.Next(gone); err == nil {
+		t.Fatalf("made %d past the lease without renewing it", v)
+	}
+}
+
+// Many requests and the renewal at once: every ID differs.
+func TestLiveScyllaSnowflakeConcurrentWithRenewal(t *testing.T) {
+	session := liveClusterScylla(t)
+	ctx := context.Background()
+	alloc, err := acquireScyllaSnowflake(ctx, session, SnowflakeNodes{Fixed: 13}, defaultScyllaSnowflakeConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	seen := map[int64]bool{}
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 2000; i++ {
+				v, err := alloc.Next(ctx)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				mu.Lock()
+				if seen[v] {
+					t.Errorf("duplicate %d", v)
+				}
+				seen[v] = true
+				mu.Unlock()
+			}
+		}()
+	}
+	for i := 0; i < 5; i++ {
+		if ok, err := alloc.Renew(ctx); err != nil || !ok {
+			t.Fatalf("Renew = %v, %v", ok, err)
+		}
+	}
+	wg.Wait()
 }

@@ -139,7 +139,7 @@ func PublishToUsersIn(ctx context.Context, rdb *redis.Client, userIDs []int64, s
 			continue
 		}
 		for _, item := range busItems {
-			if _, err := bus.Publish(ctx, item.ch, item.raw, region); err != nil {
+			if err := bus.Send(ctx, item.ch, item.raw, region); err != nil {
 				logger.Err("stargate", err, map[string]any{"channel": item.ch, "event": eventType, "bus": "scylla"})
 			}
 		}
@@ -182,7 +182,7 @@ func publishScoped(ctx context.Context, rdb *redis.Client, ch string, env RedisE
 		return err
 	}
 	if bus := cluster.ScyllaEventBusAuthority(); bus != nil {
-		if _, err := bus.Publish(ctx, ch, raw, env.Region); err != nil {
+		if err := bus.Send(ctx, ch, raw, env.Region); err != nil {
 			logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType, "bus": "scylla"})
 			return err
 		}

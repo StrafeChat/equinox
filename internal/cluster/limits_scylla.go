@@ -230,3 +230,19 @@ func (c *ScyllaConnCap) Renew(ctx context.Context, userID int64, nodeID string, 
 	).WithContext(ctx).SerialConsistency(gocql.Serial).MapScanCAS(map[string]interface{}{})
 	return err
 }
+
+// HeldElsewhere reports whether a gateway other than nodeID, in any region, holds a live
+// connection of the user's.
+func (c *ScyllaConnCap) HeldElsewhere(ctx context.Context, userID int64, nodeID string) (bool, error) {
+	_, _, rows, err := c.readPartition(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	now := c.nowUTC()
+	for _, r := range rows {
+		if r.nodeID != nodeID && r.count > 0 && now.Before(r.expiresAt) {
+			return true, nil
+		}
+	}
+	return false, nil
+}

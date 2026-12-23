@@ -2,6 +2,7 @@ package stargate
 
 import (
 	"context"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 
@@ -33,13 +34,20 @@ type DefaultPresenceNotifier struct {
 	// nodes, when set, decides whether a connect or disconnect on this gateway is the
 	// user's first or last on any gateway; without it this gateway is taken to be the only one.
 	nodes *NodeRegistry
+	// leases and settle span regions (presence_regions.go); leaseRecheck is how long until a
+	// connection lease nobody renews has lapsed.
+	leases       connectionLeases
+	settle       func(ctx context.Context, userID int64)
+	leaseRecheck time.Duration
 }
 
 func NewDefaultPresenceNotifier(userRepo auth.UserRepository, redis *redis.Client, region string) *DefaultPresenceNotifier {
 	if region == "" {
 		region = "default"
 	}
-	return &DefaultPresenceNotifier{userRepo: userRepo, redis: redis, region: region}
+	p := &DefaultPresenceNotifier{userRepo: userRepo, redis: redis, region: region, leaseRecheck: nodeTTL + 5*time.Second}
+	p.settle = p.publishSettle
+	return p
 }
 
 // SetFederator wires outbound federation for connect/disconnect presence changes.
@@ -60,7 +68,7 @@ func (p *DefaultPresenceNotifier) OnConnect(ctx context.Context, userID int64) {
 		first, err := p.nodes.Join(ctx, userID)
 		if err != nil {
 			logger.Warn("stargate", "presence join failed: user_id=%d: %v", userID, err)
-		} else if !first {
+		} else if !first && !p.readsOffline(ctx, userID) {
 			return
 		}
 	}
@@ -84,10 +92,27 @@ func (p *DefaultPresenceNotifier) OnDisconnect(ctx context.Context, userID int64
 	p.MarkOffline(ctx, userID)
 }
 
-// MarkOffline writes and announces a user no gateway holds any more. A socket that arrived on
+// readsOffline reports whether a user the registry has as online is recorded offline, which
+// another region can have written.
+func (p *DefaultPresenceNotifier) readsOffline(ctx context.Context, userID int64) bool {
+	u, err := p.userRepo.GetByID(ctx, userID)
+	return err == nil && u != nil && !u.Presence.Online
+}
+
+// MarkOffline takes a user no gateway here holds any more offline, unless another region
+// still has them.
+func (p *DefaultPresenceNotifier) MarkOffline(ctx context.Context, userID int64) {
+	if p.heldElsewhere(ctx, userID) {
+		p.leftHere(ctx, userID)
+		return
+	}
+	p.writeOffline(ctx, userID)
+}
+
+// writeOffline writes and announces it. A socket that arrived on
 // another gateway meanwhile announced them online, and the two writes may land in either
 // order - so once this one is in, the registry is asked again and settles it.
-func (p *DefaultPresenceNotifier) MarkOffline(ctx context.Context, userID int64) {
+func (p *DefaultPresenceNotifier) writeOffline(ctx context.Context, userID int64) {
 	p.setOnline(ctx, userID, false)
 	if p.nodes != nil {
 		if on, err := p.nodes.Online(ctx, userID); err == nil && on {

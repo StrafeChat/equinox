@@ -3,6 +3,7 @@ package stargate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -269,8 +270,17 @@ func (h *Hub) redisReceiver(ctx context.Context) {
 }
 
 const (
-	eventBusPollInterval = 100 * time.Millisecond
-	eventBusFenceAfter   = 5 * time.Second
+	// eventBusPollInterval is how often this region's own replica is read, which is what an
+	// event normally arrives through; eventBusSweepInterval how often a quorum is, which finds
+	// what the replica missed and is the health check of the bus.
+	eventBusPollInterval  = 50 * time.Millisecond
+	eventBusSweepInterval = time.Second
+	eventBusFenceAfter    = 5 * time.Second
+	// Events are not visible in the order of their ids: one made earlier in another region can
+	// arrive after a later one. So no read starts where the last ended - each looks back, a
+	// poll briefly and a sweep past the slowest write, and what was seen already is skipped.
+	eventBusPollOverlap  = 2 * time.Second
+	eventBusSweepOverlap = 20 * time.Second
 )
 
 // fenceEventBus drops active connections and refuses new admissions when the Scylla
@@ -292,15 +302,75 @@ func (h *Hub) fenceEventBus() {
 	}
 }
 
-func (h *Hub) eventBusReceiver(ctx context.Context) {
-	start := time.Now().UTC()
-	startBucket := cluster.EventBusBucket(start)
-	startUUID := gocql.MinTimeUUID(start)
-	cursors := map[int64]gocql.UUID{
-		startBucket - 1: startUUID,
-		startBucket:     startUUID,
+// busReader reads the event bus with a look back, handing out each event once.
+type busReader struct {
+	region string
+	floor  time.Time // nothing from before it: this gateway was not listening yet
+	seen   map[gocql.UUID]time.Time
+}
+
+type busRead func(ctx context.Context, bucket int64, after gocql.UUID) ([]cluster.GatewayBusEvent, error)
+
+// read returns the events of the last back, seen ones included.
+func (r *busReader) read(ctx context.Context, get busRead, now time.Time, back time.Duration) ([]cluster.GatewayBusEvent, error) {
+	from := now.Add(-back)
+	if from.Before(r.floor) {
+		from = r.floor
 	}
-	var failSince time.Time
+	var out []cluster.GatewayBusEvent
+	// A little ahead as well, for a writer whose clock is.
+	for b := cluster.EventBusBucket(from); b <= cluster.EventBusBucket(now.Add(2*time.Second)); b++ {
+		events, err := get(ctx, b, gocql.MinTimeUUID(from))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, events...)
+	}
+	return out, nil
+}
+
+// fresh keeps the events of other regions not handed out before.
+func (r *busReader) fresh(events []cluster.GatewayBusEvent, now time.Time) []cluster.GatewayBusEvent {
+	var out []cluster.GatewayBusEvent
+	for _, ev := range events {
+		if ev.OriginRegion == r.region || ev.EventID.Time().Before(r.floor) {
+			continue
+		}
+		if _, dup := r.seen[ev.EventID]; dup {
+			continue
+		}
+		r.seen[ev.EventID] = now
+		out = append(out, ev)
+	}
+	return out
+}
+
+// forget drops ids no read can return again.
+func (r *busReader) forget(now time.Time) {
+	for id := range r.seen {
+		if now.Sub(id.Time()) > 2*eventBusSweepOverlap {
+			delete(r.seen, id)
+		}
+	}
+}
+
+func (h *Hub) eventBusReceiver(ctx context.Context) {
+	reader := &busReader{region: h.region, floor: time.Now().UTC(), seen: map[gocql.UUID]time.Time{}}
+	deliver := func(events []cluster.GatewayBusEvent) {
+		for _, ev := range reader.fresh(events, time.Now()) {
+			msg := &redis.Message{Channel: ev.Channel, Payload: string(ev.Payload)}
+			if !h.remotePresence(msg) {
+				h.handleRedisMessage(msg)
+			}
+		}
+	}
+	type sweep struct {
+		events []cluster.GatewayBusEvent
+		err    error
+	}
+	swept := make(chan sweep, 1)
+	sweeping := false
+	var lastSweep, failSince time.Time
 	fenced := false
 
 	ticker := time.NewTicker(eventBusPollInterval)
@@ -310,62 +380,60 @@ func (h *Hub) eventBusReceiver(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-		}
-		now := time.Now().UTC()
-		curBucket := cluster.EventBusBucket(now)
-		for b := range cursors {
-			if b < curBucket-1 {
-				delete(cursors, b)
-			}
-		}
-
-		var pollErr error
-		for _, b := range []int64{curBucket - 1, curBucket} {
-			pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			events, err := h.eventBus.Poll(pctx, b, cursors[b])
-			cancel()
-			if err != nil {
-				pollErr = err
-				break
-			}
-			for _, ev := range events {
-				cursors[b] = ev.EventID
-				if ev.OriginRegion == h.region {
-					continue
+		case res := <-swept:
+			sweeping = false
+			now := time.Now().UTC()
+			if res.err != nil {
+				if ctx.Err() != nil {
+					return
 				}
-				h.handleRedisMessage(&redis.Message{
-					Channel: ev.Channel,
-					Payload: string(ev.Payload),
+				if failSince.IsZero() {
+					failSince = now
+				}
+				if !fenced && now.Sub(failSince) >= eventBusFenceAfter {
+					fenced = true
+					h.fenceEventBus()
+					logger.Warn("stargate", "scylla event bus unhealthy for %s (%v); fenced gateway", now.Sub(failSince).Round(time.Millisecond), res.err)
+				}
+				continue
+			}
+			failSince = time.Time{}
+			if fenced {
+				// Every socket was closed, and a new one starts from a fresh READY.
+				fenced = false
+				reader.floor = now
+				h.regMu.Lock()
+				h.busHealthy = true
+				h.regMu.Unlock()
+				logger.Info("stargate", "scylla event bus recovered; resumed readiness")
+				continue
+			}
+			deliver(res.events)
+			reader.forget(now)
+		case <-ticker.C:
+			now := time.Now().UTC()
+			if !sweeping && now.Sub(lastSweep) >= eventBusSweepInterval {
+				sweeping, lastSweep = true, now
+				from := *reader // the floor may move while this runs; fresh checks it again
+				safego.Go("stargate-eventbus", func() {
+					var res sweep
+					res.err = errors.New("sweep did not finish")
+					defer func() { swept <- res }()
+					sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+					defer cancel()
+					res.events, res.err = from.read(sctx, h.eventBus.Poll, now, eventBusSweepOverlap)
 				})
 			}
-		}
-
-		if pollErr != nil {
-			if ctx.Err() != nil {
-				return
+			if fenced {
+				continue
 			}
-			if failSince.IsZero() {
-				failSince = now
+			pctx, cancel := context.WithTimeout(ctx, time.Second)
+			// A failure here is left to the sweep, which reads the same events.
+			events, err := reader.read(pctx, h.eventBus.PollLocal, now, eventBusPollOverlap)
+			cancel()
+			if err == nil {
+				deliver(events)
 			}
-			if !fenced && now.Sub(failSince) >= eventBusFenceAfter {
-				fenced = true
-				h.fenceEventBus()
-				logger.Warn("stargate", "scylla event bus unhealthy for %s (%v); fenced gateway", now.Sub(failSince).Round(time.Millisecond), pollErr)
-			}
-			continue
-		}
-
-		failSince = time.Time{}
-		if fenced {
-			fenced = false
-			resetUUID := gocql.MinTimeUUID(now)
-			cursors[curBucket-1] = resetUUID
-			cursors[curBucket] = resetUUID
-			h.regMu.Lock()
-			h.busHealthy = true
-			h.regMu.Unlock()
-			logger.Info("stargate", "scylla event bus recovered; resumed readiness")
 		}
 	}
 }

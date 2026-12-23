@@ -63,7 +63,7 @@ func PublishToUsers(ctx context.Context, rdb *redis.Client, userIDs []int64, eve
 			continue
 		}
 		for _, item := range busItems {
-			if _, err := bus.Publish(ctx, item.ch, item.raw, region); err != nil {
+			if err := bus.Send(ctx, item.ch, item.raw, region); err != nil {
 				logger.Err("stargate", err, map[string]any{"channel": item.ch, "event": eventType, "bus": "scylla"})
 			}
 		}
@@ -91,7 +91,7 @@ func PublishToSpace(ctx context.Context, redis *redis.Client, roomID int64, even
 		return
 	}
 	if bus := cluster.ScyllaEventBusAuthority(); bus != nil {
-		if _, err := bus.Publish(ctx, ch, raw, region); err != nil {
+		if err := bus.Send(ctx, ch, raw, region); err != nil {
 			logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType, "bus": "scylla"})
 		}
 	}
@@ -118,7 +118,7 @@ func PublishToUser(ctx context.Context, redis *redis.Client, userID int64, event
 		return
 	}
 	if bus := cluster.ScyllaEventBusAuthority(); bus != nil {
-		if _, err := bus.Publish(ctx, ch, raw, region); err != nil {
+		if err := bus.Send(ctx, ch, raw, region); err != nil {
 			logger.Err("stargate", err, map[string]any{"channel": ch, "event": eventType, "bus": "scylla"})
 		}
 	}
