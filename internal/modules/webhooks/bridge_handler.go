@@ -555,9 +555,16 @@ func (h *Handler) Backlog(c fiber.Ctx) error {
 		}
 	}
 	limit, _ := strconv.Atoi(c.Query("limit"))
-	list, err := h.svc.Backlog(c.Context(), auth.GetUser(c), bid, after, limit)
+	list, next, err := h.svc.Backlog(c.Context(), auth.GetUser(c), bid, after, limit)
 	if err != nil {
 		return bridgeFail(c, err)
+	}
+	if c.Query("with_cursor") == "true" {
+		page := fiber.Map{"messages": list, "next_after": nil}
+		if next != 0 {
+			page["next_after"] = id.Format(next)
+		}
+		return c.JSON(page)
 	}
 	return c.JSON(list)
 }

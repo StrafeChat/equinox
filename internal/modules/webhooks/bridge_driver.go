@@ -150,7 +150,7 @@ type ExternalUser struct {
 	Name       string  `json:"name"`
 	AvatarURL  *string `json:"avatar_url"`
 	Colour     *int    `json:"colour"`
-	Bot        bool    `json:"bot"`
+	Bot        *bool   `json:"bot"`
 	ProfileURL *string `json:"profile_url"`
 }
 
@@ -214,8 +214,8 @@ func (s *Service) puppetFor(ctx context.Context, b *Webhook, xu *ExternalUser, a
 			p.ProfileURL, changed = pu, true
 		}
 	}
-	if xu.Bot != p.Bot {
-		p.Bot, changed = xu.Bot, true
+	if xu.Bot != nil && *xu.Bot != p.Bot {
+		p.Bot, changed = *xu.Bot, true
 	}
 	// Rewrite on a change, and at most daily otherwise: the write renews the row's TTL.
 	if changed || now.Sub(p.LastSeenAt) > 24*time.Hour {
@@ -815,9 +815,6 @@ func (s *Service) PatchPuppet(ctx context.Context, actor *auth.User, bridgeID in
 		return nil, false, ErrUnknownPuppet
 	}
 	xu.ID = ext
-	if !cur.Bot && !xu.Bot {
-		xu.Bot = cur.Bot
-	}
 	p, err := s.puppetFor(ctx, d.b, &xu, func(string) (string, bool) { return "", false })
 	if err != nil {
 		return nil, false, err
@@ -851,11 +848,12 @@ func (s *Service) ForgetPuppet(ctx context.Context, actor *auth.User, bridgeID i
 
 // Backlog is GET /bridges/:id/messages: the feed's BRIDGE_MESSAGE_CREATE payloads after a
 // message, oldest first, never from before the bridge existed, as the driving bot may read
-// the room (Read Message History).
-func (s *Service) Backlog(ctx context.Context, actor *auth.User, bridgeID, after int64, limit int) ([]map[string]interface{}, error) {
+// the room (Read Message History). A full page advances to the last scanned
+// message even when consent filtering removes every payload.
+func (s *Service) Backlog(ctx context.Context, actor *auth.User, bridgeID, after int64, limit int) ([]map[string]interface{}, int64, error) {
 	d, err := s.drive(ctx, actor, bridgeID, true)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if limit <= 0 || limit > maxBacklog {
 		limit = maxBacklog
@@ -865,7 +863,7 @@ func (s *Service) Backlog(ctx context.Context, actor *auth.User, bridgeID, after
 	}
 	msgs, err := s.bmsgs.BridgeBacklog(ctx, d.driver.ID, d.b.RoomID, after, limit)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	c := newFeedCache()
 	out := make([]map[string]interface{}, 0, len(msgs))
@@ -876,5 +874,9 @@ func (s *Service) Backlog(ctx context.Context, actor *auth.User, bridgeID, after
 		}
 		out = append(out, s.messagePayload(ctx, c, d.b, m, s.bmsgs.MessageJSON(ctx, m, nil)))
 	}
-	return out, nil
+	var next int64
+	if len(msgs) == limit {
+		next = msgs[len(msgs)-1].ID
+	}
+	return out, next, nil
 }

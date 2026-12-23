@@ -886,7 +886,7 @@ func (s *Service) PutRoomRoleOverride(ctx context.Context, actorID, spaceID, roo
 	if err := s.canManageRoles(ctx, actorID, spaceID); err != nil {
 		return err
 	}
-	if err := s.assertRoomInSpace(ctx, spaceID, roomID); err != nil {
+	if err := s.assertOverrideRoom(ctx, spaceID, roomID); err != nil {
 		return err
 	}
 	r, err := s.repo.GetSpaceRole(ctx, spaceID, roleID)
@@ -947,7 +947,7 @@ func (s *Service) PutRoomUserOverride(ctx context.Context, actorID, spaceID, roo
 	if err := s.canManageRoles(ctx, actorID, spaceID); err != nil {
 		return err
 	}
-	if err := s.assertRoomInSpace(ctx, spaceID, roomID); err != nil {
+	if err := s.assertOverrideRoom(ctx, spaceID, roomID); err != nil {
 		return err
 	}
 	member, err := s.repo.GetMember(ctx, spaceID, targetUserID)
@@ -1103,13 +1103,27 @@ func (s *Service) DeleteRoomUserOverride(ctx context.Context, actorID, spaceID, 
 	return nil
 }
 
-func (s *Service) assertRoomInSpace(ctx context.Context, spaceID, roomID int64) error {
+func (s *Service) roomInSpace(ctx context.Context, spaceID, roomID int64) (*rooms.Room, error) {
 	room, err := s.roomRepo.GetByID(ctx, roomID)
-	if err != nil || room == nil {
-		return ErrInvalidRoom
+	if err != nil || room == nil || room.SpaceID == nil || *room.SpaceID != spaceID {
+		return nil, ErrInvalidRoom
 	}
-	if room.SpaceID == nil || *room.SpaceID != spaceID {
-		return ErrInvalidRoom
+	return room, nil
+}
+
+func (s *Service) assertRoomInSpace(ctx context.Context, spaceID, roomID int64) error {
+	_, err := s.roomInSpace(ctx, spaceID, roomID)
+	return err
+}
+
+// Threads always inherit from their parent. Keep deletion available for old rows.
+func (s *Service) assertOverrideRoom(ctx context.Context, spaceID, roomID int64) error {
+	room, err := s.roomInSpace(ctx, spaceID, roomID)
+	if err != nil {
+		return err
+	}
+	if room.Type == rooms.TypeThread {
+		return ErrInvalidRoomType
 	}
 	return nil
 }

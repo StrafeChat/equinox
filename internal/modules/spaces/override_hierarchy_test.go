@@ -61,3 +61,20 @@ func TestOverrideHierarchyHTTP(t *testing.T) {
 		t.Errorf("delete: %d %s", code, body)
 	}
 }
+
+func TestThreadOverrideHTTP(t *testing.T) {
+	w := privateWorld(t)
+	h := &roleHTTP{as: rfOwnerID}
+	h.app = rolesApp(w.svc, &h.as)
+	handler := NewHandler(w.svc, nil)
+	h.app.Put("/spaces/:id/rooms/:roomId/overrides/:roleId", handler.PutRoomOverride)
+	h.app.Put("/spaces/:id/rooms/:roomId/overrides/users/:userId", handler.PutRoomUserOverride)
+	for _, target := range []string{"51", "users/4"} {
+		if code, body := h.do(t, "PUT", "/spaces/500/rooms/1004/overrides/"+target, `{"allow":"0","deny":"1"}`); code != 400 || errorOf(body) != ErrInvalidRoomType.Error() {
+			t.Errorf("put %s: %d %s", target, code, body)
+		}
+	}
+	if w.repo.overrideWrites != 0 || len(w.repo.audits) != 0 {
+		t.Errorf("thread overrides wrote %d rows and %d audits", w.repo.overrideWrites, len(w.repo.audits))
+	}
+}

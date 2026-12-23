@@ -802,18 +802,18 @@ func TestBacklog(t *testing.T) {
 	first := w.say(viewer, roomA, "one")
 	w.say(botUser, roomA, "a bot")
 	w.say(viewer, roomA, "two")
-	list, err := w.svc.Backlog(ctx, w.user(driverBot), b.ID, 0, 100)
+	list, _, err := w.svc.Backlog(ctx, w.user(driverBot), b.ID, 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(list) != 2 || list[0]["message"].(map[string]interface{})["plaintext"] != "one" || list[1]["message"].(map[string]interface{})["plaintext"] != "two" {
 		t.Fatalf("backlog %v", list)
 	}
-	list, _ = w.svc.Backlog(ctx, w.user(driverBot), b.ID, first.ID, 100)
+	list, _, _ = w.svc.Backlog(ctx, w.user(driverBot), b.ID, first.ID, 100)
 	if len(list) != 1 {
 		t.Errorf("after: %v", list)
 	}
-	if _, err := w.svc.Backlog(ctx, w.user(viewer), b.ID, 0, 10); !errors.Is(err, ErrNotDriver) {
+	if _, _, err := w.svc.Backlog(ctx, w.user(viewer), b.ID, 0, 10); !errors.Is(err, ErrNotDriver) {
 		t.Errorf("a viewer read the backlog: %v", err)
 	}
 }

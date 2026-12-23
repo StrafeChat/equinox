@@ -265,3 +265,46 @@ func TestBridgeHTTPContract(t *testing.T) {
 		t.Errorf("gone: %d %v", st, out)
 	}
 }
+
+func TestBacklogCursorPastFilteredMessages(t *testing.T) {
+	w := newBridgeWorld(t)
+	b := w.bridge(t, nil)
+	app := w.bridgeApp()
+	if _, err := w.svc.SetMySpaceConsent(t.Context(), w.user(viewer), fxSpace, ConsentDeny); err != nil {
+		t.Fatal(err)
+	}
+	w.say(viewer, roomA, "hidden one")
+	last := w.say(viewer, roomA, "hidden two")
+	w.say(modMessages, roomA, "visible")
+	path := "/bridges/" + id.Format(b.ID) + "/messages?limit=2&with_cursor=true"
+	status, out := call(t, app, driverBot, "GET", path, "")
+	list, ok := obj(out)["messages"].([]any)
+	if status != 200 || !ok || len(list) != 0 || obj(out)["next_after"] != id.Format(last.ID) {
+		t.Fatalf("filtered page: %d %v", status, out)
+	}
+	status, out = call(t, app, driverBot, "GET", path+"&after="+obj(out)["next_after"].(string), "")
+	list, ok = obj(out)["messages"].([]any)
+	if status != 200 || !ok || len(list) != 1 || obj(obj(list[0])["message"])["plaintext"] != "visible" || obj(out)["next_after"] != nil {
+		t.Fatalf("final page: %d %v", status, out)
+	}
+}
+
+func TestPuppetBotPatch(t *testing.T) {
+	w := newBridgeWorld(t)
+	b := w.bridge(t, nil)
+	app := w.bridgeApp()
+	path := "/bridges/" + id.Format(b.ID)
+	status, out := call(t, app, driverBot, "POST", path+"/messages", `{"external_user":{"id":"81","name":"Helper","bot":true},"external_message_id":"abc","content":"hello"}`)
+	if status != 200 {
+		t.Fatalf("send: %d %v", status, out)
+	}
+	for _, tc := range []struct {
+		patch string
+		want  bool
+	}{{`{"name":"Helper Two"}`, true}, {`{"bot":false}`, false}, {`{"bot":true}`, true}} {
+		status, out = call(t, app, driverBot, "PATCH", path+"/puppets/81", tc.patch)
+		if status != 200 || obj(out)["bot"] != tc.want {
+			t.Errorf("patch %s: %d %v", tc.patch, status, out)
+		}
+	}
+}
