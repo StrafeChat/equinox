@@ -7,7 +7,6 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -293,46 +292,38 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 	// so a large room paid the database's latency once per member (seconds whenever the
 	// database had a slow moment).
 	results := make([]map[string]json.RawMessage, len(local))
-	errs := make([]error, len(local))
-	sem := make(chan struct{}, keyQueryConcurrency)
-	var wg sync.WaitGroup
+	var localErr error
 	timing.Time(ctx, "keys_local", func() {
-		for i, u := range local {
-			wg.Add(1)
-			sem <- struct{}{}
-			safego.Go("devices", func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-				devices, err := s.repo.ListDeviceKeys(ctx, u.id)
-				if err != nil {
-					errs[i] = err
-					return
+		localErr = Concurrently(len(local), func(i int) error {
+			u := local[i]
+			devices, err := s.repo.ListDeviceKeys(ctx, u.id)
+			if err != nil {
+				return err
+			}
+			wanted := make(map[int64]bool, len(u.wanted))
+			for _, ds := range u.wanted {
+				if did, err := id.Parse(ds); err == nil {
+					wanted[did] = true
 				}
-				wanted := make(map[int64]bool, len(u.wanted))
-				for _, ds := range u.wanted {
-					if did, err := id.Parse(ds); err == nil {
-						wanted[did] = true
-					}
+			}
+			byDevice := map[string]json.RawMessage{}
+			for _, d := range devices {
+				if d.KeysJSON == "" {
+					continue // device created but never uploaded keys yet
 				}
-				byDevice := map[string]json.RawMessage{}
-				for _, d := range devices {
-					if d.KeysJSON == "" {
-						continue // device created but never uploaded keys yet
-					}
-					if len(wanted) > 0 && !wanted[d.DeviceID] {
-						continue
-					}
-					byDevice[strconv.FormatInt(d.DeviceID, 10)] = d.Keys()
+				if len(wanted) > 0 && !wanted[d.DeviceID] {
+					continue
 				}
-				results[i] = byDevice
-			})
-		}
-		wg.Wait()
+				byDevice[strconv.FormatInt(d.DeviceID, 10)] = d.Keys()
+			}
+			results[i] = byDevice
+			return nil
+		})
 	})
+	if localErr != nil {
+		return nil, localErr
+	}
 	for i, u := range local {
-		if errs[i] != nil {
-			return nil, errs[i]
-		}
 		// Every local user asked about is answered, with no devices when they have none (a bot,
 		// an account never signed in on a device), as a Matrix server does. Left out, the
 		// client's engine counted them as still being looked up and held every encrypted send
@@ -371,14 +362,16 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 	return out, nil
 }
 
-// keyQueryConcurrency is how many users' devices one keys query reads at once.
-const keyQueryConcurrency = 16
-
 // ClaimKeys atomically consumes one one-time (or fallback) key per requested device,
 // forwarding to other instances for their users.
 func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[string]map[string]string) (*ClaimKeysOutput, error) {
 	out := &ClaimKeysOutput{OneTimeKeys: map[string]map[string]json.RawMessage{}}
 	remote := map[string]map[string]map[string]string{}
+	type claim struct {
+		userKey, deviceKey string
+		userID, deviceID   int64
+	}
+	var local []claim
 	for userIDStr, byDevice := range req {
 		idPart, server := splitMatrixUserID(userIDStr)
 		if s.isRemoteServer(server) {
@@ -392,41 +385,60 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 		if err != nil {
 			continue
 		}
-		claimed := map[string]json.RawMessage{}
 		for deviceIDStr := range byDevice {
-			deviceID, err := id.Parse(deviceIDStr)
-			if err != nil {
-				continue
+			if deviceID, err := id.Parse(deviceIDStr); err == nil {
+				local = append(local, claim{userIDStr, deviceIDStr, userID, deviceID})
 			}
-			key, err := s.repo.TakeOneTimeKey(ctx, userID, deviceID)
-			if err != nil {
-				return nil, err
-			}
-			if key == nil {
-				continue
-			}
-			encoded, err := json.Marshal(map[string]json.RawMessage{
-				key.KeyID: json.RawMessage(key.KeyJSON),
-			})
-			if err != nil {
-				logger.Err("devices", err, map[string]any{"user_id": userID, "device_id": deviceID, "step": "marshal_claimed_key"})
-				continue
-			}
-			claimed[deviceIDStr] = encoded
-		}
-		if len(claimed) > 0 {
-			out.OneTimeKeys[userIDStr] = claimed
 		}
 	}
-	timing.Mark(ctx, "claim_local")
-	for domain, sub := range remote {
-		res, err := s.router.ClaimRemote(ctx, domain, requesterID, sub)
+
+	// Taking a key is a lightweight transaction, which crosses regions however the rest of the
+	// database is read. One after another, a share to fifty new devices took seven seconds.
+	// Every device's pool is its own partition, so these do not contend with each other.
+	taken := make([]*OneTimeKey, len(local))
+	if err := Concurrently(len(local), func(i int) error {
+		key, err := s.repo.TakeOneTimeKey(ctx, local[i].userID, local[i].deviceID)
+		taken[i] = key
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	for i, c := range local {
+		key := taken[i]
+		if key == nil {
+			continue
+		}
+		encoded, err := json.Marshal(map[string]json.RawMessage{
+			key.KeyID: json.RawMessage(key.KeyJSON),
+		})
 		if err != nil {
-			logger.Err("devices", err, map[string]any{"federation_peer": domain, "op": "keys/claim"})
+			logger.Err("devices", err, map[string]any{"user_id": c.userID, "device_id": c.deviceID, "step": "marshal_claimed_key"})
+			continue
+		}
+		if out.OneTimeKeys[c.userKey] == nil {
+			out.OneTimeKeys[c.userKey] = map[string]json.RawMessage{}
+		}
+		out.OneTimeKeys[c.userKey][c.deviceKey] = encoded
+	}
+	timing.Mark(ctx, "claim_local")
+
+	domains := domainsOf(remote)
+	answers := make([]*ClaimKeysOutput, len(domains))
+	_ = Concurrently(len(domains), func(i int) error {
+		res, err := s.router.ClaimRemote(ctx, domains[i], requesterID, remote[domains[i]])
+		if err != nil {
+			logger.Err("devices", err, map[string]any{"federation_peer": domains[i], "op": "keys/claim"})
+			return nil // one instance being down leaves only its own users without a key
+		}
+		answers[i] = res
+		return nil
+	})
+	for i, res := range answers {
+		if res == nil {
 			continue
 		}
 		for k, v := range res.OneTimeKeys {
-			if _, asked := sub[k]; !asked {
+			if _, asked := remote[domains[i]][k]; !asked {
 				continue
 			}
 			out.OneTimeKeys[k] = v
@@ -434,6 +446,14 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 	}
 	timing.Mark(ctx, "claim_remote")
 	return out, nil
+}
+
+func domainsOf[T any](m map[string]T) []string {
+	out := make([]string, 0, len(m))
+	for domain := range m {
+		out = append(out, domain)
+	}
+	return out
 }
 
 // SendToDevice fans a set of to-device messages out to storage (for offline delivery)
@@ -469,11 +489,13 @@ func (s *Service) SendToDevice(ctx context.Context, senderUserID, senderDeviceID
 	}
 	timing.Mark(ctx, "to_device_local")
 	defer timing.Mark(ctx, "to_device_remote")
-	for domain, sub := range remote {
-		if err := s.router.SendToDeviceRemote(ctx, domain, senderUserID, senderDeviceID, eventType, sub); err != nil {
-			logger.Err("devices", err, map[string]any{"federation_peer": domain, "op": "to_device"})
+	domains := domainsOf(remote)
+	_ = Concurrently(len(domains), func(i int) error {
+		if err := s.router.SendToDeviceRemote(ctx, domains[i], senderUserID, senderDeviceID, eventType, remote[domains[i]]); err != nil {
+			logger.Err("devices", err, map[string]any{"federation_peer": domains[i], "op": "to_device"})
 		}
-	}
+		return nil
+	})
 	return nil
 }
 
@@ -503,24 +525,39 @@ func (s *Service) deliverLocal(ctx context.Context, senderUserID, senderDeviceID
 	}
 	var toPush []livePush
 
+	type recipient struct {
+		userID   int64
+		byDevice map[string]json.RawMessage
+		allowed  bool
+	}
+	recipients := make([]recipient, 0, len(messages))
 	for userIDStr, byDevice := range messages {
 		idPart, _ := splitMatrixUserID(userIDStr)
-		userID, err := id.Parse(idPart)
-		if err != nil {
+		if userID, err := id.Parse(idPart); err == nil {
+			recipients = append(recipients, recipient{userID: userID, byDevice: byDevice})
+		}
+	}
+	// To-device traffic reaches only people the sender may exchange keys with (a shared
+	// room; no block), the gate the key endpoints apply - otherwise any account could push
+	// arbitrary events to every device of anyone.
+	if err := Concurrently(len(recipients), func(i int) error {
+		r := &recipients[i]
+		if r.userID == senderUserID || s.reach == nil {
+			r.allowed = true
+			return nil
+		}
+		ok, err := s.reach.CanExchangeKeys(ctx, senderUserID, r.userID)
+		r.allowed = ok && err == nil
+		return err
+	}); err != nil {
+		return err
+	}
+
+	for _, r := range recipients {
+		if !r.allowed {
 			continue
 		}
-		// To-device traffic reaches only people the sender may exchange keys with (a
-		// shared room; no block), the gate the key endpoints apply - otherwise any account
-		// could push arbitrary events to every device of anyone.
-		if userID != senderUserID && s.reach != nil {
-			ok, rerr := s.reach.CanExchangeKeys(ctx, senderUserID, userID)
-			if rerr != nil {
-				return rerr
-			}
-			if !ok {
-				continue
-			}
-		}
+		userID, byDevice := r.userID, r.byDevice
 		deviceIDStrs := make([]string, 0, len(byDevice))
 		for k := range byDevice {
 			deviceIDStrs = append(deviceIDStrs, k)

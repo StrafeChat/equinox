@@ -166,6 +166,15 @@ func (c *relationshipChecker) CanExchangeKeys(ctx context.Context, userA, userB 
 	return false, nil
 }
 
+// IsBot implements devices.RelationshipChecker.
+func (c *relationshipChecker) IsBot(ctx context.Context, userID int64) (bool, error) {
+	if c.users == nil {
+		return false, nil
+	}
+	u, err := c.users.GetByID(ctx, userID)
+	return u != nil && u.Bot, err
+}
+
 func SetupDevicesRoutes(d Deps) {
 	userRepo := auth.NewCachedUserRepository(auth.NewUserRepository(d.Scylla), d.Redis, d.Config)
 	sessionRepo := auth.NewCachedSessionRepository(auth.NewSessionRepository(d.Scylla), d.Redis, d.Config)

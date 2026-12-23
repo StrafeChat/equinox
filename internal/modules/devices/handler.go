@@ -19,6 +19,8 @@ import (
 // alongside rate limiting, not a replacement for it (see routes/devices.go).
 type RelationshipChecker interface {
 	CanExchangeKeys(ctx context.Context, userA, userB int64) (bool, error)
+	// IsBot reports whether a user is a bot, whose reachability comes and goes with a call.
+	IsBot(ctx context.Context, userID int64) (bool, error)
 }
 
 type Handler struct {
@@ -209,7 +211,40 @@ func (h *Handler) QueryKeys(c fiber.Ctx) error {
 		logger.Err("devices", err, map[string]any{"user_id": user.ID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
+	h.answerRefused(c.Context(), in.DeviceKeys, out)
 	return c.JSON(out)
+}
+
+// answerRefused gives everyone asked about who got no answer an empty one. The client's
+// engine holds an encrypted send for five seconds per person it is still waiting to hear
+// about, on every send, so one member who blocked the sender (dropped by the gate here, or by
+// their own instance) slowed the whole room down. A local id nobody has is answered the same
+// way, so an empty answer says nothing about who exists.
+//
+// Two are still left out. An unreachable instance is named in failures, and the engine keeps
+// the devices it knows there. And a bot, which is refused only until its call is known here:
+// an empty answer would make the client forget the device it is about to send a call key to.
+func (h *Handler) answerRefused(ctx context.Context, asked map[string][]string, out *QueryKeysOutput) {
+	for userIDStr := range asked {
+		if _, ok := out.DeviceKeys[userIDStr]; ok {
+			continue
+		}
+		if _, server := splitMatrixUserID(userIDStr); server != "" {
+			if _, down := out.Failures[server]; down {
+				continue
+			}
+		}
+		targetID, ok := h.localIDFor(ctx, userIDStr)
+		if !ok {
+			continue // not known here, or the lookup failed: say nothing rather than "no devices"
+		}
+		if h.rel != nil {
+			if bot, err := h.rel.IsBot(ctx, targetID); err != nil || bot {
+				continue
+			}
+		}
+		out.DeviceKeys[userIDStr] = map[string]json.RawMessage{}
+	}
 }
 
 // ClaimKeys atomically consumes one-time keys for the requested devices. POST /devices/keys/claim
@@ -245,27 +280,35 @@ func (h *Handler) ClaimKeys(c fiber.Ctx) error {
 }
 
 // filterReachable drops any requested user the caller doesn't already share a room with.
-// Silent-drop (not an error) matches Matrix's own /keys/query "failures" convention -
-// an unreachable user just doesn't appear in the result, same as one that doesn't exist.
+// Silent-drop, not an error: an unreachable user is treated the same as one that doesn't
+// exist (for a query, see answerRefused).
 // Defense in depth alongside rate limiting (routes/devices.go), not a replacement for it:
 // this stops cheap platform-wide enumeration, not a determined attacker with a shared room.
 func (h *Handler) filterReachable(ctx context.Context, callerID int64, req map[string][]string) (map[string][]string, error) {
-	out := make(map[string][]string, len(req))
-	for userIDStr, deviceIDs := range req {
-		targetID, ok := h.localIDFor(ctx, userIDStr)
+	asked := make([]string, 0, len(req))
+	for userIDStr := range req {
+		asked = append(asked, userIDStr)
+	}
+	reachable := make([]bool, len(asked))
+	if err := Concurrently(len(asked), func(i int) error {
+		targetID, ok := h.localIDFor(ctx, asked[i])
 		if !ok {
-			continue
+			return nil
 		}
 		if targetID == callerID || h.rel == nil {
-			out[userIDStr] = deviceIDs
-			continue
+			reachable[i] = true
+			return nil
 		}
 		ok, err := h.rel.CanExchangeKeys(ctx, callerID, targetID)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			out[userIDStr] = deviceIDs
+		reachable[i] = ok && err == nil
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(req))
+	for i, userIDStr := range asked {
+		if reachable[i] {
+			out[userIDStr] = req[userIDStr]
 		}
 	}
 	return out, nil
