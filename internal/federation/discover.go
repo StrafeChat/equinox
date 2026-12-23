@@ -29,6 +29,8 @@ import (
 type DirectorySource interface {
 	// SharedListings is what this instance tells a peer it lists.
 	SharedListings(ctx context.Context) ([]discover.RemoteListing, error)
+	// SharedBots is the same for bots.
+	SharedBots(ctx context.Context) ([]discover.RemoteBot, error)
 	// SharesSpace reports whether a space hosted here is listed and shared, which is what
 	// lets a peer's user join it without an invite.
 	SharesSpace(ctx context.Context, spaceID int64) (bool, error)
@@ -36,9 +38,25 @@ type DirectorySource interface {
 
 func (s *Service) SetDirectory(d DirectorySource) { s.directory = d }
 
-// DirectoryReply: GET /discover - the spaces this instance lists and shares.
+// DirectoryReply: GET /discover - the spaces and bots this instance lists and shares. An
+// instance that predates sharing bots sends none, and ignores ours.
 type DirectoryReply struct {
 	Spaces []DirectorySpace `json:"spaces"`
+	Bots   []DirectoryBot   `json:"bots,omitempty"`
+}
+
+// DirectoryBot is a bot's card. Ids are the serving instance's own.
+type DirectoryBot struct {
+	ApplicationID string   `json:"application_id"`
+	BotID         string   `json:"bot_id"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description,omitempty"`
+	Icon          string   `json:"icon,omitempty"`
+	Username      string   `json:"username"`
+	DisplayName   string   `json:"display_name,omitempty"`
+	Avatar        string   `json:"avatar,omitempty"`
+	Tagline       string   `json:"tagline,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
 }
 
 // DirectorySpace is one card. Ids are the serving instance's own.
@@ -86,6 +104,25 @@ func (h *Handler) Directory(c fiber.Ctx) error {
 			Tags:        l.Tags,
 			MemberCount: l.MemberCount,
 			OnlineCount: l.OnlineCount,
+		})
+	}
+	bots, err := h.svc.directory.SharedBots(c.Context())
+	if err != nil {
+		return fail(c, err, map[string]any{"stage": "directory"})
+	}
+	for i := range bots {
+		b := bots[i]
+		reply.Bots = append(reply.Bots, DirectoryBot{
+			ApplicationID: id.Format(b.ApplicationID),
+			BotID:         id.Format(b.BotID),
+			Name:          b.Name,
+			Description:   b.Description,
+			Icon:          b.Icon,
+			Username:      b.Username,
+			DisplayName:   b.DisplayName,
+			Avatar:        b.Avatar,
+			Tagline:       b.Tagline,
+			Tags:          b.Tags,
 		})
 	}
 	return c.JSON(reply)
@@ -183,7 +220,7 @@ func (s *Service) PeerDomains(ctx context.Context) []string {
 }
 
 // FetchDirectory asks one peer what it lists.
-func (s *Service) FetchDirectory(ctx context.Context, domain string) ([]discover.RemoteListing, error) {
+func (s *Service) FetchDirectory(ctx context.Context, domain string) (*discover.RemoteDirectory, error) {
 	var reply DirectoryReply
 	if _, err := s.client.Do(ctx, domain, http.MethodGet, "/discover", nil, &reply); err != nil {
 		return nil, err
@@ -209,7 +246,30 @@ func (s *Service) FetchDirectory(ctx context.Context, domain string) ([]discover
 			FetchedAt:   time.Now().UTC(),
 		})
 	}
-	return out, nil
+	bots := make([]discover.RemoteBot, 0, len(reply.Bots))
+	for _, b := range reply.Bots {
+		appID, err := id.Parse(b.ApplicationID)
+		if err != nil {
+			continue
+		}
+		botID, err := id.Parse(b.BotID)
+		if err != nil {
+			continue
+		}
+		bots = append(bots, discover.RemoteBot{
+			ApplicationID: appID,
+			BotID:         botID,
+			Name:          b.Name,
+			Description:   b.Description,
+			Icon:          httpURLOnly(b.Icon),
+			Username:      b.Username,
+			DisplayName:   b.DisplayName,
+			Avatar:        httpURLOnly(b.Avatar),
+			Tagline:       b.Tagline,
+			Tags:          b.Tags,
+		})
+	}
+	return &discover.RemoteDirectory{Spaces: out, Bots: bots}, nil
 }
 
 // JoinListedSpace joins a space `domain` lists publicly, on behalf of a local user, and

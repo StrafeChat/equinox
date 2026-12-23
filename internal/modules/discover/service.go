@@ -308,11 +308,15 @@ func (s *Service) Directory(ctx context.Context, kind, query string) ([]Entry, e
 	if err != nil {
 		return nil, err
 	}
-	// Spaces listed by the instances we federate with sit on the same page, sorted in with
-	// ours. They are never part of `approved`, which is what this instance shares onward -
+	// Spaces and bots listed by the instances we federate with sit on the same page, sorted in
+	// with ours. They are never part of `approved`, which is what this instance shares onward -
 	// a directory must not re-publish its neighbours' listings.
-	if kind == KindSpace {
-		if remote := s.remoteEntries(ctx); len(remote) > 0 {
+	if kind == KindSpace || kind == KindBot {
+		remote := s.remoteBotEntries
+		if kind == KindSpace {
+			remote = s.remoteEntries
+		}
+		if remote := remote(ctx); len(remote) > 0 {
 			entries = append(append([]Entry{}, entries...), remote...)
 			sort.SliceStable(entries, func(i, j int) bool {
 				a, b := entries[i], entries[j]

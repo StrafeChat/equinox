@@ -598,9 +598,12 @@ type manageEmoji struct {
 	Emoji string `json:"emoji"`
 }
 
-// bot.install: a bot of the asking instance, added as the member who consented there.
+// bot.install: a bot added as the member who consented on the asking instance. Usually that
+// instance's own bot; one of another instance (this one included) comes with Application, the
+// id its home knows the application by, and its home vouches for it instead (bots.go).
 type manageBotInstall struct {
 	Bot             Profile `json:"bot"`
+	Application     string  `json:"application,omitempty"`
 	Permissions     int64   `json:"permissions"`
 	PermissionsFull string  `json:"permissions_full,omitempty"` // perm_wire.go
 }
@@ -931,7 +934,8 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		return nil, s.voice.Moderate(ctx, actor, spaceID, target, voice.ModerateInput{Mute: p.Mute, Deaf: p.Deaf, RoomID: p.Room})
 	case "bot.install", "member.add":
 		// The subject must be the asking instance's own user, like the actor: no instance
-		// installs another's bot or speaks for another's users.
+		// speaks for another's users. Another instance's bot is taken on its home's word, never
+		// the asker's.
 		var subject Profile
 		var perms int64
 		if op == "bot.install" {
@@ -947,6 +951,17 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			perms = in.Resolve(0)
 			if !subject.Bot {
 				return nil, spaces.ErrInvalidBot
+			}
+			if _, home, err := ParseFID(subject.FID); err == nil && home != actor.HomeDomain && p.Application != "" {
+				appID, err := id.Parse(p.Application)
+				if err != nil {
+					return nil, errBadParams
+				}
+				granted, err := s.InstallForeignBot(ctx, actor.ID, spaceID, home, appID, perms)
+				if err != nil {
+					return nil, err
+				}
+				return manageGranted{Granted: granted}, nil
 			}
 		} else {
 			var p manageMemberAdd
@@ -1850,10 +1865,18 @@ func (s *Service) RemoteDeleteEmoji(ctx context.Context, origin string, spaceID 
 
 // ---- sync ---------------------------------------------------------------------------------
 
-func (s *Service) RemoteInstallBot(ctx context.Context, origin string, spaceID int64, user, bot *auth.User, perms int64) (int64, error) {
+func (s *Service) RemoteInstallBot(ctx context.Context, origin string, spaceID int64, user, bot *auth.User, appID, perms int64) (int64, error) {
 	var out manageGranted
 	n, full := permToWire(permissions.Full(perms & permissions.AllSpace))
-	if err := s.manage(ctx, origin, spaceID, user, "bot.install", manageBotInstall{Bot: s.ProfileOf(bot), Permissions: n, PermissionsFull: full}, &out); err != nil {
+	in := manageBotInstall{Bot: s.ProfileOf(bot), Permissions: n, PermissionsFull: full}
+	if bot.IsRemote() {
+		in.Application = id.Format(appID)
+	}
+	if err := s.manage(ctx, origin, spaceID, user, "bot.install", in, &out); err != nil {
+		var oe *spaces.OriginError
+		if bot.IsRemote() && errors.As(err, &oe) && oe.Message == errForeignUser.Error() {
+			return 0, errBotOriginTooOld
+		}
 		return 0, err
 	}
 	return out.Granted, nil

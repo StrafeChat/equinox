@@ -10,6 +10,8 @@ import (
 // them. A listing is per instance - a space is listed on the instance that hosts it, a
 // bot on the instance its application lives on - and adds nothing the space or bot does
 // not already show except the blurb (tagline) and tags written for the directory.
+// Approved listings are also shown by the instances this one federates with, unless their
+// managers opted out (federation.go).
 
 const (
 	KindSpace = "space"
@@ -107,8 +109,31 @@ type RemoteListing struct {
 	FetchedAt   time.Time `db:"fetched_at" json:"fetched_at"`
 }
 
-// MaxRemotePerPeer caps what one instance can put on this one's Discover page, so a peer
-// cannot crowd out everything else by listing thousands of spaces.
+// RemoteBot is a bot another instance lists, as last fetched from it. Ids are that
+// instance's own.
+type RemoteBot struct {
+	Domain        string    `db:"domain"`
+	ApplicationID int64     `db:"application_id"`
+	BotID         int64     `db:"bot_id"`
+	Name          string    `db:"name"`
+	Description   string    `db:"description"`
+	Icon          string    `db:"icon"`
+	Username      string    `db:"username"`
+	DisplayName   string    `db:"display_name"`
+	Avatar        string    `db:"avatar"`
+	Tagline       string    `db:"tagline"`
+	Tags          []string  `db:"tags"`
+	FetchedAt     time.Time `db:"fetched_at"`
+}
+
+// RemoteDirectory is everything one instance shares.
+type RemoteDirectory struct {
+	Spaces []RemoteListing
+	Bots   []RemoteBot
+}
+
+// MaxRemotePerPeer caps what one instance can put on this one's Discover page, per kind, so a
+// peer cannot crowd out everything else by listing thousands of spaces.
 const MaxRemotePerPeer = 100
 
 // UserRef names a person on a card or in the review queue.
@@ -134,8 +159,10 @@ type SpaceCard struct {
 	OnlineCount  int    `json:"online_count"`
 }
 
-// BotCard is a listed bot: its application's public face and the bot account.
+// BotCard is a listed bot: its application's public face and the bot account. OriginDomain is
+// set for a bot another instance lists; the ids are then that instance's.
 type BotCard struct {
+	OriginDomain  string   `json:"origin_domain,omitempty"`
 	ApplicationID string   `json:"application_id"`
 	Name          string   `json:"name"`
 	Description   string   `json:"description,omitempty"`

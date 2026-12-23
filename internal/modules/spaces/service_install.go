@@ -121,6 +121,35 @@ func (s *Service) ListSpaceSummaries(ctx context.Context, userID int64) ([]Space
 	return out, nil
 }
 
+// CanInstallBots is canInstallBots for callers that only need the answer.
+func (s *Service) CanInstallBots(ctx context.Context, actorID, spaceID int64) error {
+	_, _, err := s.canInstallBots(ctx, actorID, spaceID)
+	return err
+}
+
+// InstallRemoteBot adds a bot of another instance, as someone here who consented on this
+// instance: bot is its shadow here, appID its application's id at its home. Whoever hosts the
+// space asks the bot's home to vouch for it before the install a local bot gets.
+func (s *Service) InstallRemoteBot(ctx context.Context, actorID, spaceID int64, bot *auth.User, appID, perms int64) (int64, error) {
+	if s.fed == nil {
+		return 0, ErrFederationOff
+	}
+	if bot == nil || !bot.Bot || !bot.IsRemote() {
+		return 0, ErrInvalidBot
+	}
+	if err := s.CanInstallBots(ctx, actorID, spaceID); err != nil {
+		return 0, err
+	}
+	origin, actor, err := s.remoteSpace(ctx, actorID, spaceID)
+	if err != nil {
+		return 0, err
+	}
+	if origin != "" {
+		return s.fed.RemoteInstallBot(ctx, origin, spaceID, actor, bot, appID, perms)
+	}
+	return s.fed.InstallForeignBot(ctx, actorID, spaceID, bot.HomeDomain, appID, perms)
+}
+
 // InstallBot adds botUserID to the space with a role carrying `permissions` (masked to what
 // the actor may grant - never more than they hold themselves), and returns the bits that
 // were actually granted. Already a member: nothing changes and 0 is returned, matching a
@@ -138,12 +167,12 @@ func (s *Service) InstallBot(ctx context.Context, actorID, spaceID, botUserID, p
 	} else if origin != "" {
 		// A space hosted elsewhere: its origin adds the bot as this member, with every
 		// check a local install gets, and what it relays back builds the member and the
-		// managed role here. Only a bot of this instance can be offered - the consent
-		// screen is its home's, like the member's.
+		// managed role here. This path is for a bot of this instance, which its consent
+		// screen vouched for; another instance's goes through InstallRemoteBot.
 		if bot.IsRemote() {
 			return 0, ErrInvalidBot
 		}
-		return s.fed.RemoteInstallBot(ctx, origin, spaceID, actor, bot, perms)
+		return s.fed.RemoteInstallBot(ctx, origin, spaceID, actor, bot, 0, perms)
 	}
 	sp, grantable, err := s.canInstallBots(ctx, actorID, spaceID)
 	if err != nil {

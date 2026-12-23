@@ -9,6 +9,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/safego"
 )
@@ -29,8 +30,8 @@ import (
 type Federator interface {
 	// PeerDomains is every instance this one may talk to right now.
 	PeerDomains(ctx context.Context) []string
-	// FetchDirectory asks one peer for the spaces it lists.
-	FetchDirectory(ctx context.Context, domain string) ([]RemoteListing, error)
+	// FetchDirectory asks one peer for the spaces and bots it lists.
+	FetchDirectory(ctx context.Context, domain string) (*RemoteDirectory, error)
 	// JoinListedSpace adds a local user to a space that `domain` lists publicly, building
 	// (or extending) this instance's mirror of it from the answer.
 	JoinListedSpace(ctx context.Context, domain string, originSpaceID, userID int64) (*spaces.Space, error)
@@ -43,9 +44,47 @@ func (s *Service) FederationEnabled() bool {
 	return s.cfg != nil && s.cfg.Flags.DiscoverFederation && s.fed != nil
 }
 
+// SharedBots is SharedListings for bots: approved, still public, and left shared by their
+// developer. Someone on a peer adds one through their own instance (federation/bots.go).
+func (s *Service) SharedBots(ctx context.Context) ([]RemoteBot, error) {
+	if !s.FederationEnabled() {
+		return []RemoteBot{}, nil
+	}
+	entries, err := s.approved(ctx, KindBot)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RemoteBot, 0, len(entries))
+	for i := range entries {
+		e := entries[i]
+		if !e.Listing.Federated() || e.Bot == nil || e.Bot.Bot == nil {
+			continue
+		}
+		botID, err := id.Parse(e.Bot.Bot.ID)
+		if err != nil {
+			continue
+		}
+		out = append(out, RemoteBot{
+			ApplicationID: e.Listing.ID,
+			BotID:         botID,
+			Name:          e.Bot.Name,
+			Description:   e.Bot.Description,
+			Icon:          e.Bot.Icon,
+			Username:      e.Bot.Bot.Username,
+			DisplayName:   e.Bot.Bot.DisplayName,
+			Avatar:        e.Bot.Bot.Avatar,
+			Tagline:       e.Tagline,
+			Tags:          e.Tags,
+		})
+		if len(out) >= MaxRemotePerPeer {
+			break
+		}
+	}
+	return out, nil
+}
+
 // SharedListings is what this instance tells a peer it lists: every approved space whose
-// managers left it shared. Bots are never shared - installing one is an OAuth flow on the
-// instance the application lives on, which is not something another instance can offer.
+// managers left it shared.
 func (s *Service) SharedListings(ctx context.Context) ([]RemoteListing, error) {
 	if !s.FederationEnabled() {
 		return []RemoteListing{}, nil
@@ -100,17 +139,32 @@ func (s *Service) RefreshRemote(ctx context.Context) {
 	}
 	for _, domain := range s.fed.PeerDomains(ctx) {
 		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		listings, err := s.fed.FetchDirectory(pctx, domain)
+		dir, err := s.fed.FetchDirectory(pctx, domain)
 		cancel()
 		if err != nil {
 			// Keep what we had: a peer that is briefly down should not empty its shelf.
 			logger.Warn("discover", "directory from %s: %v (keeping the last copy)", domain, err)
 			continue
 		}
+		listings, bots := dir.Spaces, dir.Bots
 		if len(listings) > MaxRemotePerPeer {
 			listings = listings[:MaxRemotePerPeer]
 		}
+		if len(bots) > MaxRemotePerPeer {
+			bots = bots[:MaxRemotePerPeer]
+		}
 		now := time.Now().UTC()
+		for i := range bots {
+			b := &bots[i]
+			b.Domain = domain
+			b.FetchedAt = now
+			b.Name = clampLine(b.Name, applications.MaxName)
+			b.Description = clampLine(b.Description, applications.MaxDescription)
+			b.Username = clampLine(b.Username, 32)
+			b.DisplayName = clampLine(b.DisplayName, 32)
+			b.Tagline = clampLine(b.Tagline, MaxTagline)
+			b.Tags = clampTags(b.Tags)
+		}
 		for i := range listings {
 			listings[i].Domain = domain
 			listings[i].FetchedAt = now
@@ -119,7 +173,7 @@ func (s *Service) RefreshRemote(ctx context.Context) {
 			listings[i].Description = clampLine(listings[i].Description, 1000)
 			listings[i].Tags = clampTags(listings[i].Tags)
 		}
-		if err := s.repo.ReplaceRemote(ctx, domain, listings); err != nil {
+		if err := s.repo.ReplaceRemote(ctx, domain, RemoteDirectory{Spaces: listings, Bots: bots}); err != nil {
 			logger.Err("discover", err, map[string]any{"stage": "store_remote", "peer": domain})
 		}
 	}
@@ -212,6 +266,48 @@ func (s *Service) remoteEntries(ctx context.Context) []Entry {
 				Description:  r.Description,
 				MemberCount:  r.MemberCount,
 				OnlineCount:  r.OnlineCount,
+			},
+		})
+	}
+	return out
+}
+
+// remoteBotEntries is remoteEntries for bots.
+func (s *Service) remoteBotEntries(ctx context.Context) []Entry {
+	if !s.FederationEnabled() {
+		return nil
+	}
+	rows, err := s.repo.ListRemoteBots(ctx)
+	if err != nil {
+		logger.Err("discover", err, map[string]any{"stage": "list_remote_bots"})
+		return nil
+	}
+	allowed := map[string]bool{}
+	for _, d := range s.fed.PeerDomains(ctx) {
+		allowed[d] = true
+	}
+	out := make([]Entry, 0, len(rows))
+	for i := range rows {
+		r := rows[i]
+		if !allowed[r.Domain] {
+			continue
+		}
+		out = append(out, Entry{
+			Listing: Listing{
+				Kind:     KindBot,
+				ID:       r.ApplicationID,
+				Status:   StatusApproved,
+				Federate: true,
+				Tagline:  r.Tagline,
+				Tags:     append([]string{}, r.Tags...),
+			},
+			Bot: &BotCard{
+				OriginDomain:  r.Domain,
+				ApplicationID: id.Format(r.ApplicationID),
+				Name:          r.Name,
+				Description:   r.Description,
+				Icon:          r.Icon,
+				Bot:           &UserRef{ID: id.Format(r.BotID), Username: r.Username, DisplayName: r.DisplayName, Avatar: r.Avatar, Bot: true},
 			},
 		})
 	}

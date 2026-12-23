@@ -17,6 +17,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/devices"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
@@ -55,6 +56,8 @@ type Service struct {
 	// directory is the Discover module (SetDirectory): what this instance lists, and
 	// whether a given space may be joined from a peer's directory page. nil until wired.
 	directory DirectorySource
+	// apps is the application store: which bots of this instance a peer may add (bots.go).
+	apps applications.Repository
 	// announce is the announcements module (SetAnnouncements); nil until wired.
 	announce Announcements
 
@@ -132,6 +135,7 @@ func newService(cfg *config.Config, session gocqlx.Session, rdb *redis.Client, s
 		devSvc:    devSvc,
 		relSvc:    relSvc,
 		spaceSvc:  spaceSvc,
+		apps:      applications.NewRepository(session),
 		outQueues: map[string]chan func(){},
 		outboxes:  map[string]*peerOutbox{},
 		failing:   map[string]bool{},

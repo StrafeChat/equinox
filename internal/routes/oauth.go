@@ -30,10 +30,11 @@ func SetupOAuthRoutes(d Deps) {
 		// A bot installed into a space hosted here must reach the mirrors, and a bot of
 		// this instance installed into a space hosted elsewhere goes through its origin.
 		spaceSvc.SetFederator(d.Federation)
+		svc.SetRemoteApps(d.Federation)
 	}
 	svc.SetInstaller(spaceSvc)
 
-	h := oauth.NewHandler(svc)
+	h := oauth.NewHandler(svc, d.Config.Federation.Domain)
 
 	// So the auth middleware can accept an OAuth2 access token as a Bearer credential.
 	middleware.SetOAuthResolver(svc.ResolveToken)
@@ -43,8 +44,9 @@ func SetupOAuthRoutes(d Deps) {
 	tokenLimiter := securityLimiter("oauth_token", 20, time.Minute, clientKey)
 
 	// Consent is a person's: a bot with Manage Space must not be able to install other bots.
-	d.App.Get("/oauth2/authorize/info", requireAuth, noBots, h.Info)
-	d.App.Post("/oauth2/authorize", requireAuth, noBots, h.Authorize)
+	// Limited because a client_id may name another instance, which this one then calls.
+	d.App.Get("/oauth2/authorize/info", requireAuth, noBots, perUserLimiter(60, time.Minute), h.Info)
+	d.App.Post("/oauth2/authorize", requireAuth, noBots, perUserLimiter(30, time.Minute), h.Authorize)
 	d.App.Post("/oauth2/token", tokenLimiter, h.Token)
 	d.App.Post("/oauth2/token/revoke", tokenLimiter, h.Revoke)
 	// Any OAuth2 token may ask what it is.

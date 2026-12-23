@@ -19,9 +19,13 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 )
 
-type Handler struct{ svc *Service }
+type Handler struct {
+	svc *Service
+	// domain is this instance's federation domain, "" when it does not federate.
+	domain string
+}
 
-func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
+func NewHandler(svc *Service, domain string) *Handler { return &Handler{svc: svc, domain: domain} }
 
 // oauthError maps a service error to the RFC 6749 error shape. Errors from the spaces
 // module (a bot install the user may not perform) come back as access_denied with the
@@ -53,7 +57,7 @@ func oauthError(c fiber.Ctx, err error) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "unsupported_grant_type"})
 	case errors.Is(err, ErrNoBot):
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid_scope", "error_description": err.Error()})
-	case errors.Is(err, ErrNoSpace), errors.Is(err, ErrInvalidBody), errors.Is(err, spaces.ErrInvalidBot):
+	case errors.Is(err, ErrNoSpace), errors.Is(err, ErrRemoteBotOnly), errors.Is(err, ErrInvalidBody), errors.Is(err, spaces.ErrInvalidBot):
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid_request", "error_description": err.Error()})
 	case errors.Is(err, ErrBotPrivate), errors.Is(err, spaces.ErrMissingPerm), errors.Is(err, spaces.ErrNotMember),
 		errors.Is(err, spaces.ErrBanned), errors.Is(err, spaces.ErrPermissionEscalation):
@@ -102,17 +106,22 @@ func (h *Handler) Info(c fiber.Ctx) error {
 	if c.Query("response_type") != "code" {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "unsupported_response_type"})
 	}
-	clientID, err := id.Parse(c.Query("client_id"))
+	client, err := ParseClientRef(c.Query("client_id"), h.domain)
 	if err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid_client"})
 	}
-	view, err := h.svc.AuthorizeInfo(c.Context(), user.ID, clientID, c.Query("redirect_uri"), c.Query("scope"), parsePermissions(c.Query("permissions")))
+	view, err := h.svc.AuthorizeInfo(c.Context(), user.ID, client, c.Query("redirect_uri"), c.Query("scope"), parsePermissions(c.Query("permissions")))
 	if err != nil {
 		return oauthError(c, err)
 	}
 	out := fiber.Map{
 		"application": applications.PublicJSON(view.App, view.Bot),
 		"scopes":      view.Scopes,
+	}
+	if view.Domain != "" {
+		// Lives on another instance, which will receive what the bot can see: the consent
+		// screen says so.
+		out["home_domain"] = view.Domain
 	}
 	if view.Bot != nil {
 		out["bot"] = botPublic(view.Bot)
@@ -172,11 +181,11 @@ func (h *Handler) Authorize(c fiber.Ctx) error {
 	if in.ResponseType != "code" {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "unsupported_response_type"})
 	}
-	clientID, err := id.Parse(in.ClientID)
+	client, err := ParseClientRef(in.ClientID, h.domain)
 	if err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid_client"})
 	}
-	res, err := h.svc.Authorize(c.Context(), user.ID, clientID, in.RedirectURI, in.Scope, int64(in.SpaceID), in.Permissions.Resolve(0), in.CodeChallenge, in.CodeChallengeMethod)
+	res, err := h.svc.Authorize(c.Context(), user.ID, client, in.RedirectURI, in.Scope, int64(in.SpaceID), in.Permissions.Resolve(0), in.CodeChallenge, in.CodeChallengeMethod)
 	if err != nil {
 		return oauthError(c, err)
 	}
@@ -393,11 +402,16 @@ func clientCredentials(c fiber.Ctx, get func(string) string) (int64, string, err
 }
 
 func botPublic(u *auth.User) fiber.Map {
-	return fiber.Map{
+	m := fiber.Map{
 		"id":           id.Format(u.ID),
 		"username":     u.Username,
 		"display_name": u.DisplayName,
 		"avatar":       u.Avatar,
 		"bot":          true,
 	}
+	if u.IsRemote() {
+		m["home_domain"] = u.HomeDomain
+		m["origin_id"] = id.Format(*u.RemoteID)
+	}
+	return m
 }

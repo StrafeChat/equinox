@@ -27,6 +27,16 @@ var remoteListingsTable = table.New(table.Metadata{
 	SortKey: []string{"domain", "space_id"},
 })
 
+var remoteBotsTable = table.New(table.Metadata{
+	Name: "discover_remote_bots",
+	Columns: []string{
+		"bucket", "domain", "application_id", "bot_id", "name", "description", "icon",
+		"username", "display_name", "avatar", "tagline", "tags", "fetched_at",
+	},
+	PartKey: []string{"bucket"},
+	SortKey: []string{"domain", "application_id"},
+})
+
 const remoteBucket = 0
 
 var themesTable = table.New(table.Metadata{
@@ -46,12 +56,14 @@ type Repository interface {
 	List(ctx context.Context, kind string) ([]Listing, error)
 
 	// ReplaceRemote swaps everything known about one peer's directory for what it just
-	// said, in that order: a space it stopped listing disappears here too.
-	ReplaceRemote(ctx context.Context, domain string, listings []RemoteListing) error
+	// said, in that order: a space or bot it stopped listing disappears here too.
+	ReplaceRemote(ctx context.Context, domain string, dir RemoteDirectory) error
 	// DropRemote forgets a peer's directory (it went away, or was blocked).
 	DropRemote(ctx context.Context, domain string) error
 	// ListRemote is every peer listing this instance currently knows.
 	ListRemote(ctx context.Context) ([]RemoteListing, error)
+	// ListRemoteBots is every bot peers list.
+	ListRemoteBots(ctx context.Context) ([]RemoteBot, error)
 	// GetRemote is one peer's listing of one space, for the join path.
 	GetRemote(ctx context.Context, domain string, spaceID int64) (*RemoteListing, error)
 
@@ -89,15 +101,23 @@ func (r *repo) Delete(ctx context.Context, kind string, id int64) error {
 	return r.session.Query(stmt, names).WithContext(ctx).Bind(kind, id).ExecRelease()
 }
 
-func (r *repo) ReplaceRemote(ctx context.Context, domain string, listings []RemoteListing) error {
+func (r *repo) ReplaceRemote(ctx context.Context, domain string, dir RemoteDirectory) error {
 	if err := r.DropRemote(ctx, domain); err != nil {
 		return err
 	}
 	stmt, names := remoteListingsTable.Insert()
-	for i := range listings {
-		l := listings[i]
+	for i := range dir.Spaces {
+		l := dir.Spaces[i]
 		l.Domain = domain
 		if err := r.session.Query(stmt, names).WithContext(ctx).BindStructMap(&l, map[string]interface{}{"bucket": remoteBucket}).ExecRelease(); err != nil {
+			return err
+		}
+	}
+	stmt, names = remoteBotsTable.Insert()
+	for i := range dir.Bots {
+		b := dir.Bots[i]
+		b.Domain = domain
+		if err := r.session.Query(stmt, names).WithContext(ctx).BindStructMap(&b, map[string]interface{}{"bucket": remoteBucket}).ExecRelease(); err != nil {
 			return err
 		}
 	}
@@ -105,11 +125,29 @@ func (r *repo) ReplaceRemote(ctx context.Context, domain string, listings []Remo
 }
 
 func (r *repo) DropRemote(ctx context.Context, domain string) error {
-	q := r.session.Session.Query(
-		"DELETE FROM discover_remote_listings WHERE bucket = ? AND domain = ?", remoteBucket, domain,
-	).WithContext(ctx)
+	for _, stmt := range []string{
+		"DELETE FROM discover_remote_listings WHERE bucket = ? AND domain = ?",
+		"DELETE FROM discover_remote_bots WHERE bucket = ? AND domain = ?",
+	} {
+		q := r.session.Session.Query(stmt, remoteBucket, domain).WithContext(ctx)
+		err := q.Exec()
+		q.Release()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *repo) ListRemoteBots(ctx context.Context) ([]RemoteBot, error) {
+	stmt, names := remoteBotsTable.Select()
+	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Exec()
+	var out []RemoteBot
+	if err := q.Bind(remoteBucket).Select(&out); err != nil && err != gocql.ErrNotFound {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *repo) ListRemote(ctx context.Context) ([]RemoteListing, error) {

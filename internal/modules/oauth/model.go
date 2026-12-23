@@ -41,10 +41,12 @@ var (
 	ErrInvalidRedirect = errors.New("invalid redirect_uri")
 	ErrUnsupported     = errors.New("unsupported_grant_type")
 	// Bot installs.
-	ErrNoBot       = errors.New("this application has no bot")
-	ErrBotPrivate  = errors.New("this bot is private: only the application's owner can add it")
-	ErrNoSpace     = errors.New("choose a space to add the bot to")
-	ErrInvalidBody = errors.New("invalid_request")
+	ErrNoBot      = errors.New("this application has no bot")
+	ErrBotPrivate = errors.New("this bot is private: only the application's owner can add it")
+	ErrNoSpace    = errors.New("choose a space to add the bot to")
+	// An application of another instance (client_id `id@domain`) can only have its bot added.
+	ErrRemoteBotOnly = errors.New("an application on another instance can only be used to add its bot")
+	ErrInvalidBody   = errors.New("invalid_request")
 )
 
 func knownScope(s string) bool {

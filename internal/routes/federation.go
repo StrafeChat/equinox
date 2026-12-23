@@ -90,6 +90,11 @@ func SetupFederationRoutes(d Deps) {
 	// Discover across instances: what this one lists, and joining one of those listings.
 	g.Get("/discover", s2s, h.Directory)
 	g.Post("/spaces/join_listed", s2s, h.SpaceJoinListed)
+	// Bots of this instance added to spaces elsewhere (federation/bots.go). Accepting is what
+	// lets another instance make this one mirror a space, so it is the scarce one.
+	g.Get("/bots/:id", s2s, perPeerLimiter(600, time.Minute), h.BotGet)
+	g.Post("/bots/accept", s2s, perPeerLimiter(120, time.Hour), h.BotAccept)
+	g.Post("/bots/installed", s2s, h.BotInstalled)
 	// Pushed by the origin to every instance mirroring the space.
 	g.Post("/spaces/update", s2s, h.SpaceUpdate)
 	g.Post("/spaces/members", s2s, h.SpaceMembers)

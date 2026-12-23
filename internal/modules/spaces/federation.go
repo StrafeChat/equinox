@@ -112,9 +112,13 @@ type Federator interface {
 	RemoteCreateEmoji(ctx context.Context, origin string, spaceID int64, user *auth.User, emojiID int64, name, url string, animated bool) (*SpaceEmoji, error)
 	RemoteRenameEmoji(ctx context.Context, origin string, spaceID int64, user *auth.User, emojiID int64, name string) (*SpaceEmoji, error)
 	RemoteDeleteEmoji(ctx context.Context, origin string, spaceID int64, user *auth.User, emojiID int64) (*SpaceEmoji, error)
-	// RemoteInstallBot adds a bot of this instance to a space hosted elsewhere, as the
-	// member who consented; RemoteAddMember is the spaces.join scope for such a space.
-	RemoteInstallBot(ctx context.Context, origin string, spaceID int64, user, bot *auth.User, permissions int64) (granted int64, err error)
+	// RemoteInstallBot adds a bot to a space hosted elsewhere, as the member who consented;
+	// appID (the bot's home's id for its application) matters only for a bot of another
+	// instance. RemoteAddMember is the spaces.join scope for such a space.
+	RemoteInstallBot(ctx context.Context, origin string, spaceID int64, user, bot *auth.User, appID, permissions int64) (granted int64, err error)
+	// InstallForeignBot adds a bot of the instance `home` to a space hosted here, once that
+	// instance has vouched for it, and tells it to mirror the space.
+	InstallForeignBot(ctx context.Context, actorID, spaceID int64, home string, appID, permissions int64) (granted int64, err error)
 	RemoteAddMember(ctx context.Context, origin string, spaceID int64, actor, user *auth.User) (added bool, err error)
 	// RemoteBirthdayGreeting asks the origin to wish one of this instance's members a happy
 	// birthday in the space's birthday channel. Their date of birth stays here.
