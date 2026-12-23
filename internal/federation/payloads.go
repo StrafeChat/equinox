@@ -127,6 +127,8 @@ type MessageEvent struct {
 	Snapshot  *messages.Snapshot `json:"snapshot,omitempty"`
 	// Interaction is the command a bot's message answers (commands.go).
 	Interaction *InteractionWire `json:"interaction,omitempty"`
+	// Components are a bot's buttons and menus (messages/components.go), the same everywhere.
+	Components []messages.Component `json:"components,omitempty"`
 }
 
 // WebhookRef is the origin's webhook behind a message: its id there and its name.
@@ -179,7 +181,9 @@ type MessageEdit struct {
 	// Embeds is the message's whole new list ([] for none) on a plaintext edit. An instance
 	// from before embeds leaves it out, which keeps whatever the copy has.
 	Embeds *[]messages.Embed `json:"embeds,omitempty"`
-	Emojis []EmojiRef        `json:"emojis,omitempty"`
+	// Components, by the same rule.
+	Components *[]messages.Component `json:"components,omitempty"`
+	Emojis     []EmojiRef            `json:"emojis,omitempty"`
 	// Flags is the message's flags now (a message was published); absent from older origins.
 	Flags *int `json:"flags,omitempty"`
 }

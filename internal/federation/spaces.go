@@ -278,6 +278,8 @@ type SpaceMessageRequest struct {
 	Reference *ReferenceWire     `json:"reference,omitempty"`
 	// Interaction is the command a bot answers with this message (commands.go).
 	Interaction *InteractionWire `json:"interaction,omitempty"`
+	// Components are a bot member's buttons and menus.
+	Components []messages.Component `json:"components,omitempty"`
 }
 
 // SpaceMessageEditRequest: PATCH /spaces/messages.
@@ -288,8 +290,9 @@ type SpaceMessageEditRequest struct {
 	Ciphertext string     `json:"ciphertext,omitempty"`
 	Plaintext  string     `json:"plaintext,omitempty"`
 	// Embeds, as a local edit's: absent keeps the message's, [] clears them, a list replaces them.
-	Embeds *[]messages.Embed `json:"embeds,omitempty"`
-	Emojis []EmojiRef        `json:"emojis,omitempty"`
+	Embeds     *[]messages.Embed     `json:"embeds,omitempty"`
+	Components *[]messages.Component `json:"components,omitempty"`
+	Emojis     []EmojiRef            `json:"emojis,omitempty"`
 }
 
 // SpaceMessageRequestRef: POST /spaces/messages/delete and /spaces/messages/get.
@@ -1376,9 +1379,9 @@ func (s *Service) CreateRemote(ctx context.Context, origin string, room *rooms.R
 	// The embeds come in their stored form: an attachment:// is already this instance's URL.
 	req := SpaceMessageRequest{
 		Room: ref, User: s.FIDOf(user), Ciphertext: in.Ciphertext, Plaintext: s.textToWire(ctx, in.Plaintext),
-		Emojis:       s.emojiRefs(ctx, withEmbedText(in.Plaintext, in.Embeds.List)),
+		Emojis:       s.emojiRefs(ctx, withEmbedText(in.Plaintext, in.Embeds.List), messages.ComponentEmojis(in.Components.List)...),
 		MentionRoles: in.MentionRoles, MentionEveryone: in.MentionEveryone, Attachments: attachments,
-		Embeds: s.embedsToWire(ctx, in.Embeds.List),
+		Embeds: s.embedsToWire(ctx, in.Embeds.List), Components: in.Components.List,
 	}
 	if in.SenderDeviceID != 0 {
 		req.SenderDeviceID = id.Format(int64(in.SenderDeviceID))
@@ -1419,7 +1422,7 @@ func (s *Service) EditRemote(ctx context.Context, origin string, room *rooms.Roo
 	}
 	req := SpaceMessageEditRequest{
 		Room: ref, Message: s.messageRef(ctx, room.ID, msgID), User: s.FIDOf(user),
-		Ciphertext: in.Ciphertext, Plaintext: s.textToWire(ctx, in.Plaintext), Emojis: s.emojiRefs(ctx, withEmbedText(in.Plaintext, in.Embeds.List)),
+		Ciphertext: in.Ciphertext, Plaintext: s.textToWire(ctx, in.Plaintext), Emojis: s.emojiRefs(ctx, withEmbedText(in.Plaintext, in.Embeds.List), messages.ComponentEmojis(in.Components.List)...),
 	}
 	if in.Embeds.Set {
 		// Replaced, or cleared with []; left out, the origin keeps them.
@@ -1429,6 +1432,10 @@ func (s *Service) EditRemote(ctx context.Context, origin string, room *rooms.Roo
 		}
 		req.Embeds = &wire
 	}
+	if in.Components.Set {
+		components := append([]messages.Component{}, in.Components.List...)
+		req.Components = &components
+	}
 	var reply MessageEvent
 	if _, err := s.client.Do(ctx, origin, http.MethodPatch, "/spaces/messages", req, &reply); err != nil {
 		return nil, messageOriginError(err, origin, "/spaces/messages")
@@ -1437,11 +1444,14 @@ func (s *Service) EditRemote(ctx context.Context, origin string, room *rooms.Roo
 	// The answer is the whole message, so the copy takes its embeds as they are now, none
 	// included.
 	var embeds *[]messages.Embed
+	var components *[]messages.Component
 	if reply.Ciphertext == "" {
+		rows := s.acceptComponents(room, user, reply.Ciphertext, reply.Components)
+		components = &rows
 		list := s.acceptEmbeds(ctx, room, user, false, reply.Ciphertext, reply.Embeds)
 		embeds = &list
 	}
-	updated, err := s.msgSvc.EditFederated(ctx, room.ID, msgID, reply.Ciphertext, s.textFromWire(ctx, reply.Plaintext), embeds)
+	updated, err := s.msgSvc.EditFederated(ctx, room.ID, msgID, reply.Ciphertext, s.textFromWire(ctx, reply.Plaintext), embeds, components)
 	if errors.Is(err, messages.ErrMessageNotFound) {
 		// Edited something this instance never stored (pre-join history): hand back the
 		// origin's copy as-is.
@@ -1869,6 +1879,7 @@ func (h *Handler) SpaceMessageCreate(c fiber.Ctx) error {
 		}
 		in.Embeds = messages.EmbedList{Set: true, List: embeds}
 	}
+	in.Components = messages.ComponentList{Set: len(body.Components) > 0, List: body.Components}
 	if body.SenderDeviceID != "" {
 		if did, err := id.Parse(body.SenderDeviceID); err == nil {
 			in.SenderDeviceID = messages.SnowflakeID(did)
@@ -1941,6 +1952,9 @@ func (h *Handler) SpaceMessageEdit(c fiber.Ctx) error {
 			return spaceFail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
 		}
 		in.Embeds = messages.EmbedList{Set: true, List: embeds}
+	}
+	if body.Components != nil {
+		in.Components = messages.ComponentList{Set: true, List: *body.Components}
 	}
 	updated, err := h.svc.msgSvc.Edit(ctx, actor.ID, sc.room.ID, msgID, in)
 	if err != nil {

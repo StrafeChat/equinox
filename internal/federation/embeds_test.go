@@ -24,7 +24,7 @@ import (
 // embedStore is memMessages with edits applied, as the real repository applies them.
 type embedStore struct{ *memMessages }
 
-func (s embedStore) Update(_ context.Context, _, msgID int64, ciphertext, plaintext string, embeds *string) (*messages.Message, error) {
+func (s embedStore) Update(_ context.Context, _, msgID int64, ciphertext, plaintext string, embeds, components *string) (*messages.Message, error) {
 	m := s.stored[msgID]
 	if m == nil {
 		return nil, nil

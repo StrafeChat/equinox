@@ -81,8 +81,8 @@ func scratchKeyspace(t *testing.T) gocqlx.Session {
 		admin.Close()
 	})
 	// The messages table as migrations 007 + the ALTERs leave it (the columns the repository
-	// selects), stub users and spaces tables, then the CREATE TABLE and relevant ALTER statements of 055 and 057, from
-	// the file.
+	// selects), stub users and spaces tables, then the CREATE TABLE and relevant ALTER statements of 055 and 057, and what
+	// 083 and 084 add to messages, from the files.
 	stmts := []string{
 		`CREATE TABLE messages (room_id bigint, id bigint, sender_id bigint, sender_device_id bigint, ciphertext text,
 			reply_to_id bigint, created_at timestamp, updated_at timestamp, deleted_at timestamp, mentions set<bigint>,
@@ -93,7 +93,7 @@ func scratchKeyspace(t *testing.T) gocqlx.Session {
 		`CREATE TABLE users (id bigint PRIMARY KEY, username text)`,
 		`CREATE TABLE spaces (id bigint PRIMARY KEY, name text)`,
 	}
-	for _, filename := range []string{"055_webhooks_and_bridges.cql", "057_announcements_and_forwarding.cql"} {
+	for _, filename := range []string{"055_webhooks_and_bridges.cql", "057_announcements_and_forwarding.cql", "083_application_commands.cql", "084_message_components.cql"} {
 		raw, err := os.ReadFile("../../../migrations/" + filename)
 		if err != nil {
 			t.Fatal(err)
@@ -102,6 +102,9 @@ func scratchKeyspace(t *testing.T) gocqlx.Session {
 			stmt = strings.TrimSpace(stmt)
 			if strings.HasPrefix(stmt, "ALTER TABLE rooms ") {
 				continue // this fixture does not contain rooms
+			}
+			if filename >= "083" && !strings.HasPrefix(stmt, "ALTER TABLE messages ") {
+				continue // the commands' own tables are not this module's
 			}
 			if strings.HasPrefix(stmt, "CREATE TABLE") || strings.HasPrefix(stmt, "ALTER TABLE") {
 				stmts = append(stmts, stmt)

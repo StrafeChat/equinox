@@ -14,7 +14,7 @@ import (
 
 var messagesTable = table.New(table.Metadata{
 	Name:    "messages",
-	Columns: []string{"room_id", "id", "sender_id", "sender_device_id", "ciphertext", "plaintext", "reply_to_id", "mentions", "mention_everyone", "mention_roles", "system_type", "system_payload", "attachments", "embeds", "created_at", "updated_at", "deleted_at", "pinned_at", "pinned_by", "thread_id", "webhook_id", "masquerade", "flags", "reference", "snapshot", "interaction"},
+	Columns: []string{"room_id", "id", "sender_id", "sender_device_id", "ciphertext", "plaintext", "reply_to_id", "mentions", "mention_everyone", "mention_roles", "system_type", "system_payload", "attachments", "embeds", "created_at", "updated_at", "deleted_at", "pinned_at", "pinned_by", "thread_id", "webhook_id", "masquerade", "flags", "reference", "snapshot", "interaction", "components"},
 	PartKey: []string{"room_id"},
 	SortKey: []string{"id"},
 })
@@ -36,8 +36,8 @@ type Repository interface {
 	// ListAfter returns up to limit non-deleted messages immediately after afterID, oldest-first.
 	ListAfter(ctx context.Context, roomID, afterID int64, limit int) ([]Message, error)
 	// Update writes an edit: the body column the room uses, and the embeds' stored JSON
-	// unless embeds is nil (kept as they are).
-	Update(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds *string) (*Message, error)
+	// and the components' unless nil (kept as they are).
+	Update(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds, components *string) (*Message, error)
 	// ReplaceEmbeds rewrites the stored embeds only while they are still from, and is not an
 	// edit (updated_at stays): the sizes the image proxy learned, written in the background.
 	ReplaceEmbeds(ctx context.Context, roomID, msgID int64, from, to string) (bool, error)
@@ -270,9 +270,9 @@ func (r *repo) updateLive(ctx context.Context, cols []string, values ...any) (bo
 // Update writes exactly one of ciphertext/plaintext (the other passed as ""), matching
 // whichever the room's E2EE setting dictates. Previously this always wrote `ciphertext`
 // regardless of the room's setting, so editing was effectively broken for plaintext rooms.
-// embeds, when not nil, is the embeds' new stored JSON ("" clears them); an edit of the
-// embeds alone passes both bodies empty and leaves the text as it is.
-func (r *repo) Update(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds *string) (*Message, error) {
+// embeds and components, when not nil, are their new stored JSON ("" clears them); an edit of
+// those alone passes both bodies empty and leaves the text as it is.
+func (r *repo) Update(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds, components *string) (*Message, error) {
 	m, err := r.GetByID(ctx, roomID, msgID)
 	if err != nil || m == nil {
 		return m, err
@@ -286,11 +286,14 @@ func (r *repo) Update(ctx context.Context, roomID, msgID int64, ciphertext, plai
 	switch {
 	case plaintext != "":
 		cols, values = append(cols, "plaintext"), append(values, plaintext)
-	case ciphertext != "" || embeds == nil:
+	case ciphertext != "" || (embeds == nil && components == nil):
 		cols, values = append(cols, "ciphertext"), append(values, ciphertext)
 	}
 	if embeds != nil {
 		cols, values = append(cols, "embeds"), append(values, *embeds)
+	}
+	if components != nil {
+		cols, values = append(cols, "components"), append(values, *components)
 	}
 	cols = append(cols, "updated_at")
 	values = append(values, now)
@@ -308,12 +311,15 @@ func (r *repo) Update(ctx context.Context, roomID, msgID int64, ciphertext, plai
 	switch {
 	case plaintext != "":
 		m.Plaintext = plaintext
-	case ciphertext != "" || embeds == nil:
+	case ciphertext != "" || (embeds == nil && components == nil):
 		m.Ciphertext = ciphertext
 		m.Plaintext = plaintext
 	}
 	if embeds != nil {
 		m.EmbedsJSON = *embeds
+	}
+	if components != nil {
+		m.ComponentsJSON = *components
 	}
 	m.UpdatedAt = now
 	return m, nil
@@ -334,8 +340,8 @@ func (r *repo) ReplaceEmbeds(ctx context.Context, roomID, msgID int64, from, to 
 // non-E2EE rooms) remained fully recoverable from Scylla indefinitely.
 func (r *repo) SoftDelete(ctx context.Context, roomID, msgID int64) (bool, error) {
 	now := time.Now().UTC()
-	cols := []string{"deleted_at", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds", "snapshot", "interaction"}
-	values := []interface{}{now, "", "", nil, false, nil, "", "", "", ""}
+	cols := []string{"deleted_at", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds", "snapshot", "interaction", "components"}
+	values := []interface{}{now, "", "", nil, false, nil, "", "", "", "", ""}
 	if r.gatewayRecovery {
 		cols = append(cols, "gateway_dirty")
 		values = append(values, gatewayWriteRevision(ctx))

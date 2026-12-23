@@ -139,3 +139,17 @@ func (s *Service) acceptEmbeds(ctx context.Context, room *rooms.Room, sender *au
 func (s *Service) peerEmbeds(ctx context.Context, list []messages.Embed) ([]messages.Embed, error) {
 	return s.localEmbeds(ctx, list)
 }
+
+// acceptComponents is acceptEmbeds for a bot's buttons and menus: nothing in them is translated,
+// and only a bot has any.
+func (s *Service) acceptComponents(room *rooms.Room, sender *auth.User, ciphertext string, list []messages.Component) []messages.Component {
+	if len(list) == 0 || ciphertext != "" || sender == nil || !sender.Bot || !messages.ComponentsAllowedIn(room) {
+		return nil
+	}
+	norm, err := messages.NormalizeComponents(list)
+	if err != nil {
+		logger.Warn("federation", "dropping the components of a relayed message in room %d: %v", room.ID, err)
+		return nil
+	}
+	return norm
+}

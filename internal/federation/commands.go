@@ -69,6 +69,18 @@ type InteractionRequest struct {
 	TargetUser    string           `json:"target_user,omitempty"`
 	TargetMessage *MessageRef      `json:"target_message,omitempty"`
 	Ticket        string           `json:"ticket,omitempty"`
+	Press         *PressWire       `json:"press,omitempty"` // instead of a command
+}
+
+// PressWire is commands.Press between instances: Values name accounts and rooms as Options do.
+// Seal was made by the receiving instance (commands/seal.go) and means nothing to any other.
+type PressWire struct {
+	Message       *MessageRef       `json:"message,omitempty"`
+	Seal          string            `json:"seal,omitempty"`
+	CustomID      string            `json:"custom_id,omitempty"`
+	ComponentType int               `json:"component_type,omitempty"`
+	Values        []string          `json:"values,omitempty"`
+	Fields        map[string]string `json:"fields,omitempty"`
 }
 
 // InteractionReply: POST /interactions/reply - what the bot has to say to the person.
@@ -79,6 +91,9 @@ type InteractionReply struct {
 	Message   *MessageEvent     `json:"message,omitempty"` // for the person only, never stored
 	MessageID string            `json:"message_id,omitempty"`
 	Choices   []commands.Choice `json:"choices,omitempty"`
+	Keep      []string          `json:"keep,omitempty"`
+	Form      *commands.Form    `json:"form,omitempty"`
+	Seal      string            `json:"seal,omitempty"` // of Message's components, or Form
 }
 
 // InteractionWire is the command a message answers.
@@ -130,7 +145,7 @@ func validCommandTicket(ticket, publicKey string, room RoomRef, bot, user, name 
 // Codes of the commands module a peer's refusal is recognized by.
 var commandRefusals = []*commands.Error{
 	commands.ErrUnknownCommand, commands.ErrNotAllowed, commands.ErrChanged, commands.ErrBotOffline, commands.ErrEncrypted,
-	commands.ErrUnknownInteraction,
+	commands.ErrUnknownInteraction, commands.ErrUnknownComponent, commands.ErrFormOver,
 }
 
 // commandError turns the bot's instance's refusal into the one a local bot's command would get.
@@ -197,9 +212,8 @@ func (s *Service) RemoteInvoke(ctx context.Context, bot *auth.User, u *commands.
 	}
 	req := InteractionRequest{
 		ID: id.Format(u.InteractionID), Kind: u.Kind, Room: ref, User: s.FIDOf(u.User), Bot: s.FIDOf(bot),
-		CommandID: id.Format(u.Command.ID), Version: id.Format(u.Command.Version),
 	}
-	req.Options, err = commands.MapIDs(u.Options, func(optType int, raw string) (string, error) {
+	idToWire := func(optType int, raw string) (string, error) {
 		n, err := id.Parse(raw)
 		if err != nil {
 			return "", err
@@ -219,8 +233,12 @@ func (s *Service) RemoteInvoke(ctx context.Context, bot *auth.User, u *commands.
 			return raw, nil
 		}
 		return s.FIDOf(who), nil
-	})
-	if err != nil {
+	}
+	if u.Press != nil {
+		return s.remotePress(ctx, bot, u, &req, idToWire)
+	}
+	req.CommandID, req.Version = id.Format(u.Command.ID), id.Format(u.Command.Version)
+	if req.Options, err = commands.MapIDs(u.Options, idToWire); err != nil {
 		return err
 	}
 	switch u.Command.Type {
@@ -233,23 +251,65 @@ func (s *Service) RemoteInvoke(ctx context.Context, bot *auth.User, u *commands.
 		if _, _, err := s.msgSvc.Get(ctx, u.User.ID, u.Room.ID, u.Target); err != nil {
 			return err
 		}
-		m := s.messageRef(ctx, u.Room.ID, u.Target)
-		if u.Room.SpaceID != nil && m.OriginDomain == s.fcfg.Domain {
-			m.OriginDomain = ref.OriginDomain // a message from before this instance was here
-		}
-		req.TargetMessage = &m
+		req.TargetMessage = s.usedOn(ctx, u, ref, u.Target)
 	}
 	if u.Kind == commands.KindCommand {
 		req.Ticket = s.signer.commandTicket(ref, req.Bot, req.User, u.FullName(), u.Command.Type, time.Now())
 	}
+	return s.sendInteraction(ctx, bot, &req)
+}
+
+func (s *Service) sendInteraction(ctx context.Context, bot *auth.User, req *InteractionRequest) error {
 	if _, err := s.client.Do(ctx, bot.HomeDomain, http.MethodPost, "/interactions", req, nil); err != nil {
 		return commandError(err, bot.HomeDomain, "/interactions")
 	}
 	return nil
 }
 
+// usedOn names a message of the use's room for the bot's instance.
+func (s *Service) usedOn(ctx context.Context, u *commands.Use, room RoomRef, messageID int64) *MessageRef {
+	m := s.messageRef(ctx, u.Room.ID, messageID)
+	if u.Room.SpaceID != nil && m.OriginDomain == s.fcfg.Domain {
+		m.OriginDomain = room.OriginDomain // a message from before this instance was here
+	}
+	return &m
+}
+
+func (s *Service) remotePress(ctx context.Context, bot *auth.User, u *commands.Use, req *InteractionRequest, idToWire func(int, string) (string, error)) error {
+	p := u.Press
+	w := &PressWire{Seal: p.Seal, CustomID: p.CustomID, ComponentType: p.ComponentType, Fields: p.Fields}
+	var err error
+	if w.Values, err = mapPicks(p, idToWire); err != nil {
+		return commands.ErrUnknownComponent
+	}
+	if p.MessageID != 0 {
+		w.Message = s.usedOn(ctx, u, req.Room, p.MessageID)
+	}
+	if o := u.Opened; o != nil && o.CommandType != 0 {
+		req.Ticket = s.signer.commandTicket(req.Room, req.Bot, req.User, o.CommandName, o.CommandType, time.Now())
+	}
+	req.Press = w
+	return s.sendInteraction(ctx, bot, req)
+}
+
+// mapPicks is a menu's picks with every id replaced by what f makes of it.
+func mapPicks(p *commands.Press, f func(optType int, raw string) (string, error)) ([]string, error) {
+	kind := commands.OptionType(p.ComponentType)
+	if kind == 0 || len(p.Values) == 0 {
+		return p.Values, nil
+	}
+	out := make([]string, len(p.Values))
+	for i, v := range p.Values {
+		var err error
+		if out[i], err = f(kind, v); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (s *Service) RemoteAnswer(ctx context.Context, i *commands.Interaction, a *commands.Answer) error {
-	req := InteractionReply{ID: id.Format(i.PeerID), Kind: a.Kind, Ephemeral: a.Ephemeral, Choices: a.Choices}
+	req := InteractionReply{ID: id.Format(i.PeerID), Kind: a.Kind, Ephemeral: a.Ephemeral, Choices: a.Choices, Keep: a.Keep, Form: a.Form, Seal: a.Seal}
 	if a.MessageID != 0 {
 		req.MessageID = id.Format(a.MessageID)
 	}
@@ -441,7 +501,7 @@ func (h *Handler) Interaction(c fiber.Ctx) error {
 		return commandFail(c, err)
 	}
 	u := &commands.Use{Kind: body.Kind, User: user, Peer: requester, PeerID: peerID, Ticket: body.Ticket}
-	u.Options, err = commands.MapIDs(body.Options, func(optType int, raw string) (string, error) {
+	idFromWire := func(optType int, raw string) (string, error) {
 		switch {
 		case strings.HasPrefix(raw, "@"):
 			uid, err := s.ResolveLocalID(ctx, raw)
@@ -458,7 +518,24 @@ func (h *Handler) Interaction(c fiber.Ctx) error {
 			return id.Format(local), err
 		}
 		return raw, nil
-	})
+	}
+	if w := body.Press; w != nil {
+		p := &commands.Press{Seal: w.Seal, CustomID: w.CustomID, ComponentType: w.ComponentType, Values: w.Values, Fields: w.Fields}
+		u.Press = p
+		if len(p.Values) > messages.MaxSelectOptions {
+			return commandFail(c, commands.ErrUnknownComponent)
+		}
+		p.Values, err = mapPicks(p, idFromWire)
+		if w.Message != nil && err == nil {
+			if sc.spaceID != 0 {
+				p.MessageID, err = id.Parse(w.Message.OriginMessageID)
+			} else {
+				p.MessageID = h.localMessageID(c, sc, *w.Message)
+			}
+		}
+	} else {
+		u.Options, err = commands.MapIDs(body.Options, idFromWire)
+	}
 	if err != nil {
 		return commandFail(c, &commands.Error{Status: http.StatusBadRequest, Code: "invalid_option", Message: "something the command names is not known where the bot runs"})
 	}
@@ -495,7 +572,7 @@ func (h *Handler) InteractionReply(c fiber.Ctx) error {
 		return commandFail(c, commands.ErrUnknownInteraction)
 	}
 	err = s.commands.AnswerFromPeer(ctx, requester, iid, func(i *commands.Interaction) (*commands.Answer, error) {
-		a := &commands.Answer{Kind: body.Kind, Ephemeral: body.Ephemeral, Choices: body.Choices}
+		a := &commands.Answer{Kind: body.Kind, Ephemeral: body.Ephemeral, Choices: body.Choices, Keep: body.Keep, Form: body.Form, Seal: body.Seal}
 		if body.MessageID != "" {
 			if a.MessageID, err = id.Parse(body.MessageID); err != nil {
 				return nil, commands.ErrInvalidAnswer

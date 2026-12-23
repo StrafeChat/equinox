@@ -2,6 +2,7 @@ package routes
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"time"
 
@@ -28,9 +29,10 @@ func registerCommandDeclareRoutes(d Deps, requireAuth fiber.Handler, apps *appli
 	d.App.Delete(base+"/:commandId", requireAuth, write, h.Delete)
 }
 
-// invokeLimiter is perUserLimiter for one kind of interaction: a person typing asks for
-// completions far more often than anyone uses a command.
-func invokeLimiter(kind, most int) fiber.Handler {
+// invokeLimiter is perUserLimiter for some kinds of interaction: a person typing asks for
+// completions far more often than anyone uses a command, and leafs through a bot's pages
+// faster than they type one.
+func invokeLimiter(most int, kinds ...int) fiber.Handler {
 	return limiter.New(limiter.Config{
 		Max: most, Expiration: 10 * time.Second, Storage: nextLimiterStorage(), LimitReached: rateLimited,
 		KeyGenerator: func(c fiber.Ctx) string { return "u:" + strconv.FormatInt(auth.GetUser(c).ID, 10) },
@@ -39,7 +41,7 @@ func invokeLimiter(kind, most int) fiber.Handler {
 				Type int `json:"type"`
 			}
 			_ = json.Unmarshal(c.Body(), &body)
-			return (body.Type == commands.KindAutocomplete) != (kind == commands.KindAutocomplete)
+			return !slices.Contains(kinds, body.Type)
 		},
 	})
 }
@@ -56,7 +58,8 @@ func registerCommandRoutes(d Deps, requireAuth fiber.Handler, msgSvc *messages.S
 	}
 	h := commands.NewHandler(svc)
 	d.App.Get("/rooms/:id/commands", requireAuth, perUserLimiter(60, time.Minute), h.Usable)
-	d.App.Post("/rooms/:id/interactions", requireAuth, invokeLimiter(commands.KindCommand, 10), invokeLimiter(commands.KindAutocomplete, 40), h.Invoke)
+	d.App.Post("/rooms/:id/interactions", requireAuth, invokeLimiter(10, commands.KindCommand), invokeLimiter(40, commands.KindAutocomplete),
+		invokeLimiter(20, commands.KindComponent, commands.KindForm), h.Invoke)
 
 	const one = "/interactions/:id"
 	answers := perUserLimiter(100, 10*time.Second)

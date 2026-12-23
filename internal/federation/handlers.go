@@ -483,6 +483,9 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 	if ev.SystemType == "" {
 		msg.SetEmbeds(s.acceptEmbeds(ctx, sc.room, sender, msg.IsWebhookMessage(), ev.Ciphertext, ev.Embeds))
 		msg.SetInteraction(s.relayedInteraction(ctx, from, sc, sender, ev.Interaction))
+		if !msg.IsWebhookMessage() {
+			msg.SetComponents(s.acceptComponents(sc.room, sender, ev.Ciphertext, ev.Components))
+		}
 	}
 	return msg, nil
 }
@@ -861,8 +864,19 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 		list := h.svc.acceptEmbeds(c.Context(), sc.room, sender, webhook, body.Ciphertext, *body.Embeds)
 		embeds = &list
 	}
-	if body.Ciphertext != "" || body.Plaintext != "" || embeds != nil {
-		if _, err := h.svc.msgSvc.EditFederated(c.Context(), sc.room.ID, msgID, body.Ciphertext, h.svc.textFromWire(c.Context(), body.Plaintext), embeds); err != nil {
+	var components *[]messages.Component
+	if body.Components != nil && body.Ciphertext == "" {
+		var sender *auth.User
+		if len(*body.Components) > 0 {
+			if m, err := h.svc.msgRepo.GetByID(c.Context(), sc.room.ID, msgID); err == nil && m != nil && m.SenderID != 0 && !m.IsWebhookMessage() {
+				sender, _ = h.svc.users.GetByID(c.Context(), m.SenderID)
+			}
+		}
+		list := h.svc.acceptComponents(sc.room, sender, body.Ciphertext, *body.Components)
+		components = &list
+	}
+	if body.Ciphertext != "" || body.Plaintext != "" || embeds != nil || components != nil {
+		if _, err := h.svc.msgSvc.EditFederated(c.Context(), sc.room.ID, msgID, body.Ciphertext, h.svc.textFromWire(c.Context(), body.Plaintext), embeds, components); err != nil {
 			return fail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
 		}
 	}

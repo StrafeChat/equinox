@@ -259,7 +259,7 @@ func forwardRequested(in *CreateMessageInput) (bool, error) {
 	if ref.Type != RefTypeForward || ref.MessageID == nil || (ref.RoomID == nil && ref.ChannelID == nil) {
 		return false, ErrBadReference
 	}
-	if in.Plaintext != "" || in.Ciphertext != "" || len(in.Attachments) > 0 || len(in.Embeds.List) > 0 || in.ReplyToID != nil {
+	if in.Plaintext != "" || in.Ciphertext != "" || len(in.Attachments) > 0 || len(in.Embeds.List) > 0 || len(in.Components.List) > 0 || in.ReplyToID != nil {
 		return false, ErrForwardWithContent
 	}
 	return true, nil

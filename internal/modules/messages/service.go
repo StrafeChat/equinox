@@ -367,6 +367,9 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 	if err := s.relayedEmbeds(ctx, roomID, m); err != nil {
 		return err
 	}
+	if err := s.relayedComponents(ctx, roomID, m); err != nil {
+		return err
+	}
 	room, _ := s.rooms.GetByID(ctx, roomID)
 	// A relayed PM crosses a block exactly where a local send would be refused. The
 	// sending instance never learns of the block (FEDERATION.md), so it is dropped here.
@@ -423,9 +426,9 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 
 // EditFederated applies an edit relayed by another instance. embeds, when not nil, replaces
 // the message's embeds (empty clears them), held to the rules a relayed create is
-// (relayedEmbeds); nil leaves them as they are.
-func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds *[]Embed) (*Message, error) {
-	if ciphertext == "" && plaintext == "" && embeds == nil {
+// (relayedEmbeds); nil leaves them as they are. components likewise.
+func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds *[]Embed, components *[]Component) (*Message, error) {
+	if ciphertext == "" && plaintext == "" && embeds == nil && components == nil {
 		return nil, ErrInvalidInput
 	}
 	if err := validateContent(plaintext, ciphertext); err != nil {
@@ -440,7 +443,16 @@ func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, cipher
 		}
 		stored = &m.EmbedsJSON
 	}
-	updated, err := s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored)
+	var storedComponents *string
+	if components != nil {
+		m := &Message{RoomID: roomID, Ciphertext: ciphertext}
+		m.SetComponents(*components)
+		if err := s.relayedComponents(ctx, roomID, m); err != nil {
+			return nil, err
+		}
+		storedComponents = &m.ComponentsJSON
+	}
+	updated, err := s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored, storedComponents)
 	if err != nil {
 		return nil, err
 	}
@@ -477,6 +489,35 @@ func (s *Service) relayedEmbeds(ctx context.Context, roomID int64, m *Message) e
 	}
 	m.SetEmbeds(list)
 	return nil
+}
+
+// relayedComponents is relayedEmbeds for components.
+func (s *Service) relayedComponents(ctx context.Context, roomID int64, m *Message) error {
+	list, err := NormalizeComponents(m.Components())
+	if err != nil {
+		return err
+	}
+	if len(list) > 0 {
+		room, rerr := s.rooms.GetByID(ctx, roomID)
+		if rerr != nil {
+			return rerr
+		}
+		if !ComponentsAllowedIn(room) {
+			list = nil
+		}
+	}
+	m.SetComponents(list)
+	return nil
+}
+
+// checkComponents is a bot's components in their stored form; nobody else may send any.
+func (s *Service) checkComponents(ctx context.Context, userID int64, list []Component) ([]Component, error) {
+	if err := s.requireBot(ctx, userID); errors.Is(err, ErrEmbedsForBots) {
+		return nil, ErrComponentsForBots
+	} else if err != nil {
+		return nil, err
+	}
+	return NormalizeComponents(list)
 }
 
 // mentionsCountedFor is how long a mirror remembers that a relayed message's mentions were
@@ -921,6 +962,13 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 			return nil, err
 		}
 	}
+	hasComponents := len(in.Components.List) > 0
+	var components []Component
+	if hasComponents {
+		if components, err = s.checkComponents(ctx, userID, in.Components.List); err != nil {
+			return nil, err
+		}
+	}
 	// Attaching files is its own permission (Discord's "Attach Files"): a message that
 	// carries attachments needs it on top of Send Messages. Embeds likewise need Embed Links.
 	need := []int64{permissions.PermSendMessages}
@@ -941,6 +989,9 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// The server would be writing plaintext into a room whose content it must not see.
 	if hasEmbeds && !roomE2EEOff(room) {
 		return nil, ErrEmbedsEncrypted
+	}
+	if hasComponents && !roomE2EEOff(room) {
+		return nil, ErrComponentsEncrypted
 	}
 	if snap != nil {
 		if err := forwardRoomOK(room); err != nil {
@@ -979,11 +1030,12 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		// checks (slowmode, @everyone, bans) and tells every instance, this one included. It
 		// gets the embeds in their stored form: an attachment:// means nothing over there.
 		fwd := in
-		if hasEmbeds || snap != nil || strayBody(room, in.Plaintext, in.Ciphertext) {
+		if hasEmbeds || hasComponents || snap != nil || strayBody(room, in.Plaintext, in.Ciphertext) {
 			cp := *in
 			if hasEmbeds {
 				cp.Embeds = EmbedList{Set: true, List: embeds}
 			}
+			cp.Components = ComponentList{Set: hasComponents, List: components}
 			cp.Snapshot, cp.Reference = snap, fref
 			cp.Plaintext, cp.Ciphertext = roomBody(room, in.Plaintext, in.Ciphertext)
 			fwd = &cp
@@ -1053,7 +1105,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// After the mentions are known (parsed or declared), before anything is written. The
 	// content rules read the embeds' text too, or an invite link would only need an embed to
 	// get past them; mentions written in an embed are not mentions, so the cap ignores them.
-	content := withEmbedsText(plaintext, embeds)
+	content := withComponentsText(withEmbedsText(plaintext, embeds), components)
 	if snap != nil {
 		// A forward's words are held to the room's rules as if the sender had written them.
 		content = withEmbedsText(snap.Content, snap.Embeds)
@@ -1096,6 +1148,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	m.SetAttachments(attachments)
 	m.SetEmbeds(embeds)
 	m.SetInteraction(in.Interaction)
+	m.SetComponents(components)
 	if snap != nil {
 		m.Flags |= FlagHasSnapshot
 		m.SetSnapshot(snap)
@@ -1398,12 +1451,22 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 		}
 		need = append(need, permissions.PermEmbedLinks)
 	}
+	var components []Component
+	if len(in.Components.List) > 0 {
+		var err error
+		if components, err = s.checkComponents(ctx, userID, in.Components.List); err != nil {
+			return nil, err
+		}
+	}
 	room, participants, err := s.authorize(ctx, userID, roomID, need...)
 	if err != nil {
 		return nil, err
 	}
 	if hasEmbeds && !roomE2EEOff(room) {
 		return nil, ErrEmbedsEncrypted
+	}
+	if len(components) > 0 && !roomE2EEOff(room) {
+		return nil, ErrComponentsEncrypted
 	}
 	if origin := s.remoteOrigin(ctx, room); origin != "" {
 		// The origin gets the embeds in their stored form. An attachment:// names one of the
@@ -1425,6 +1488,11 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 			}
 			cp := *fwd
 			cp.Embeds = EmbedList{Set: true, List: embeds}
+			fwd = &cp
+		}
+		if in.Components.Set {
+			cp := *fwd
+			cp.Components.List = components
 			fwd = &cp
 		}
 		return s.federator.EditRemote(ctx, origin, room, userID, msgID, fwd)
@@ -1458,7 +1526,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	// always wrote `ciphertext` regardless of the room's E2EE setting, so editing a
 	// message was effectively broken in any plaintext (non-E2EE) room.
 	var ciphertext, plaintext string
-	var stored *string
+	var stored, storedComponents *string
 	if roomE2EEOff(room) {
 		plaintext = in.Plaintext
 		embeds := msg.Embeds()
@@ -1470,6 +1538,12 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 			j := encodeEmbeds(embeds)
 			stored = &j
 		}
+		if in.Components.Set {
+			j := encodeComponents(components)
+			storedComponents = &j
+		} else {
+			components = msg.Components()
+		}
 		// What the message will say is held to the space automod's content rules, as a send
 		// is, or an edit would carry an invite link past them. The rules that count sends
 		// (repeated messages, the mention cap) are a send's alone: an edit notifies nobody.
@@ -1477,7 +1551,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 		if text == "" {
 			text = msg.Plaintext
 		}
-		if err := s.enforceAutomodContent(ctx, room, s.sendPolicy(ctx, userID, roomID, room), withEmbedsText(text, embeds)); err != nil {
+		if err := s.enforceAutomodContent(ctx, room, s.sendPolicy(ctx, userID, roomID, room), withComponentsText(withEmbedsText(text, embeds), components)); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1486,14 +1560,14 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	// The column this room uses must actually be filled: a client that sent only the
 	// other one would otherwise blank the message out. An edit of the embeds alone keeps
 	// the text, but must not leave a message with nothing in it at all.
-	if ciphertext == "" && plaintext == "" && stored == nil {
+	if ciphertext == "" && plaintext == "" && stored == nil && storedComponents == nil {
 		return nil, ErrInvalidInput
 	}
 	if stored != nil && *stored == "" && plaintext == "" && msg.Plaintext == "" && len(msg.Attachments()) == 0 {
 		return nil, ErrInvalidInput
 	}
 	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
-	updated, err := s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored)
+	updated, err := s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored, storedComponents)
 	if err != nil {
 		return nil, err
 	}
@@ -1940,6 +2014,7 @@ func (s *Service) messageEventPayload(m *Message) map[string]interface{} {
 		out["attachments"] = atts
 	}
 	out["embeds"] = s.embedsJSON(m)
+	out["components"] = append([]Component{}, m.Components()...)
 	if m.DeletedAt != nil && !m.DeletedAt.IsZero() {
 		out["deleted_at"] = m.DeletedAt
 	}

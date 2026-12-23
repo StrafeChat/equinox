@@ -83,6 +83,8 @@ var (
 	ErrNotAnswered        = refusal(http.StatusConflict, "not_answered", "answer the interaction first")
 	ErrInvalidAnswer      = refusal(http.StatusBadRequest, "invalid_answer", "that is not an answer to this interaction")
 	ErrEphemeralFiles     = refusal(http.StatusBadRequest, "ephemeral_attachments", "an answer only one person sees cannot have attachments")
+	ErrUnknownComponent   = refusal(http.StatusNotFound, "unknown_component", "that button or menu is not there any more")
+	ErrFormOver           = refusal(http.StatusGone, "form_expired", "that form is not open any more")
 	ErrUnavailable        = refusal(http.StatusBadGateway, "instance_unreachable", "the instance this bot runs on could not be reached")
 	ErrTooOld             = refusal(http.StatusBadGateway, "instance_too_old", "the instance this bot runs on does not support commands from other instances yet")
 )

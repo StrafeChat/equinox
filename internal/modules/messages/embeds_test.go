@@ -410,7 +410,7 @@ func (f embedMessages) Create(ctx context.Context, m *Message) error {
 	return f.Insert(ctx, m)
 }
 
-func (f embedMessages) Update(_ context.Context, _, msgID int64, ciphertext, plaintext string, embeds *string) (*Message, error) {
+func (f embedMessages) Update(_ context.Context, _, msgID int64, ciphertext, plaintext string, embeds, components *string) (*Message, error) {
 	m := f.stored[msgID]
 	if m == nil {
 		return nil, nil
@@ -770,10 +770,10 @@ func TestRelayedEmbeds(t *testing.T) {
 
 	w = newEmbedWorld()
 	w.repo.stored[901] = relayed(Embed{Title: "t"})
-	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "", &[]Embed{}); err != nil || w.repo.stored[901].EmbedsJSON != "" {
+	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "", &[]Embed{}, nil); err != nil || w.repo.stored[901].EmbedsJSON != "" {
 		t.Fatalf("a relayed clear: %v, %q", err, w.repo.stored[901].EmbedsJSON)
 	}
-	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "edited", nil); err != nil || w.repo.stored[901].Plaintext != "edited" {
+	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "edited", nil, nil); err != nil || w.repo.stored[901].Plaintext != "edited" {
 		t.Fatalf("a relayed text edit: %v", err)
 	}
 }

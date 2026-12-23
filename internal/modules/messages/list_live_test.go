@@ -49,7 +49,7 @@ func liveMessages(t *testing.T) (*repo, gocqlx.Session) {
 			mention_roles set<bigint>, system_type text, system_payload text, attachments text,
 			embeds text, created_at timestamp, updated_at timestamp, deleted_at timestamp,
 			pinned_at timestamp, pinned_by bigint, thread_id bigint, webhook_id bigint, masquerade text,
-			flags int, reference text, snapshot text, interaction text,
+			flags int, reference text, snapshot text, interaction text, components text,
 			PRIMARY KEY (room_id, id)
 		) WITH CLUSTERING ORDER BY (id DESC) AND caching = {'keys': 'ALL', 'rows_per_partition': 'ALL'}`,
 	} {

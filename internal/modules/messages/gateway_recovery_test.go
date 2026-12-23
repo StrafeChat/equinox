@@ -79,7 +79,7 @@ func TestLiveGatewayRecoveryAtomicMarkersAndCAS(t *testing.T) {
 	if _, err := ReconcileGatewayRoom(ctx, session, 900, 10, func() error { return errors.New("offline") }); err == nil || marker() == nil {
 		t.Fatal("failed publication lost marker")
 	}
-	n, err := ReconcileGatewayRoom(ctx, session, 900, 10, func() error { _, err := r.Update(ctx, 900, 901, "", "newer", nil); return err })
+	n, err := ReconcileGatewayRoom(ctx, session, 900, 10, func() error { _, err := r.Update(ctx, 900, 901, "", "newer", nil, nil); return err })
 	newer := marker()
 	if err != nil || n != 0 || newer == nil || *newer == *first {
 		t.Fatalf("concurrent edit marker lost: cleared=%d err=%v", n, err)
@@ -129,7 +129,7 @@ func TestLiveGatewayReceiptExactPublicationCompletion(t *testing.T) {
 		t.Fatal("failed publication cleared marker")
 	}
 	newerCtx, newerReceipt := beginGatewayMutation(context.Background(), r)
-	if _, err := r.Update(newerCtx, 910, 911, "", "newer", nil); err != nil {
+	if _, err := r.Update(newerCtx, 910, 911, "", "newer", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	receipt.complete(ctx, 910, 911, nil)
@@ -169,7 +169,7 @@ func TestLiveGatewaySweepRevisitsWritesBehindCursor(t *testing.T) {
 	}
 	// id=4 is first in every room partition (native DESC). Mutate it only after its
 	// page has been processed; a permanent id/time cursor would strand this edit.
-	if _, err := r.Update(ctx, firstRoom, 4, "", "late edit behind cursor", nil); err != nil {
+	if _, err := r.Update(ctx, firstRoom, 4, "", "late edit behind cursor", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	totalRows, totalCleared := n, c

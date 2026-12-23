@@ -342,6 +342,14 @@ Go identifiers, error strings, docs:
   answer's `interaction` is set by the server (`messages/interaction.go`), never read from a
   bot's body, and across instances the origin believes it only with a ticket signed by the
   person's home (`federation/commands.go`). Never in an encrypted room.
+- **Buttons, menus and forms (`messages/components.go`, `commands/press.go`, `commands/seal.go`)**:
+  components are a bot's, travel and are checked like embeds (`NormalizeComponents`, again for one
+  a peer relays), and count for automod. Whoever can read the message may press; `usable()` is
+  about commands only. A press is checked against the message as stored, by the bot's instance. A
+  private answer and a form are stored nowhere, so the server gives the client a *seal*: what was
+  sent and for whom, signed with a key of the bot's instance (`interaction_keys`), which alone
+  opens it. Never put anything in a seal that the person was not shown, and never store what is
+  written in a form.
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code

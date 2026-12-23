@@ -63,8 +63,16 @@ func messageUserIDs(m *Message) []int64 {
 // CheckCommandRoom is the room, when the person may send a message there now and the server may
 // read it: what using a bot's command needs. The other limits on sending (slowmode, automod) are
 // about what people write.
-func (s *Service) CheckCommandRoom(ctx context.Context, userID, roomID int64) (*rooms.Room, []int64, error) {
-	room, participants, err := s.authorize(ctx, userID, roomID, permissions.PermViewRoom, permissions.PermSendMessages)
+//
+// press is using what a bot's message offers instead: whoever reads the message may, in an
+// announcement room or before a moderator has vouched for them too - that is where a bot asks
+// people to agree to the rules or pick a role.
+func (s *Service) CheckCommandRoom(ctx context.Context, userID, roomID int64, press bool) (*rooms.Room, []int64, error) {
+	need := []int64{permissions.PermViewRoom, permissions.PermSendMessages}
+	if press {
+		need[1] = permissions.PermReadMessageHistory
+	}
+	room, participants, err := s.authorize(ctx, userID, roomID, need...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -74,6 +82,9 @@ func (s *Service) CheckCommandRoom(ctx context.Context, userID, roomID int64) (*
 	if err := s.checkPMRecipient(ctx, userID, room, participants); err != nil {
 		return nil, nil, err
 	}
+	if press {
+		return room, participants, nil
+	}
 	if err := s.enforceVerificationLevel(ctx, userID, s.sendPolicy(ctx, userID, roomID, room)); err != nil {
 		return nil, nil, err
 	}
@@ -82,11 +93,12 @@ func (s *Service) CheckCommandRoom(ctx context.Context, userID, roomID int64) (*
 
 // CheckAnswer refuses what no message of a bot in the room may be, for an answer that will not
 // be stored, and readies its embeds.
-func (s *Service) CheckAnswer(ctx context.Context, botID, roomID int64, in *CreateMessageInput) (*Message, error) {
+// partial is a change to one, which may leave the text and embeds out.
+func (s *Service) CheckAnswer(ctx context.Context, botID, roomID int64, in *CreateMessageInput, partial bool) (*Message, error) {
 	if err := validateContent(in.Plaintext, ""); err != nil {
 		return nil, err
 	}
-	if in.Plaintext == "" && len(in.Embeds.List) == 0 {
+	if !partial && in.Plaintext == "" && len(in.Embeds.List) == 0 {
 		return nil, ErrInvalidInput
 	}
 	if _, _, err := s.authorize(ctx, botID, roomID, permissions.PermViewRoom); err != nil {
@@ -101,6 +113,11 @@ func (s *Service) CheckAnswer(ctx context.Context, botID, roomID int64, in *Crea
 	m.UpdatedAt = m.CreatedAt
 	m.SetEmbeds(embeds)
 	m.SetInteraction(in.Interaction)
+	components, err := NormalizeComponents(in.Components.List)
+	if err != nil {
+		return nil, err
+	}
+	m.SetComponents(components)
 	return m, nil
 }
 

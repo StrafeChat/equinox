@@ -1012,12 +1012,13 @@ func (s *Service) messageEvent(ctx context.Context, ref RoomRef, m *messages.Mes
 	if m.Ciphertext == "" {
 		embeds = m.Embeds()
 	}
+	components := m.Components()
 	ev := MessageEvent{
 		Room:            ref,
 		Message:         s.messageRef(ctx, m.RoomID, m.ID),
 		Ciphertext:      m.Ciphertext,
 		Plaintext:       s.textToWire(ctx, m.Plaintext),
-		Emojis:          s.emojiRefs(ctx, withEmbedText(m.Plaintext, embeds)),
+		Emojis:          s.emojiRefs(ctx, withEmbedText(m.Plaintext, embeds), messages.ComponentEmojis(components)...),
 		MentionEveryone: m.MentionEveryone,
 		Attachments:     m.Attachments(),
 		Embeds:          s.embedsToWire(ctx, embeds),
@@ -1031,6 +1032,7 @@ func (s *Service) messageEvent(ctx context.Context, ref RoomRef, m *messages.Mes
 		Reference:       s.referenceToWire(ctx, m.Reference()),
 		Snapshot:        s.snapshotToWire(ctx, m.Snapshot()),
 		Interaction:     s.interactionWire(ctx, m.Interaction()),
+		Components:      components,
 	}
 	if m.SenderDeviceID != 0 {
 		ev.SenderDeviceID = id.Format(m.SenderDeviceID)
@@ -1121,8 +1123,10 @@ func (s *Service) AfterMessageEdited(ctx context.Context, roomID int64, particip
 			wire = []messages.Embed{}
 		}
 		body.Embeds = &wire
+		components := append([]messages.Component{}, m.Components()...)
+		body.Components = &components
 	}
-	body.Emojis = s.emojiRefs(ctx, withEmbedText(m.Plaintext, embeds))
+	body.Emojis = s.emojiRefs(ctx, withEmbedText(m.Plaintext, embeds), messages.ComponentEmojis(m.Components())...)
 	s.fanOut(ctx, targets, http.MethodPatch, "/rooms/messages", body)
 }
 

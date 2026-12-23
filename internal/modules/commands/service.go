@@ -26,8 +26,8 @@ import (
 
 // Messages is what this module needs of the messages service.
 type Messages interface {
-	CheckCommandRoom(ctx context.Context, userID, roomID int64) (*rooms.Room, []int64, error)
-	CheckAnswer(ctx context.Context, botID, roomID int64, in *messages.CreateMessageInput) (*messages.Message, error)
+	CheckCommandRoom(ctx context.Context, userID, roomID int64, press bool) (*rooms.Room, []int64, error)
+	CheckAnswer(ctx context.Context, botID, roomID int64, in *messages.CreateMessageInput, partial bool) (*messages.Message, error)
 	Create(ctx context.Context, userID, roomID int64, in *messages.CreateMessageInput) (*messages.Message, error)
 	Get(ctx context.Context, userID, roomID, msgID int64) (*messages.Message, []messages.ReactionSummary, error)
 	Edit(ctx context.Context, userID, roomID, msgID int64, in *messages.EditMessageInput) (*messages.Message, error)
@@ -78,6 +78,9 @@ type Service struct {
 	redis  *redis.Client
 	prefix string
 	region string
+
+	keyMu sync.Mutex
+	key   []byte // sealKey
 }
 
 func NewService(store Store, apps *applications.Service, users auth.UserRepository, roomRepo rooms.Repository, msgs Messages, space Spaces, rdb *redis.Client, cachePrefix, region string) *Service {
@@ -375,9 +378,9 @@ type BotCommands struct {
 	Commands []Command
 }
 
-// room is where a person wants to use a command.
-func (s *Service) room(ctx context.Context, userID, roomID int64) (*rooms.Room, []int64, error) {
-	room, participants, err := s.msgs.CheckCommandRoom(ctx, userID, roomID)
+// room is where a person wants to use a command, or what a bot's message offers (press).
+func (s *Service) room(ctx context.Context, userID, roomID int64, press bool) (*rooms.Room, []int64, error) {
+	room, participants, err := s.msgs.CheckCommandRoom(ctx, userID, roomID, press)
 	if errors.Is(err, messages.ErrEncryptionChanged) {
 		err = ErrEncrypted
 	}
@@ -389,7 +392,7 @@ func (s *Service) Usable(ctx context.Context, user *auth.User, roomID int64) ([]
 	if user.Bot {
 		return nil, ErrBots
 	}
-	room, participants, err := s.room(ctx, user.ID, roomID)
+	room, participants, err := s.room(ctx, user.ID, roomID, false)
 	if err != nil {
 		return nil, err
 	}

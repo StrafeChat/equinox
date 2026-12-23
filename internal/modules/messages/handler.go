@@ -191,6 +191,7 @@ func HTTPError(err error) (status int, body fiber.Map, ok bool) {
 	var verr *VerificationError
 	var aerr *AutomodError
 	var eerr *EmbedError
+	var cerr *ComponentError
 	switch {
 	case errors.Is(err, ErrRecipientDeleted):
 		return http.StatusForbidden, fiber.Map{"error": err.Error(), "code": "recipient_deleted"}, true
@@ -200,7 +201,9 @@ func HTTPError(err error) (status int, body fiber.Map, ok bool) {
 	case errors.As(err, &eerr):
 		// The path names the first field refused, so a bot developer sees what to fix.
 		return http.StatusBadRequest, fiber.Map{"error": eerr.Error(), "code": "invalid_embed", "path": eerr.Path}, true
-	case errors.Is(err, ErrEmbedsForBots), errors.Is(err, ErrEmbedsEncrypted):
+	case errors.As(err, &cerr):
+		return http.StatusBadRequest, fiber.Map{"error": cerr.Error(), "code": "invalid_component", "path": cerr.Path}, true
+	case errors.Is(err, ErrEmbedsForBots), errors.Is(err, ErrEmbedsEncrypted), errors.Is(err, ErrComponentsForBots), errors.Is(err, ErrComponentsEncrypted):
 		return http.StatusBadRequest, fiber.Map{"error": err.Error()}, true
 	case errors.Is(err, ErrForwardWithContent):
 		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "forward_with_content"}, true
@@ -361,8 +364,8 @@ func (h *Handler) Edit(c fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &in); err != nil {
 		return BadBody(c, err)
 	}
-	if in.Ciphertext == "" && in.Plaintext == "" && !in.Embeds.Set {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "ciphertext, plaintext, or embeds required"})
+	if in.Ciphertext == "" && in.Plaintext == "" && !in.Embeds.Set && !in.Components.Set {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "ciphertext, plaintext, embeds or components required"})
 	}
 	msg, err := h.svc.Edit(c.Context(), user.ID, roomID, msgID, &in)
 	if err != nil {
@@ -388,6 +391,7 @@ func (h *Handler) Edit(c fiber.Ctx) error {
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 		}
 		if errors.Is(err, ErrInvalidEmbed) || errors.Is(err, ErrEmbedsForBots) || errors.Is(err, ErrEmbedsEncrypted) || errors.Is(err, ErrEmbedForbidden) ||
+			errors.Is(err, ErrInvalidComponent) || errors.Is(err, ErrComponentsForBots) || errors.Is(err, ErrComponentsEncrypted) ||
 			errors.Is(err, ErrAutomod) {
 			status, body, _ := HTTPError(err)
 			return c.Status(status).JSON(body)
@@ -398,12 +402,11 @@ func (h *Handler) Edit(c fiber.Ctx) error {
 	return c.JSON(h.svc.MessageJSON(c.Context(), msg, nil))
 }
 
-// BadBody answers a create or edit body that did not decode: a refused embed names its field,
-// anything else is malformed JSON.
+// BadBody answers a create or edit body that did not decode: a refused embed
+// or component names its field, anything else is malformed JSON.
 func BadBody(c fiber.Ctx, err error) error {
-	var eerr *EmbedError
-	if errors.As(err, &eerr) {
-		status, body, _ := HTTPError(eerr)
+	if errors.Is(err, ErrInvalidEmbed) || errors.Is(err, ErrInvalidComponent) {
+		status, body, _ := HTTPError(err)
 		return c.Status(status).JSON(body)
 	}
 	return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid json"})
@@ -479,6 +482,7 @@ func (s *Service) messageToJSON(m *Message, reactions []ReactionSummary) fiber.M
 		out["attachments"] = atts
 	}
 	out["embeds"] = s.embedsJSON(m)
+	out["components"] = append([]Component{}, m.Components()...)
 	if m.DeletedAt != nil && !m.DeletedAt.IsZero() {
 		out["deleted_at"] = m.DeletedAt
 	}

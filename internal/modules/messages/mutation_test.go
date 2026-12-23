@@ -16,7 +16,7 @@ import (
 
 type lostEdit struct{ Repository }
 
-func (lostEdit) Update(context.Context, int64, int64, string, string, *string) (*Message, error) {
+func (lostEdit) Update(context.Context, int64, int64, string, string, *string, *string) (*Message, error) {
 	return nil, nil
 }
 

@@ -97,6 +97,8 @@ type Message struct {
 	SnapshotJSON  string `db:"snapshot" json:"-"`
 	// InteractionJSON is the command a bot's message answers (Interaction), "" otherwise.
 	InteractionJSON string `db:"interaction" json:"-"`
+	// ComponentsJSON is a bot's buttons and menus (components.go), "" for none.
+	ComponentsJSON string `db:"components" json:"-"`
 }
 
 // Attachments decodes the message's attachment list (nil when there are none).
@@ -227,6 +229,8 @@ type CreateMessageInput struct {
 	// Embeds are a bot's rich embeds (embeds.go): plaintext rooms only, Embed Links in a
 	// space room. An image may name one of Attachments as attachment://<filename or id>.
 	Embeds EmbedList `json:"embeds,omitzero"`
+	// Components are a bot's buttons and select menus (components.go): plaintext rooms only.
+	Components ComponentList `json:"components,omitzero"`
 	// MessageReference with type 1 (RefTypeForward) makes this message a forward of the
 	// message it names (forward.go): no text, files or embeds of its own. A reply keeps
 	// using ReplyToID.
@@ -249,6 +253,8 @@ type EditMessageInput struct {
 	// Embeds replaces the message's embeds when present; null or [] clears them, absent
 	// leaves them as they are (Discord's rule).
 	Embeds EmbedList `json:"embeds,omitzero"`
+	// Components, by the same rule.
+	Components ComponentList `json:"components,omitzero"`
 }
 
 // Pin is one row of room_pins: a room's pinned messages, newest pin first.
