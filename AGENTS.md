@@ -332,6 +332,16 @@ Go identifiers, error strings, docs:
   go out debounced. Which reminder someone asked for stays on their own instance and is never
   relayed; `StartEventWorker` sends them as a PM from the official account. Changing events is
   **Manage Events** (bit 33, space-scoped) and audit-logged; answering needs only seeing one.
+- **Commands (`internal/modules/commands`, `docs/pages/04c-commands.md` in the web repo)**: an
+  application declares them, the person's instance and the bot's each check a use (`check`) by
+  their own copy of the space, and the space's origin keeps who may use what
+  (`spaces/command_settings.go`, Manage Space, audit-logged). `usable()` is the one rule: the
+  bot's and the command's limits must both allow it, administrators pass role and room limits
+  but not a switched-off command. What someone fills in is given to the bot and kept nowhere;
+  an ephemeral answer goes only to that person's gateway channel and is never stored. An
+  answer's `interaction` is set by the server (`messages/interaction.go`), never read from a
+  bot's body, and across instances the origin believes it only with a ticket signed by the
+  person's home (`federation/commands.go`). Never in an encrypted room.
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code

@@ -452,6 +452,7 @@ func (s *Service) addMember(ctx context.Context, sp *Space, userID int64, roleID
 	if err := s.repo.AddMember(ctx, sp.ID, userID, roleIDs, MemberProfile{}); err != nil {
 		return err
 	}
+	s.botCache.Delete(sp.ID)
 	if err := s.repo.AddSpaceToUserSet(ctx, userID, sp.ID); err != nil {
 		return err
 	}

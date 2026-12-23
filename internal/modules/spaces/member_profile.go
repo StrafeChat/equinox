@@ -618,6 +618,7 @@ func (s *Service) removeMemberRow(ctx context.Context, spaceID, userID int64, m 
 	if err := s.forgetAnswers(ctx, spaceID, userID); err != nil {
 		logger.Err("spaces", err, map[string]any{"space_id": spaceID, "user_id": userID, "stage": "event answers"})
 	}
+	s.forgetCommandSettings(ctx, spaceID, userID)
 	if m != nil {
 		s.releaseMemberBlobs(ctx, spaceID, userID, m.Profile(), MemberProfile{})
 	}

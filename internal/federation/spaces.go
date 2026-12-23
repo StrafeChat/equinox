@@ -186,6 +186,8 @@ type SpaceSnapshot struct {
 	// missing (snapshotEvents).
 	Events         []SpaceEventWire `json:"events,omitempty"`
 	EventsComplete bool             `json:"events_complete,omitempty"`
+	// Commands is who may use which bots' commands (commands.go).
+	Commands *[]CommandSettingsWire `json:"commands,omitempty"`
 }
 
 // SpaceJoinRequest: POST /spaces/join - a user on the requesting instance redeems an
@@ -274,6 +276,8 @@ type SpaceMessageRequest struct {
 	// it from the source its user could read (announcements.go).
 	Snapshot  *messages.Snapshot `json:"snapshot,omitempty"`
 	Reference *ReferenceWire     `json:"reference,omitempty"`
+	// Interaction is the command a bot answers with this message (commands.go).
+	Interaction *InteractionWire `json:"interaction,omitempty"`
 }
 
 // SpaceMessageEditRequest: PATCH /spaces/messages.
@@ -578,6 +582,7 @@ func (s *Service) snapshot(ctx context.Context, sp *spaces.Space, peer string) (
 	}
 	out.VoiceRooms = s.voiceRoomsFor(ctx, sp.ID, peer, roomList)
 	out.Events, out.EventsComplete = s.snapshotEvents(ctx, sp.ID, peer)
+	out.Commands = s.snapshotCommands(ctx, sp.ID)
 	return out, nil
 }
 
@@ -1228,6 +1233,7 @@ func (s *Service) applyJoinSnapshot(ctx context.Context, domain string, user *au
 	}
 	s.storeMirrorPeers(ctx, spec.Space.ID, domain, snap.Peers)
 	s.applySnapshotEvents(ctx, domain, spec.Space.ID, &snap, time.Time{})
+	s.applySnapshotCommands(ctx, domain, spec.Space.ID, snap.Commands)
 	s.spaceSvc.AnnounceMirrorMember(ctx, spec.Space.ID, user.ID)
 	s.touchPeer(ctx, domain)
 	return spec.Space, nil
@@ -1394,6 +1400,7 @@ func (s *Service) CreateRemote(ctx context.Context, origin string, room *rooms.R
 		req.Snapshot = s.snapshotToWire(ctx, in.Snapshot)
 		req.Reference = s.referenceToWire(ctx, in.Reference)
 	}
+	req.Interaction = s.interactionWire(ctx, in.Interaction)
 	var reply MessageEvent
 	if _, err := s.client.Do(ctx, origin, http.MethodPost, "/spaces/messages", req, &reply); err != nil {
 		return nil, messageOriginError(err, origin, "/spaces/messages")
@@ -1903,6 +1910,7 @@ func (h *Handler) SpaceMessageCreate(c fiber.Ctx) error {
 			in.Reference = &messages.Reference{Type: messages.RefTypeForward}
 		}
 	}
+	in.Interaction = h.svc.vouchedInteraction(ctx, RequesterDomain(c), body.Room, actor, body.Interaction)
 	m, err := h.svc.msgSvc.CreateFromRemote(ctx, actor.ID, sc.room.ID, in, sanitizeAttachments(body.Attachments))
 	if err != nil {
 		return spaceFail(c, err, map[string]any{"room_id": sc.room.ID})

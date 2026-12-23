@@ -148,6 +148,11 @@ func (s *Service) embedUsers(out map[string]interface{}, m *Message, pool map[in
 	} else if a, ok := pool[m.SenderID]; ok {
 		out["author"] = a
 	}
+	if q, ok := out["interaction"].(map[string]interface{}); ok {
+		if a, ok := pool[m.Interaction().UserID]; ok {
+			q["user"] = a
+		}
+	}
 	if len(m.Mentions) > 0 {
 		mu := make([]map[string]interface{}, 0, len(m.Mentions))
 		for _, mid := range m.Mentions {
@@ -181,14 +186,14 @@ func (s *Service) referencedMessageJSON(ctx context.Context, m *Message) map[str
 		return nil
 	}
 	rj := map[string]interface{}(s.messageToJSON(ref, nil))
-	s.embedUsers(rj, ref, s.userObjects(ctx, append([]int64{senderUserID(ref)}, ref.Mentions...)))
+	s.embedUsers(rj, ref, s.userObjects(ctx, messageUserIDs(ref)))
 	return rj
 }
 
 // MessageJSON serializes one message with author / mentioned users / referenced message embedded.
 func (s *Service) MessageJSON(ctx context.Context, m *Message, reactions []ReactionSummary) map[string]interface{} {
 	out := map[string]interface{}(s.messageToJSON(m, reactions))
-	s.embedUsers(out, m, s.userObjects(ctx, append([]int64{senderUserID(m)}, m.Mentions...)))
+	s.embedUsers(out, m, s.userObjects(ctx, messageUserIDs(m)))
 	if ref := s.referencedMessageJSON(ctx, m); ref != nil {
 		out["referenced_message"] = ref
 	}
@@ -201,8 +206,7 @@ func (s *Service) MessageJSON(ctx context.Context, m *Message, reactions []React
 func (s *Service) MessagesJSON(ctx context.Context, msgs []Message, reactionsByMsg map[int64][]ReactionSummary) []map[string]interface{} {
 	ids := make([]int64, 0, len(msgs)*2)
 	for i := range msgs {
-		ids = append(ids, senderUserID(&msgs[i]))
-		ids = append(ids, msgs[i].Mentions...)
+		ids = append(ids, messageUserIDs(&msgs[i])...)
 	}
 	// Batch-fetch all distinct reply targets per room (one GetByIDs per room instead of N+1
 	// sequential GetByID calls), and fold their senders into the same user id batch.
@@ -231,8 +235,7 @@ func (s *Service) MessagesJSON(ctx context.Context, msgs []Message, reactionsByM
 				continue
 			}
 			refs[ref.ID] = &ref
-			ids = append(ids, senderUserID(&ref))
-			ids = append(ids, ref.Mentions...)
+			ids = append(ids, messageUserIDs(&ref)...)
 		}
 	}
 	pool := s.userObjects(ctx, ids)
@@ -256,7 +259,7 @@ func (s *Service) MessagesJSON(ctx context.Context, msgs []Message, reactionsByM
 // referenced message, for the realtime MESSAGE_CREATE / MESSAGE_UPDATE frames.
 func (s *Service) messageEventPayloadEnriched(ctx context.Context, m *Message) map[string]interface{} {
 	out := s.messageEventPayload(m)
-	s.embedUsers(out, m, s.userObjects(ctx, append([]int64{senderUserID(m)}, m.Mentions...)))
+	s.embedUsers(out, m, s.userObjects(ctx, messageUserIDs(m)))
 	if ref := s.referencedMessageJSON(ctx, m); ref != nil {
 		out["referenced_message"] = ref
 	}

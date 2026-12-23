@@ -482,6 +482,7 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 	// History is held to this as news is: a page is served, and kept, as it comes out of here.
 	if ev.SystemType == "" {
 		msg.SetEmbeds(s.acceptEmbeds(ctx, sc.room, sender, msg.IsWebhookMessage(), ev.Ciphertext, ev.Embeds))
+		msg.SetInteraction(s.relayedInteraction(ctx, from, sc, sender, ev.Interaction))
 	}
 	return msg, nil
 }

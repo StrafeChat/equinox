@@ -112,6 +112,7 @@ func (r *repo) Delete(ctx context.Context, id, ownerID int64) error {
 	}
 	batch := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
 	batch.Query("DELETE FROM applications WHERE id = ?", id)
+	batch.Query("DELETE FROM application_commands WHERE application_id = ?", id)
 	batch.Query("DELETE FROM applications_by_owner WHERE owner_id = ? AND id = ?", ownerID, id)
 	batch.Query("DELETE FROM bot_token_by_app WHERE application_id = ?", id)
 	if prev != "" {

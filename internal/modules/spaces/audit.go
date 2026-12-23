@@ -67,6 +67,10 @@ const (
 	AuditEventDelete = "event_delete"
 )
 
+// Who may use a bot's commands (command_settings.go); the target is the bot. changes only
+// carries "enabled", when the bot's commands were turned on or off as a whole.
+const AuditCommandSettingsUpdate = "command_settings_update"
+
 // Space profiles (member_profile.go); targets are user ids.
 const (
 	// A moderator changed or cleared another member's nickname: changes are
@@ -110,6 +114,7 @@ var userTargetActions = map[string]bool{
 	AuditMemberNickUpdate:      true,
 	AuditMemberProfileReset:    true,
 	AuditBotAdd:                true,
+	AuditCommandSettingsUpdate: true,
 	AuditMemberVoiceMute:       true,
 	AuditMemberVoiceDeafen:     true,
 	AuditMemberVoiceMove:       true,

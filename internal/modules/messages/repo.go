@@ -14,7 +14,7 @@ import (
 
 var messagesTable = table.New(table.Metadata{
 	Name:    "messages",
-	Columns: []string{"room_id", "id", "sender_id", "sender_device_id", "ciphertext", "plaintext", "reply_to_id", "mentions", "mention_everyone", "mention_roles", "system_type", "system_payload", "attachments", "embeds", "created_at", "updated_at", "deleted_at", "pinned_at", "pinned_by", "thread_id", "webhook_id", "masquerade", "flags", "reference", "snapshot"},
+	Columns: []string{"room_id", "id", "sender_id", "sender_device_id", "ciphertext", "plaintext", "reply_to_id", "mentions", "mention_everyone", "mention_roles", "system_type", "system_payload", "attachments", "embeds", "created_at", "updated_at", "deleted_at", "pinned_at", "pinned_by", "thread_id", "webhook_id", "masquerade", "flags", "reference", "snapshot", "interaction"},
 	PartKey: []string{"room_id"},
 	SortKey: []string{"id"},
 })
@@ -327,8 +327,8 @@ func (r *repo) ReplaceEmbeds(ctx context.Context, roomID, msgID int64, from, to 
 // non-E2EE rooms) remained fully recoverable from Scylla indefinitely.
 func (r *repo) SoftDelete(ctx context.Context, roomID, msgID int64) error {
 	now := time.Now().UTC()
-	cols := []string{"deleted_at", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds", "snapshot"}
-	values := []interface{}{now, "", "", nil, false, nil, "", "", ""}
+	cols := []string{"deleted_at", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds", "snapshot", "interaction"}
+	values := []interface{}{now, "", "", nil, false, nil, "", "", "", ""}
 	if r.gatewayRecovery {
 		cols = append(cols, "gateway_dirty")
 		values = append(values, gatewayWriteRevision(ctx))

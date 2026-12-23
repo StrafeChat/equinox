@@ -61,6 +61,8 @@ type Service struct {
 	apps applications.Repository
 	// announce is the announcements module (SetAnnouncements); nil until wired.
 	announce Announcements
+	// commands is the commands module (SetCommands); nil until wired.
+	commands Commands
 
 	// Relays to a peer go out in the order they were made, one at a time: ephemeral ones
 	// (typing, presence, calls) through an in-memory queue per peer, everything else
@@ -1028,6 +1030,7 @@ func (s *Service) messageEvent(ctx context.Context, ref RoomRef, m *messages.Mes
 		Flags:           messages.CleanFlags(m.Flags),
 		Reference:       s.referenceToWire(ctx, m.Reference()),
 		Snapshot:        s.snapshotToWire(ctx, m.Snapshot()),
+		Interaction:     s.interactionWire(ctx, m.Interaction()),
 	}
 	if m.SenderDeviceID != 0 {
 		ev.SenderDeviceID = id.Format(m.SenderDeviceID)

@@ -159,6 +159,8 @@ func (f *eventFed) AfterSpaceEventChanged(_ context.Context, e *SpaceEvent, move
 	f.relayed = append(f.relayed, relayedEvent{e.ID, moved, deleted})
 }
 
+func (f *eventFed) AfterCommandSettingsChanged(context.Context, int64, *CommandSettings) {}
+
 func (f *eventFed) RemoteAnswerEvent(_ context.Context, _ string, _ int64, _ *auth.User, _ int64, status string) (*SpaceEvent, error) {
 	f.asked = append(f.asked, status)
 	cp := *f.answer

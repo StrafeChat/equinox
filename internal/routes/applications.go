@@ -55,7 +55,8 @@ func SetupApplicationRoutes(d Deps) {
 	// Creating an app mints a bot user and secrets; keep a runaway client in check.
 	writeLimiter := limiter.New(limiter.Config{KeyGenerator: clientKey, Max: 20, Expiration: time.Minute})
 
-	// A bot has no business here: it cannot create applications (and so more bots).
+	registerCommandDeclareRoutes(d, requireAuth, svc, userRepo)
+	// A bot has no other business here: it cannot create applications (and so more bots).
 	r := d.App.Group("/applications", requireAuth, noBots)
 	r.Get("", h.List)
 	r.Post("", writeLimiter, h.Create)

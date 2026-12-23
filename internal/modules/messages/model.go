@@ -95,6 +95,8 @@ type Message struct {
 	// (Snapshot). Both "" on every other message.
 	ReferenceJSON string `db:"reference" json:"-"`
 	SnapshotJSON  string `db:"snapshot" json:"-"`
+	// InteractionJSON is the command a bot's message answers (Interaction), "" otherwise.
+	InteractionJSON string `db:"interaction" json:"-"`
 }
 
 // Attachments decodes the message's attachment list (nil when there are none).
@@ -234,6 +236,8 @@ type CreateMessageInput struct {
 	Snapshot *Snapshot `json:"-"`
 	// Reference is the forward's source as that home instance names it (federation only).
 	Reference *Reference `json:"-"`
+	// Interaction is the command this message answers (commands module; never from a client).
+	Interaction *Interaction `json:"-"`
 }
 
 // EditMessageInput is the payload for PATCH. Exactly one of Ciphertext/Plaintext is used,

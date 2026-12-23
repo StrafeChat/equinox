@@ -1086,6 +1086,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	}
 	m.SetAttachments(attachments)
 	m.SetEmbeds(embeds)
+	m.SetInteraction(in.Interaction)
 	if snap != nil {
 		m.Flags |= FlagHasSnapshot
 		m.SetSnapshot(snap)
@@ -1927,6 +1928,7 @@ func (s *Service) messageEventPayload(m *Message) map[string]interface{} {
 	}
 	s.addWebhookFields(out, m)
 	s.addReferenceFields(out, m)
+	addInteractionFields(out, m)
 	return out
 }
 

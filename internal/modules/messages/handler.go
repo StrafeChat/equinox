@@ -34,7 +34,7 @@ func (h *Handler) Create(c fiber.Ctx) error {
 	}
 	var in CreateMessageInput
 	if err := json.Unmarshal(c.Body(), &in); err != nil {
-		return badBody(c, err)
+		return BadBody(c, err)
 	}
 	if in.Ciphertext == "" && in.Plaintext == "" && len(in.Attachments) == 0 && len(in.Embeds.List) == 0 && in.MessageReference == nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "ciphertext, plaintext, attachments, embeds or a forward's message_reference required"})
@@ -359,7 +359,7 @@ func (h *Handler) Edit(c fiber.Ctx) error {
 	}
 	var in EditMessageInput
 	if err := json.Unmarshal(c.Body(), &in); err != nil {
-		return badBody(c, err)
+		return BadBody(c, err)
 	}
 	if in.Ciphertext == "" && in.Plaintext == "" && !in.Embeds.Set {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "ciphertext, plaintext, or embeds required"})
@@ -398,9 +398,9 @@ func (h *Handler) Edit(c fiber.Ctx) error {
 	return c.JSON(h.svc.MessageJSON(c.Context(), msg, nil))
 }
 
-// badBody answers a create or edit body that did not decode: a refused embed names its field,
+// BadBody answers a create or edit body that did not decode: a refused embed names its field,
 // anything else is malformed JSON.
-func badBody(c fiber.Ctx, err error) error {
+func BadBody(c fiber.Ctx, err error) error {
 	var eerr *EmbedError
 	if errors.As(err, &eerr) {
 		status, body, _ := HTTPError(eerr)
@@ -501,5 +501,6 @@ func (s *Service) messageToJSON(m *Message, reactions []ReactionSummary) fiber.M
 	}
 	s.addWebhookFields(out, m)
 	s.addReferenceFields(out, m)
+	addInteractionFields(out, m)
 	return out
 }

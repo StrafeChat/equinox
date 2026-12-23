@@ -46,6 +46,7 @@ func SetupMessagesRoutes(d Deps) {
 	// Room webhooks post through this messages service (its federator and thread hooks).
 	registerWebhookRoutes(d, requireAuth, msgSvc, roomRepo, spaceSvc, userRepo)
 
+	registerCommandRoutes(d, requireAuth, msgSvc, roomRepo, spaceSvc, userRepo)
 	registerSavedRoutes(d, requireAuth, msgSvc)
 	registerScheduledRoutes(d, requireAuth, msgSvc)
 

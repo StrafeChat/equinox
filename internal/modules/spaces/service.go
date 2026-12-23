@@ -61,6 +61,10 @@ type Service struct {
 	events      EventStore
 	eventCounts eventCounts
 	notify      func(ctx context.Context, userID int64, text string) error
+	// commands keeps who may use bots' commands (command_settings.go), nil with a repository
+	// that has none; botCache is the bots of each space.
+	commands CommandStore
+	botCache botCache
 	// now is time.Now; tests set it.
 	now func() time.Time
 	// memberRemoved: see SetMemberRemovedHook.
@@ -189,6 +193,7 @@ func (s *Service) roomGoing(ctx context.Context, spaceID, roomID int64) {
 func NewService(repo Repository, roomRepo rooms.Repository, userRepo auth.UserRepository, redis *redis.Client, cfg *config.Config) *Service {
 	s := &Service{repo: repo, roomRepo: roomRepo, userRepo: userRepo, redis: redis, cfg: cfg}
 	s.events, _ = repo.(EventStore)
+	s.commands, _ = repo.(CommandStore)
 	return s
 }
 

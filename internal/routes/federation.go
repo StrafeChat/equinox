@@ -98,6 +98,11 @@ func SetupFederationRoutes(d Deps) {
 	g.Get("/bots/:id", s2s, perPeerLimiter(600, time.Minute), h.BotGet)
 	g.Post("/bots/accept", s2s, perPeerLimiter(120, time.Hour), h.BotAccept)
 	g.Post("/bots/installed", s2s, h.BotInstalled)
+	// Commands: a bot's here, used by people elsewhere, and what bots elsewhere answer people
+	// here (federation/commands.go).
+	g.Post("/bots/commands", s2s, perPeerLimiter(600, time.Minute), h.BotCommands)
+	g.Post("/interactions", s2s, perPeerLimiter(1200, time.Minute), h.Interaction)
+	g.Post("/interactions/reply", s2s, perPeerLimiter(1200, time.Minute), h.InteractionReply)
 	// Pushed by the origin to every instance mirroring the space.
 	g.Post("/spaces/update", s2s, h.SpaceUpdate)
 	g.Post("/spaces/members", s2s, h.SpaceMembers)
@@ -107,6 +112,7 @@ func SetupFederationRoutes(d Deps) {
 	g.Post("/spaces/rooms", s2s, h.SpaceRooms)
 	g.Post("/spaces/emoji", s2s, h.SpaceEmoji)
 	g.Post("/spaces/events", s2s, h.SpaceEvents)
+	g.Post("/spaces/commands", s2s, h.SpaceCommands)
 	g.Post("/spaces/delete", s2s, h.SpaceDelete)
 	// One peer speaks for many users, so these limits are per instance and generous; they
 	// exist so a hostile peer cannot walk every account's device list or drain one-time-key

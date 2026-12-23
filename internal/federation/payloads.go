@@ -125,6 +125,8 @@ type MessageEvent struct {
 	Flags     int                `json:"flags,omitempty"`
 	Reference *ReferenceWire     `json:"reference,omitempty"`
 	Snapshot  *messages.Snapshot `json:"snapshot,omitempty"`
+	// Interaction is the command a bot's message answers (commands.go).
+	Interaction *InteractionWire `json:"interaction,omitempty"`
 }
 
 // WebhookRef is the origin's webhook behind a message: its id there and its name.
