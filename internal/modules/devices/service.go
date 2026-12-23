@@ -641,6 +641,10 @@ func (s *Service) deliverLocal(ctx context.Context, senderUserID, senderDeviceID
 // PollToDevice lists undelivered to-device messages (fallback for a device that was
 // offline when SendToDevice's live push went out).
 func (s *Service) PollToDevice(ctx context.Context, userID, deviceID int64) ([]ToDeviceMessage, error) {
+	// Before reading the queue, so the idle sweep cannot take a device that is collecting it.
+	if err := s.noteDeviceUse(ctx, userID, deviceID); err != nil {
+		logger.Err("devices", err, map[string]any{"user_id": userID, "device_id": deviceID, "step": "note_use"})
+	}
 	return s.repo.ListToDeviceMessages(ctx, userID, deviceID, 100)
 }
 
