@@ -800,11 +800,54 @@ func (s *Service) checkOverrideGrant(ctx context.Context, actorID, spaceID, room
 	return allow, deny, nil
 }
 
-// assertCanClearOverrides is the gate for an operation that removes every override a room
-// has at once (syncing it to its section): the actor must be able to view the room, and each
-// override being removed must pass the grant-subset rule, exactly as deleting it one by one
-// would. Owners and Administrators pass as they do everywhere.
+// checkOverrideTargets applies the same hierarchy to individual edits and to
+// clearing a room's overrides in bulk. Only the owner ignores rank. Deleted
+// roles and departed members may still have stale overrides to clean up.
+func (s *Service) checkOverrideTargets(ctx context.Context, actorID, spaceID int64, roles []SpaceRoomRoleOverride, users []SpaceRoomUserOverride) error {
+	if len(roles)+len(users) == 0 {
+		return nil
+	}
+	sp, everyone, byID, highest, err := s.roleContext(ctx, spaceID, actorID)
+	if err != nil {
+		return err
+	}
+	if actorID == sp.OwnerID {
+		return nil
+	}
+	for _, o := range roles {
+		if role := byID[o.RoleID]; role != nil && o.RoleID != everyone && role.Position >= highest {
+			return ErrRoleHierarchy
+		}
+	}
+	for _, o := range users {
+		if o.UserID == sp.OwnerID {
+			return ErrRoleHierarchy
+		}
+		ids, ok, err := s.repo.MemberRoleIDs(ctx, spaceID, o.UserID)
+		if err != nil {
+			return err
+		}
+		if ok && highestRolePosition(ids, everyone, byID) >= highest {
+			return ErrRoleHierarchy
+		}
+	}
+	return nil
+}
+
+// Syncing a room to its Section removes all its overrides. Check the same
+// targets and permission bits as deleting the overrides individually.
 func (s *Service) assertCanClearOverrides(ctx context.Context, actorID, spaceID, roomID int64) error {
+	userOv, err := s.repo.ListRoomUserOverrides(ctx, spaceID, roomID)
+	if err != nil {
+		return err
+	}
+	roleOv, err := s.repo.ListRoomRoleOverrides(ctx, spaceID, roomID)
+	if err != nil {
+		return err
+	}
+	if err := s.checkOverrideTargets(ctx, actorID, spaceID, roleOv, userOv); err != nil {
+		return err
+	}
 	base, err := s.SpacePermissionBase(ctx, actorID, spaceID)
 	if err != nil {
 		return err
@@ -819,18 +862,10 @@ func (s *Service) assertCanClearOverrides(ctx context.Context, actorID, spaceID,
 	if !permissions.Has(effective, permissions.PermViewRoom) {
 		return ErrMissingPerm
 	}
-	roleOv, err := s.repo.ListRoomRoleOverrides(ctx, spaceID, roomID)
-	if err != nil {
-		return err
-	}
 	for i := range roleOv {
 		if (roleOv[i].Allow|roleOv[i].Deny)&permissions.AllRoom&^effective != 0 {
 			return ErrPermissionEscalation
 		}
-	}
-	userOv, err := s.repo.ListRoomUserOverrides(ctx, spaceID, roomID)
-	if err != nil {
-		return err
 	}
 	for i := range userOv {
 		if (userOv[i].Allow|userOv[i].Deny)&permissions.AllRoom&^effective != 0 {
@@ -857,6 +892,9 @@ func (s *Service) PutRoomRoleOverride(ctx context.Context, actorID, spaceID, roo
 	r, err := s.repo.GetSpaceRole(ctx, spaceID, roleID)
 	if err != nil || r == nil {
 		return ErrRoleNotFound
+	}
+	if err := s.checkOverrideTargets(ctx, actorID, spaceID, []SpaceRoomRoleOverride{{RoleID: roleID}}, nil); err != nil {
+		return err
 	}
 	var curAllow, curDeny int64
 	if in.Allow.Legacy || in.Deny.Legacy {
@@ -918,6 +956,9 @@ func (s *Service) PutRoomUserOverride(ctx context.Context, actorID, spaceID, roo
 	}
 	if member == nil {
 		return ErrNotMember
+	}
+	if err := s.checkOverrideTargets(ctx, actorID, spaceID, nil, []SpaceRoomUserOverride{{UserID: targetUserID}}); err != nil {
+		return err
 	}
 	var curAllow, curDeny int64
 	if in.Allow.Legacy || in.Deny.Legacy {
@@ -988,6 +1029,9 @@ func (s *Service) DeleteRoomRoleOverride(ctx context.Context, actorID, spaceID, 
 	if cur == nil {
 		return nil
 	}
+	if err := s.checkOverrideTargets(ctx, actorID, spaceID, []SpaceRoomRoleOverride{{RoleID: roleID}}, nil); err != nil {
+		return err
+	}
 	if _, _, err := s.checkOverrideGrant(ctx, actorID, spaceID, roomID, cur.Allow, cur.Deny); err != nil {
 		return err
 	}
@@ -1035,6 +1079,9 @@ func (s *Service) DeleteRoomUserOverride(ctx context.Context, actorID, spaceID, 
 	}
 	if cur == nil {
 		return nil
+	}
+	if err := s.checkOverrideTargets(ctx, actorID, spaceID, nil, []SpaceRoomUserOverride{{UserID: targetUserID}}); err != nil {
+		return err
 	}
 	if _, _, err := s.checkOverrideGrant(ctx, actorID, spaceID, roomID, cur.Allow, cur.Deny); err != nil {
 		return err

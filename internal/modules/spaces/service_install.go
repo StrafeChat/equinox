@@ -152,8 +152,8 @@ func (s *Service) InstallRemoteBot(ctx context.Context, actorID, spaceID int64, 
 
 // InstallBot adds botUserID to the space with a role carrying `permissions` (masked to what
 // the actor may grant - never more than they hold themselves), and returns the bits that
-// were actually granted. Already a member: nothing changes and 0 is returned, matching a
-// re-authorisation of an installed bot.
+// were actually granted. Re-authorisation replaces the managed role's permissions,
+// including when the person unchecked every permission.
 func (s *Service) InstallBot(ctx context.Context, actorID, spaceID, botUserID, perms int64) (int64, error) {
 	bot, err := s.userRepo.GetByID(ctx, botUserID)
 	if err != nil {
@@ -182,12 +182,7 @@ func (s *Service) InstallBot(ctx context.Context, actorID, spaceID, botUserID, p
 	if ok, err := s.repo.IsMember(ctx, spaceID, botUserID); err != nil {
 		return 0, err
 	} else if ok {
-		// Re-authorising an installed bot re-applies its permissions to its role, the way
-		// Discord does; with nothing requested it is a no-op.
-		if granted == 0 {
-			return 0, nil
-		}
-		return s.updateBotRole(ctx, sp, bot, granted)
+		return s.updateBotRole(ctx, actorID, sp, bot, granted)
 	}
 	if ban, err := s.repo.GetBan(ctx, spaceID, botUserID); err != nil {
 		return 0, err
@@ -273,7 +268,7 @@ func (s *Service) insertBotRole(ctx context.Context, sp *Space, everyoneID int64
 
 // updateBotRole re-applies granted permissions to an installed bot's managed role (or
 // creates the role when the bot was first added with none).
-func (s *Service) updateBotRole(ctx context.Context, sp *Space, bot *auth.User, granted int64) (int64, error) {
+func (s *Service) updateBotRole(ctx context.Context, actorID int64, sp *Space, bot *auth.User, granted int64) (int64, error) {
 	eid, err := s.ensureEveryoneRoleID(ctx, sp)
 	if err != nil {
 		return 0, err
@@ -295,6 +290,11 @@ func (s *Service) updateBotRole(ctx context.Context, sp *Space, bot *auth.User, 
 		if r.BotID != bot.ID {
 			continue
 		}
+		old := r.Permissions
+		if old == granted {
+			unlock()
+			return granted, nil
+		}
 		r.Permissions = granted
 		r.UpdatedAt = time.Now().UTC()
 		err := s.repo.UpdateSpaceRole(ctx, r)
@@ -306,7 +306,14 @@ func (s *Service) updateBotRole(ctx context.Context, sp *Space, bot *auth.User, 
 		s.publishSpaceEvent(ctx, sp.ID, "SPACE_ROLE_UPDATE", spaceRoleEventData(r))
 		s.republishViewChanges(ctx, sp.ID, before)
 		s.fedRoleChanged(ctx, sp.ID, r, false)
+		s.audit(ctx, sp.ID, actorID, AuditRoleUpdate, id.Format(r.ID), map[string]change{
+			"permissions": {Old: old, New: granted},
+		}, "")
 		return granted, nil
+	}
+	if granted == 0 {
+		unlock()
+		return 0, nil
 	}
 	role, err := s.insertBotRole(ctx, sp, eid, bot, granted, roles)
 	unlock()
@@ -328,6 +335,9 @@ func (s *Service) updateBotRole(ctx context.Context, sp *Space, bot *auth.User, 
 	s.publishMemberUpdate(ctx, sp.ID, mem)
 	s.republishViewChanges(ctx, sp.ID, before)
 	s.fedMemberUpdated(ctx, sp.ID, bot.ID)
+	s.audit(ctx, sp.ID, actorID, AuditBotAdd, id.Format(bot.ID), map[string]change{
+		"permissions": {New: granted},
+	}, "")
 	return granted, nil
 }
 

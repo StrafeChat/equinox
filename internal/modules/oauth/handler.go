@@ -87,13 +87,16 @@ func (f *flexInt64) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// parsePermissions reads a permissions query/body value; absent or unparsable is 0.
-func parsePermissions(raw string) int64 {
+// Only an omitted request should suggest the application's defaults.
+func parsePermissions(raw string) *int64 {
+	if raw == "" {
+		return nil
+	}
 	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 	if err != nil || v < 0 {
-		return 0
+		v = 0
 	}
-	return v
+	return &v
 }
 
 // Info GET /oauth2/authorize/info - the consent screen's data (auth required: the user must

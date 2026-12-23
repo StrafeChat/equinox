@@ -1413,6 +1413,9 @@ func TestReinstallBot(t *testing.T) {
 	if granted, err := s.InstallBot(ctx, rfOwnerID, rfSpace, 700, 0); err != nil || granted != 0 {
 		t.Fatalf("install without permissions: %d %v", granted, err)
 	}
+	if _, err := s.InstallBot(ctx, rfOwnerID, rfSpace, 700, 0); err != nil {
+		t.Fatal(err)
+	}
 	if n := len(r.positions(rfSpace)); n != 4 {
 		t.Fatalf("%d roles: a role-less install made one", n)
 	}
@@ -1440,6 +1443,12 @@ func TestReinstallBot(t *testing.T) {
 	}
 	if got := r.roles[rfSpace][bot.ID].Permissions; got != permissions.PermManageRoles|permissions.PermKickMembers {
 		t.Errorf("permissions %d", got)
+	}
+	if _, err := s.InstallBot(ctx, rfOwnerID, rfSpace, 700, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.roles[rfSpace][bot.ID].Permissions; got != 0 {
+		t.Errorf("permissions left after unchecking all: %d", got)
 	}
 	if after := r.positions(rfSpace); !reflect.DeepEqual(after, before) {
 		t.Errorf("positions moved: %v -> %v", before, after)

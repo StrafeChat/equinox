@@ -187,16 +187,20 @@ type AuthorizeView struct {
 	Domain string
 }
 
-func (s *Service) AuthorizeInfo(ctx context.Context, userID int64, client ClientRef, redirectURI, rawScope string, perms int64) (*AuthorizeView, error) {
+func (s *Service) AuthorizeInfo(ctx context.Context, userID int64, client ClientRef, redirectURI, rawScope string, requested *int64) (*AuthorizeView, error) {
+	var perms int64
+	if requested != nil {
+		perms = *requested
+	}
 	req, err := s.validateRequest(ctx, userID, client, redirectURI, rawScope, perms)
 	if err != nil {
 		return nil, err
 	}
 	view := &AuthorizeView{App: req.App, Scopes: req.Scopes, Bot: req.Bot, Permissions: req.Permissions, Domain: req.Domain}
-	// A bot link that asks for nothing (its profile's "Add to Space", Discover, a bare link)
+	// A bot link that omits permissions (its profile's "Add to Space", Discover, a bare link)
 	// asks for what the developer set as the bot's default install permissions. Only the
 	// consent screen's suggestion: the approval still grants exactly what the person ticks.
-	if view.Bot != nil && perms == 0 && req.App != nil {
+	if view.Bot != nil && requested == nil && req.App != nil {
 		view.Permissions = req.App.InstallPermissions & permissions.AllSpace
 	}
 	if req.wantsBot() {
