@@ -183,13 +183,20 @@ func BirthdayMMDD(u *User) string {
 	return fmt.Sprintf("%02d-%02d", int(u.DateOfBirth.Month()), u.DateOfBirth.Day())
 }
 
+// CelebrateLeapBirthdays reports whether February 29 birthdays fall on
+// February 28 this year, and today is that day. The stored birthday stays 02-29.
+func CelebrateLeapBirthdays(today time.Time) bool {
+	return today.Month() == time.February && today.Day() == 28 && today.AddDate(0, 0, 1).Month() == time.March
+}
+
 func ProfilePublicExtras(u *User) map[string]interface{} {
 	m := map[string]interface{}{"pronouns": u.Pronouns}
 	if u.BirthdayOptIn && !u.DateOfBirth.IsZero() {
 		mo, d := int(u.DateOfBirth.Month()), u.DateOfBirth.Day()
 		m["birthday"] = fmt.Sprintf("%02d-%02d", mo, d)
 		now := time.Now().UTC()
-		m["is_birthday"] = int(now.Month()) == mo && now.Day() == d
+		m["is_birthday"] = (int(now.Month()) == mo && now.Day() == d) ||
+			(mo == 2 && d == 29 && CelebrateLeapBirthdays(now))
 	}
 	return m
 }
