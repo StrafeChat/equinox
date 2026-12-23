@@ -253,3 +253,25 @@ func TestHTTPWebhookMessagesAndDelete(t *testing.T) {
 		t.Errorf("execute after delete %d", status)
 	}
 }
+
+func TestWebhookCannotTargetPrivateThread(t *testing.T) {
+	w := newWorld(t)
+	app := w.app()
+	hook := w.create(t, owner, roomA, "CI")
+	url := "/webhooks/" + id.Format(hook.Webhook.ID)
+	hdr := map[string]string{"Authorization": "Webhook " + hook.Token}
+	w.rooms[threadA].ThreadPrivate = ptr(true)
+	for _, method := range []string{"POST", "GET", "PATCH", "DELETE"} {
+		path := url
+		if method != "POST" {
+			path += "/messages/123"
+		}
+		status, out, _ := do(t, app, method, path+"?thread_id="+id.Format(threadA), jsonBody(map[string]any{"content": "test"}), hdr)
+		if status != 400 || out["code"] != "thread_not_in_room" {
+			t.Errorf("%s: HTTP %d, code %v", method, status, out["code"])
+		}
+	}
+	if len(w.msgs.sent) != 0 {
+		t.Error("webhook sent to private thread")
+	}
+}

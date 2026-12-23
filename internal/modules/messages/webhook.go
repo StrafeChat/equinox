@@ -200,14 +200,16 @@ func dedupeIDs(in []int64) []int64 {
 }
 
 // WebhookRoom reports whether a webhook can post in a room: a space's text room, a voice
-// room's text chat, or a thread of either. Never a PM, a group PM or a Section.
+// room's text chat, or a public thread of either. Never a PM, a group PM or a Section.
 func WebhookRoom(room *rooms.Room) bool {
 	if room == nil || room.SpaceID == nil {
 		return false
 	}
 	switch room.Type {
-	case rooms.TypeSpaceText, rooms.TypeSpaceVoice, rooms.TypeThread:
+	case rooms.TypeSpaceText, rooms.TypeSpaceVoice:
 		return true
+	case rooms.TypeThread:
+		return !room.ThreadIsPrivate()
 	}
 	return false
 }

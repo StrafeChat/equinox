@@ -337,10 +337,7 @@ func (s *Service) AddBot(ctx context.Context, actorID, appID int64) (*auth.User,
 	if err := s.users.Create(ctx, bot); err != nil {
 		return nil, "", err
 	}
-	a.BotUserID = bot.ID
-	a.BotPublic = true
-	a.UpdatedAt = now
-	if err := s.repo.Update(ctx, a); err != nil {
+	if err := s.repo.AttachBot(ctx, a.ID, bot.ID, now); err != nil {
 		return nil, "", err
 	}
 	token, tokenHash := newToken()

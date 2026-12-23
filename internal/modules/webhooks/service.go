@@ -745,7 +745,9 @@ func (s *Service) target(ctx context.Context, wh *Webhook, threadID *int64) (int
 	if err != nil {
 		return 0, err
 	}
-	if th == nil || th.Type != rooms.TypeThread || th.ParentID == nil || *th.ParentID != wh.RoomID {
+	// A webhook has no membership in a private thread. Give the same
+	// answer as for an unrelated thread on every message operation.
+	if th == nil || th.Type != rooms.TypeThread || th.ThreadIsPrivate() || th.ParentID == nil || *th.ParentID != wh.RoomID {
 		return 0, ErrThreadNotInRoom
 	}
 	// A thread keeps the encryption its room had when it was started, so a room that turned

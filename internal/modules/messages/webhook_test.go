@@ -204,6 +204,7 @@ func TestCreateFromWebhookRoomRules(t *testing.T) {
 		{"encrypted", &rooms.Room{ID: mirrorRoom, Type: rooms.TypeSpaceText, SpaceID: &space, E2EEEnabled: &on}, ErrWebhookEncrypted},
 		{"a PM", &rooms.Room{ID: mirrorRoom, Type: rooms.TypePM}, ErrWebhookRoom},
 		{"a section", &rooms.Room{ID: mirrorRoom, Type: rooms.TypeRoomSection, SpaceID: &space}, ErrWebhookRoom},
+		{"a private thread", &rooms.Room{ID: mirrorRoom, Type: rooms.TypeThread, SpaceID: &space, ThreadPrivate: &on}, ErrWebhookRoom},
 		{"a locked thread", &rooms.Room{ID: mirrorRoom, Type: rooms.TypeThread, SpaceID: &space, ThreadLocked: &on}, ErrThreadLocked},
 	}
 	for _, tc := range cases {

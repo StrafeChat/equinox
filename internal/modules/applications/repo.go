@@ -29,6 +29,7 @@ type Repository interface {
 	GetByID(ctx context.Context, id int64) (*Application, error)
 	ListByOwner(ctx context.Context, ownerID int64) ([]Application, error)
 	Update(ctx context.Context, a *Application) error
+	AttachBot(ctx context.Context, appID, botID int64, at time.Time) error
 	Delete(ctx context.Context, id, ownerID int64) error
 
 	// Bot tokens: one live token per bot, hashed. SetBotToken replaces any previous one.
@@ -95,10 +96,24 @@ func (r *repo) ListByOwner(ctx context.Context, ownerID int64) ([]Application, e
 }
 
 func (r *repo) Update(ctx context.Context, a *Application) error {
-	stmt, names := applicationsTable.Update("name", "description", "icon", "secret_hash", "bot_user_id", "bot_public", "redirect_uris", "updated_at", "install_permissions")
+	stmt, names := applicationsTable.Update("name", "description", "icon", "secret_hash", "bot_public", "redirect_uris", "updated_at", "install_permissions")
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
-	return q.Bind(a.Name, a.Description, a.Icon, a.SecretHash, a.BotUserID, a.BotPublic, a.RedirectURIs, a.UpdatedAt, a.InstallPermissions, a.ID).Exec()
+	return q.Bind(a.Name, a.Description, a.Icon, a.SecretHash, a.BotPublic, a.RedirectURIs, a.UpdatedAt, a.InstallPermissions, a.ID).Exec()
+}
+
+// Link the account without writing back the visibility or other settings
+// the owner may have changed while the bot was being created.
+func (r *repo) AttachBot(ctx context.Context, appID, botID int64, at time.Time) error {
+	applied, err := r.session.Query("UPDATE applications SET bot_user_id = ?, updated_at = ? WHERE id = ? IF EXISTS", nil).
+		WithContext(ctx).Bind(botID, at, appID).ExecCASRelease()
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (r *repo) Delete(ctx context.Context, id, ownerID int64) error {
