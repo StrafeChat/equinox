@@ -68,29 +68,34 @@ func (h *Handler) keyRequester(c fiber.Ctx, fid string) (int64, bool) {
 // reachableLocal keeps the requested users this instance hosts whom requesterID may
 // exchange keys with. A user's own devices are always theirs to see.
 func (h *Handler) reachableLocal(ctx context.Context, requesterID int64, fids []string) (map[string]struct{}, error) {
-	out := make(map[string]struct{}, len(fids))
-	for _, fid := range fids {
-		_, domain, err := ParseFID(fid)
+	admitted := make([]bool, len(fids))
+	if err := devices.Concurrently(len(fids), func(i int) error {
+		_, domain, err := ParseFID(fids[i])
 		if err != nil || !h.svc.IsLocalServer(domain) {
-			continue
+			return nil
 		}
-		targetID, err := h.svc.ResolveLocalID(ctx, fid)
+		targetID, err := h.svc.ResolveLocalID(ctx, fids[i])
 		if err != nil {
-			continue
+			return nil
 		}
-		if targetID != requesterID {
-			if h.keyGate == nil {
-				continue
-			}
-			ok, err := h.keyGate.CanExchangeKeys(ctx, requesterID, targetID)
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				continue
-			}
+		if targetID == requesterID {
+			admitted[i] = true
+			return nil
 		}
-		out[fid] = struct{}{}
+		if h.keyGate == nil {
+			return nil
+		}
+		ok, err := h.keyGate.CanExchangeKeys(ctx, requesterID, targetID)
+		admitted[i] = ok && err == nil
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	out := make(map[string]struct{}, len(fids))
+	for i, fid := range fids {
+		if admitted[i] {
+			out[fid] = struct{}{}
+		}
 	}
 	return out, nil
 }
