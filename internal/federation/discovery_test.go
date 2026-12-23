@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gofiber/fiber/v3"
+
 	"github.com/StrafeChat/equinox/internal/config"
 )
 
@@ -69,5 +71,49 @@ func TestClampProfile(t *testing.T) {
 	}
 	if p.Banner == "" {
 		t.Error("https banner dropped")
+	}
+}
+
+func TestDiscoveryFederationURL(t *testing.T) {
+	strict := config.FederationConfig{}
+	dev := config.FederationConfig{AllowInsecure: true, StaticPeers: map[string]string{"b.local": "http://127.0.0.1:4100"}}
+	for _, tc := range []struct {
+		cfg            config.FederationConfig
+		peer, endpoint string
+		want           bool
+	}{
+		{strict, "b.example", "https://b.example/federation/v1", true},
+		{strict, "b.example", "https://API.b.example:443/api/federation/v1/", true},
+		{strict, "b.example:8443", "https://api.b.example:8443/api/federation/v1", true},
+		{strict, "b.example", "https://unrelated.example/api/federation/v1", false},
+		{strict, "b.example", "https://otherb.example/api/federation/v1", false},
+		{strict, "b.example", "https://b.example.other.example/api/federation/v1", false},
+		{strict, "b.example", "https://b.example:8443/api/federation/v1", false},
+		{strict, "b.example", "http://b.example/api/federation/v1", false},
+		{strict, "b.example", "https://name@b.example/api/federation/v1", false},
+		{strict, "b.example", "https://b.example/api/federation/v1?q=x", false},
+		{strict, "b.example", "https://b.example/api/federation/v1?", false},
+		{strict, "b.example", "https://b.example/api/federation/v1#fragment", false},
+		{strict, "b.example", "https://b.example/other/federation/v1", false},
+		{strict, "b.example", "https://b.example/api%2Ffederation/v1", false},
+		{dev, "b.local", "http://127.0.0.1:4100/federation/v1", true},
+		{dev, "b.local", "http://127.0.0.1:4101/federation/v1", false},
+		{dev, "b.local", "http://other.local/federation/v1", false},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			app := fiber.New()
+			app.Get(WellKnownPath, func(c fiber.Ctx) error {
+				return c.JSON(InstanceInfo{Domain: tc.peer, PublicKey: "test", FederationURL: tc.endpoint})
+			})
+			d := NewDiscovery(tc.cfg)
+			d.httpClientFor(tc.peer).Transport = appTransport{app}
+			info, err := d.Lookup(t.Context(), tc.peer, false)
+			if (err == nil) != tc.want {
+				t.Fatalf("Lookup(%s) = %+v, %v; want success %v", tc.peer, info, err, tc.want)
+			}
+			if !tc.want && d.c[tc.peer].info != nil {
+				t.Fatal("cached a rejected endpoint")
+			}
+		})
 	}
 }

@@ -219,15 +219,47 @@ func (d *Discovery) fetch(ctx context.Context, domain string) (*InstanceInfo, er
 	if info.FederationURL == "" || info.PublicKey == "" {
 		return nil, fmt.Errorf("federation: %s publishes an incomplete instance document", domain)
 	}
-	parsedFedURL, err := neturl.Parse(info.FederationURL)
-	if err != nil || parsedFedURL.Host == "" {
-		return nil, fmt.Errorf("federation: %s advertises an invalid federation URL", domain)
-	}
-	_, isStatic := d.cfg.StaticPeers[domain]
-	if !d.cfg.AllowInsecure && !isStatic {
-		if parsedFedURL.Scheme != "https" || !ValidPeerDomain(d.cfg, strings.ToLower(parsedFedURL.Host)) {
-			return nil, fmt.Errorf("federation: %s advertises an disallowed federation URL", domain)
-		}
+	if !d.validFederationURL(domain, info.FederationURL) {
+		return nil, fmt.Errorf("federation: %s advertises a disallowed federation URL", domain)
 	}
 	return &info, nil
+}
+
+// validFederationURL binds the base used for signed requests to the peer that
+// answered discovery. Compare the escaped path because the client appends the
+// operation directly to this URL.
+func (d *Discovery) validFederationURL(domain, raw string) bool {
+	u, err := neturl.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || strings.ContainsAny(raw, "?#") {
+		return false
+	}
+	if u.Scheme != "https" && !(d.cfg.AllowInsecure && u.Scheme == "http") {
+		return false
+	}
+	if path := u.EscapedPath(); path != BasePath && path != "/api"+BasePath {
+		return false
+	}
+	if base, ok := d.cfg.StaticPeers[domain]; ok {
+		// Static peers can use a private dialer. Only the operator can choose
+		// the destination, including the port of a local development proxy.
+		pinned, err := neturl.Parse(base)
+		return err == nil && u.Scheme == pinned.Scheme && strings.EqualFold(u.Host, pinned.Host)
+	}
+	if !ValidPeerDomain(d.cfg, strings.ToLower(u.Host)) {
+		return false
+	}
+	peer, port, _ := strings.Cut(domain, ":")
+	host := strings.ToLower(u.Hostname())
+	if host != peer && !strings.HasSuffix(host, "."+peer) {
+		return false
+	}
+	// Use the discovery port, treating implicit and explicit defaults alike.
+	defaultPort := "443"
+	if u.Scheme == "http" {
+		defaultPort = "80"
+	}
+	if port == "" {
+		port = defaultPort
+	}
+	return u.Port() == port || (u.Port() == "" && port == defaultPort)
 }
