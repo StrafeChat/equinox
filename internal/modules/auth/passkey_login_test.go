@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -102,12 +103,35 @@ func TestPasskeyLoginCounter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, token, err := s.FinishWebAuthnLogin(ctx, ch.Token, body, "", "")
-			if !errors.Is(err, tc.want) || (token != "") != (tc.want == nil) || (sessions.issued == 1) != (tc.want == nil) {
-				t.Errorf("error %v, sessions %d, want error %v", err, sessions.issued, tc.want)
+			// Submit the same signed assertion twice. Only one request may
+			// reach counter handling, even for a key with no counter.
+			var results [2]struct {
+				token string
+				err   error
 			}
-			if (store.writes == 0) != (tc.want == ErrInvalidWebAuthnResponse) {
-				t.Errorf("unexpected counter writes: %d", store.writes)
+			var wg sync.WaitGroup
+			for i := range results {
+				wg.Go(func() {
+					_, results[i].token, results[i].err = s.FinishWebAuthnLogin(ctx, ch.Token, body, "", "")
+				})
+			}
+			wg.Wait()
+			first, replay := results[0], results[1]
+			if errors.Is(first.err, ErrMFATokenInvalid) {
+				first, replay = replay, first
+			}
+			if !errors.Is(replay.err, ErrMFATokenInvalid) || replay.token != "" {
+				t.Errorf("repeat submission: error %v, issued token %t", replay.err, replay.token != "")
+			}
+			if !errors.Is(first.err, tc.want) || (first.token != "") != (tc.want == nil) || (sessions.issued == 1) != (tc.want == nil) {
+				t.Errorf("error %v, sessions %d, want error %v", first.err, sessions.issued, tc.want)
+			}
+			wantWrites := 1
+			if tc.want == ErrInvalidWebAuthnResponse {
+				wantWrites = 0
+			}
+			if store.writes != wantWrites {
+				t.Errorf("counter writes %d, want %d", store.writes, wantWrites)
 			}
 		})
 	}
