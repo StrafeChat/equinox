@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/StrafeChat/equinox/internal/buildinfo"
 	netmail "net/mail"
 	neturl "net/url"
 	"strconv"
@@ -16,6 +15,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
+	"golang.org/x/net/idna"
+
+	"github.com/StrafeChat/equinox/internal/buildinfo"
 	"github.com/StrafeChat/equinox/internal/logger"
 )
 
@@ -979,25 +982,33 @@ func validateMediaProxy(m MediaProxyConfig) error {
 	return nil
 }
 
-// loadTwoFactorConfig derives the WebAuthn relying-party identity from App.WebURL: the RP
-// ID is that URL's host (what a passkey is bound to) and the sole allowed origin is the URL
-// itself. WebAuthn stays off (WebAuthnEnabled false) until WEB_URL is set - there is no
-// separate WEBAUTHN_* variable to fill in, because a passkey registered under the wrong
-// origin simply fails in the browser, so the one place this can come from is the same
-// browser-facing URL the rest of the app already advertises.
+// A passkey is bound to the web hostname. The browser sends only the scheme,
+// ASCII hostname and non-default port as its origin, even for a web app under
+// a path. Keep passkeys off if WEB_URL cannot supply a valid relying party.
 func loadTwoFactorConfig(totpKey, webURL string) TwoFactorConfig {
 	tf := TwoFactorConfig{TOTPEncryptionKey: strings.TrimSpace(totpKey)}
-	if webURL == "" {
+	u, err := neturl.Parse(webURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || strings.HasPrefix(u.Host, "[") {
 		return tf
 	}
-	u, err := neturl.Parse(webURL)
-	if err != nil || u.Hostname() == "" {
+	host, err := idna.Lookup.ToASCII(u.Hostname())
+	if err != nil || protocol.ValidateRPID(host) != nil {
 		return tf
+	}
+	origin := u.Scheme + "://" + host
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil {
+			return tf
+		}
+		if !(u.Scheme == "https" && n == 443 || u.Scheme == "http" && n == 80) {
+			origin += ":" + strconv.FormatUint(n, 10)
+		}
 	}
 	tf.WebAuthnEnabled = true
-	tf.WebAuthnRPID = u.Hostname()
+	tf.WebAuthnRPID = host
 	tf.WebAuthnRPName = "StrafeChat"
-	tf.WebAuthnOrigins = []string{strings.TrimRight(webURL, "/")}
+	tf.WebAuthnOrigins = []string{origin}
 	return tf
 }
 
