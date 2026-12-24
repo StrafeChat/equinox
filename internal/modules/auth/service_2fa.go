@@ -356,7 +356,7 @@ func (s *service) BeginWebAuthnLogin(ctx context.Context, mfaToken string) (*pro
 	if u == nil {
 		return nil, ErrMFATokenInvalid
 	}
-	creds, err := s.loadCredentials(ctx, userID)
+	creds, _, err := s.loadCredentials(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +409,7 @@ func (s *service) FinishWebAuthnLogin(ctx context.Context, mfaToken string, body
 	if u == nil {
 		return nil, "", ErrMFATokenInvalid
 	}
-	creds, err := s.loadCredentials(ctx, userID)
+	creds, rows, err := s.loadCredentials(ctx, userID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -418,10 +418,12 @@ func (s *service) FinishWebAuthnLogin(ctx context.Context, mfaToken string, body
 		return nil, "", ErrInvalidWebAuthnResponse
 	}
 	updated, err := s.webauthn.ValidateLogin(webauthnUser{user: u, credentials: creds}, sessionData, parsed)
-	if err != nil {
+	if err != nil || updated.Authenticator.CloneWarning {
 		return nil, "", ErrInvalidWebAuthnResponse
 	}
-	s.persistCredential(ctx, userID, updated)
+	if err := s.persistCredential(ctx, rows, updated); err != nil {
+		return nil, "", err
+	}
 
 	return s.finishMFA(ctx, mfaToken, u, ip, userAgent)
 }
@@ -567,7 +569,7 @@ func (s *service) BeginWebAuthnRegistration(ctx context.Context, userID int64) (
 	if u == nil {
 		return nil, ErrInvalidCredentials
 	}
-	creds, err := s.loadCredentials(ctx, userID)
+	creds, _, err := s.loadCredentials(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -799,31 +801,38 @@ func (s *service) verifyPassword(ctx context.Context, u *User, password string) 
 	return verifyPasswordFor(ctx, s.repo, u, password)
 }
 
-func (s *service) loadCredentials(ctx context.Context, userID int64) ([]webauthn.Credential, error) {
+func (s *service) loadCredentials(ctx context.Context, userID int64) ([]webauthn.Credential, []WebAuthnCredentialRow, error) {
 	rows, err := s.tfrepo.ListWebAuthnCredentials(ctx, userID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]webauthn.Credential, 0, len(rows))
 	for _, row := range rows {
 		var c webauthn.Credential
 		if err := json.Unmarshal(row.Credential, &c); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		// Older versions saved CloneWarning. The library sets it on a bad
+		// assertion but never clears it. Judge this assertion against the
+		// stored counter without carrying over an earlier warning.
+		c.Authenticator.CloneWarning = false
 		out = append(out, c)
 	}
-	return out, nil
+	return out, rows, nil
 }
 
-// persistCredential writes back the fields a login ceremony updates (sign count, clone
-// warning, the UV/BS flags) - required after every successful login per the library's own
-// storage guidance, not merely nice to have: skipping it means the next ceremony can't tell
-// a cloned authenticator from a legitimate one.
-func (s *service) persistCredential(ctx context.Context, userID int64, cred *webauthn.Credential) {
-	credJSON, err := json.Marshal(cred)
+// Use the exact stored bytes used for validation, including fields from older
+// versions that would be lost by decoding and re-encoding the credential.
+func (s *service) persistCredential(ctx context.Context, rows []WebAuthnCredentialRow, cred *webauthn.Credential) error {
+	data, err := json.Marshal(cred)
 	if err != nil {
-		return
+		return err
 	}
-	credIDStr := base64.RawURLEncoding.EncodeToString(cred.ID)
-	_ = s.tfrepo.UpdateWebAuthnCredential(ctx, userID, credIDStr, credJSON, time.Now().UTC())
+	id := base64.RawURLEncoding.EncodeToString(cred.ID)
+	for _, row := range rows {
+		if row.CredentialID == id {
+			return s.tfrepo.UpdateWebAuthnCredential(ctx, row, data, time.Now().UTC())
+		}
+	}
+	return ErrInvalidWebAuthnResponse
 }

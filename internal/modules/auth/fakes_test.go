@@ -262,7 +262,7 @@ func (f *memTwoFactor) GetWebAuthnCredential(_ context.Context, id int64, key st
 	}
 	return &WebAuthnCredentialRow{UserID: id, CredentialID: key}, nil
 }
-func (f *memTwoFactor) UpdateWebAuthnCredential(context.Context, int64, string, []byte, time.Time) error {
+func (f *memTwoFactor) UpdateWebAuthnCredential(context.Context, WebAuthnCredentialRow, []byte, time.Time) error {
 	return nil
 }
 func (f *memTwoFactor) DeleteWebAuthnCredential(context.Context, int64, string) error { return nil }

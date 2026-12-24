@@ -55,7 +55,7 @@ type TwoFactorRepository interface {
 	CreateWebAuthnCredential(ctx context.Context, row *WebAuthnCredentialRow) error
 	ListWebAuthnCredentials(ctx context.Context, userID int64) ([]WebAuthnCredentialRow, error)
 	GetWebAuthnCredential(ctx context.Context, userID int64, credentialID string) (*WebAuthnCredentialRow, error)
-	UpdateWebAuthnCredential(ctx context.Context, userID int64, credentialID string, credential []byte, lastUsedAt time.Time) error
+	UpdateWebAuthnCredential(ctx context.Context, previous WebAuthnCredentialRow, credential []byte, lastUsedAt time.Time) error
 	DeleteWebAuthnCredential(ctx context.Context, userID int64, credentialID string) error
 
 	// DeleteAllForUser drops every recovery code and passkey of a deleted account.
@@ -198,8 +198,11 @@ func (r *scyllaTwoFactorRepo) ConsumeRecoveryCode(ctx context.Context, userID in
 
 func (r *scyllaTwoFactorRepo) CreateWebAuthnCredential(ctx context.Context, row *WebAuthnCredentialRow) error {
 	row.CreatedAt = time.Now().UTC()
-	stmt, names := webauthnCredentialsTable.Insert()
-	return r.session.Query(stmt, names).WithContext(ctx).BindStruct(row).ExecRelease()
+	q := r.session.Session.Query(
+		"INSERT INTO webauthn_credentials_by_user (user_id, credential_id, credential, name, created_at) VALUES (?, ?, ?, ?, ?) IF NOT EXISTS",
+		row.UserID, row.CredentialID, row.Credential, row.Name, row.CreatedAt,
+	).WithContext(ctx)
+	return applyCredentialChange(q, ErrInvalidWebAuthnResponse)
 }
 
 func (r *scyllaTwoFactorRepo) ListWebAuthnCredentials(ctx context.Context, userID int64) ([]WebAuthnCredentialRow, error) {
@@ -231,14 +234,34 @@ func (r *scyllaTwoFactorRepo) GetWebAuthnCredential(ctx context.Context, userID 
 	return &row, nil
 }
 
-func (r *scyllaTwoFactorRepo) UpdateWebAuthnCredential(ctx context.Context, userID int64, credentialID string, credential []byte, lastUsedAt time.Time) error {
-	stmt, names := webauthnCredentialsTable.Update("credential", "last_used_at")
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	return q.Bind(credential, lastUsedAt, userID, credentialID).ExecRelease()
+func (r *scyllaTwoFactorRepo) UpdateWebAuthnCredential(ctx context.Context, previous WebAuthnCredentialRow, credential []byte, lastUsedAt time.Time) error {
+	// A concurrent login may have advanced the counter, or the account
+	// holder may have removed this passkey since assertion validation.
+	q := r.session.Session.Query(
+		"UPDATE webauthn_credentials_by_user SET credential = ?, last_used_at = ? WHERE user_id = ? AND credential_id = ? IF credential = ?",
+		credential, lastUsedAt, previous.UserID, previous.CredentialID, previous.Credential,
+	).WithContext(ctx)
+	return applyCredentialChange(q, ErrInvalidWebAuthnResponse)
 }
 
 func (r *scyllaTwoFactorRepo) DeleteWebAuthnCredential(ctx context.Context, userID int64, credentialID string) error {
-	stmt, names := webauthnCredentialsTable.Delete()
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	return q.Bind(userID, credentialID).ExecRelease()
+	q := r.session.Session.Query(
+		"DELETE FROM webauthn_credentials_by_user WHERE user_id = ? AND credential_id = ? IF EXISTS",
+		userID, credentialID,
+	).WithContext(ctx)
+	return applyCredentialChange(q, ErrWebAuthnCredentialNotFound)
+}
+
+// Keep registration, counter changes and removal in the same Scylla
+// lightweight transaction order, including across API replicas.
+func applyCredentialChange(q *gocql.Query, conflict error) error {
+	defer q.Release()
+	applied, err := q.MapScanCAS(map[string]interface{}{})
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return conflict
+	}
+	return nil
 }
