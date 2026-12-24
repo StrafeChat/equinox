@@ -29,6 +29,7 @@ var (
 	ErrInvalidWebAuthnResponse = errors.New("passkey verification failed")
 
 	// Settings-time errors.
+	ErrPasskeyLimit               = errors.New("passkey limit reached")
 	ErrFactorChangeBusy           = errors.New("another two-factor settings change is in progress")
 	ErrNoSecondFactor             = errors.New("enable a second factor before generating recovery codes")
 	ErrTOTPAlreadyEnabled         = errors.New("authenticator app is already enabled")
@@ -53,6 +54,9 @@ const (
 	// A passkey label is rendered in the passkeys list; bound it rather than storing
 	// whatever length a crafted query string carries.
 	maxPasskeyNameRunes = 64
+	// Every passkey participates in login. Bound new enrollments without
+	// hiding any of the keys an account has already registered.
+	maxPasskeys = 20
 )
 
 // TwoFactorService is the account-security half of Service: verifying a second factor
@@ -156,10 +160,10 @@ func (s *service) loadPendingMFA(ctx context.Context, mfaToken string) (int64, e
 	return p.UserID, nil
 }
 
-// takeMFAState atomically consumes a pending login or its passkey ceremony.
-func (s *service) takeMFAState(ctx context.Context, namespace, token, redisKey string) ([]byte, error) {
+// takeMFAState atomically consumes a pending login or a passkey ceremony.
+func (s *service) takeMFAState(ctx context.Context, namespace, stateKey, redisKey string) ([]byte, error) {
 	if st := s.ephemeral(); st != nil {
-		raw, ok, err := st.Take(ctx, namespace, mfaTokenHash(token))
+		raw, ok, err := st.Take(ctx, namespace, stateKey)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +182,7 @@ func (s *service) takeMFAState(ctx context.Context, namespace, token, redisKey s
 // All factors compete for the same pending login. Only its winner can
 // issue a session, and a ban imposed since the first step still applies.
 func (s *service) finishMFA(ctx context.Context, mfaToken string, u *User, ip, userAgent string) (*User, string, error) {
-	raw, err := s.takeMFAState(ctx, authNSMPending, mfaToken, s.mfaPendingKey(mfaToken))
+	raw, err := s.takeMFAState(ctx, authNSMPending, mfaTokenHash(mfaToken), s.mfaPendingKey(mfaToken))
 	if err != nil {
 		return nil, "", err
 	}
@@ -394,7 +398,7 @@ func (s *service) FinishWebAuthnLogin(ctx context.Context, mfaToken string, body
 	}
 	// A passkey assertion belongs to exactly one ceremony. A new attempt
 	// must begin a fresh ceremony, even if validation below fails.
-	sessionRaw, err := s.takeMFAState(ctx, authNSMCeremony, mfaToken, s.mfaCeremonyKey(mfaToken))
+	sessionRaw, err := s.takeMFAState(ctx, authNSMCeremony, mfaTokenHash(mfaToken), s.mfaCeremonyKey(mfaToken))
 	if err != nil {
 		return nil, "", err
 	}
@@ -558,6 +562,17 @@ func (s *service) DisableTOTP(ctx context.Context, userID int64, password string
 	return s.repo.SetTOTP(ctx, userID, "", false)
 }
 
+func (s *service) registrationRows(ctx context.Context, userID int64) ([]WebAuthnCredentialRow, error) {
+	rows, err := s.tfrepo.ListWebAuthnCredentials(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) >= maxPasskeys {
+		return nil, ErrPasskeyLimit
+	}
+	return rows, nil
+}
+
 func (s *service) BeginWebAuthnRegistration(ctx context.Context, userID int64) (*protocol.CredentialCreation, error) {
 	if s.webauthn == nil {
 		return nil, ErrWebAuthnNotConfigured
@@ -569,7 +584,11 @@ func (s *service) BeginWebAuthnRegistration(ctx context.Context, userID int64) (
 	if u == nil {
 		return nil, ErrInvalidCredentials
 	}
-	creds, _, err := s.loadCredentials(ctx, userID)
+	rows, err := s.registrationRows(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	creds, err := decodeCredentials(rows)
 	if err != nil {
 		return nil, err
 	}
@@ -611,22 +630,13 @@ func (s *service) FinishWebAuthnRegistration(ctx context.Context, userID int64, 
 		return nil, err
 	}
 	defer release()
-	var sessionRaw []byte
-	if st := s.ephemeral(); st != nil {
-		b, ok, getErr := st.Get(ctx, authNSWebAuthnReg, fmt.Sprint(userID))
-		if getErr != nil {
-			return nil, getErr
-		}
-		if !ok {
-			return nil, ErrMFATokenInvalid
-		}
-		sessionRaw = b
-	} else {
-		var getErr error
-		sessionRaw, getErr = s.redis.Get(ctx, s.webauthnRegKey(userID)).Bytes()
-		if getErr != nil {
-			return nil, ErrMFATokenInvalid
-		}
+	sessionRaw, err := s.takeMFAState(ctx, authNSWebAuthnReg, fmt.Sprint(userID), s.webauthnRegKey(userID))
+	if err != nil {
+		return nil, err
+	}
+	// Recheck under the factor lock in case another enrollment finished.
+	if _, err := s.registrationRows(ctx, userID); err != nil {
+		return nil, err
 	}
 	var sessionData webauthn.SessionData
 	if err := json.Unmarshal(sessionRaw, &sessionData); err != nil {
@@ -640,12 +650,6 @@ func (s *service) FinishWebAuthnRegistration(ctx context.Context, userID int64, 
 	if err != nil {
 		return nil, ErrInvalidWebAuthnResponse
 	}
-	if st := s.ephemeral(); st != nil {
-		_ = st.Del(ctx, authNSWebAuthnReg, fmt.Sprint(userID))
-	} else {
-		_ = s.redis.Del(ctx, s.webauthnRegKey(userID)).Err()
-	}
-
 	credJSON, err := json.Marshal(cred)
 	if err != nil {
 		return nil, err
@@ -806,11 +810,16 @@ func (s *service) loadCredentials(ctx context.Context, userID int64) ([]webauthn
 	if err != nil {
 		return nil, nil, err
 	}
+	creds, err := decodeCredentials(rows)
+	return creds, rows, err
+}
+
+func decodeCredentials(rows []WebAuthnCredentialRow) ([]webauthn.Credential, error) {
 	out := make([]webauthn.Credential, 0, len(rows))
 	for _, row := range rows {
 		var c webauthn.Credential
 		if err := json.Unmarshal(row.Credential, &c); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		// Older versions saved CloneWarning. The library sets it on a bad
 		// assertion but never clears it. Judge this assertion against the
@@ -818,7 +827,7 @@ func (s *service) loadCredentials(ctx context.Context, userID int64) ([]webauthn
 		c.Authenticator.CloneWarning = false
 		out = append(out, c)
 	}
-	return out, rows, nil
+	return out, nil
 }
 
 // Use the exact stored bytes used for validation, including fields from older

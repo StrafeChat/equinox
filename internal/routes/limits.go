@@ -81,9 +81,9 @@ func (s *redisLimiterStorage) DeleteWithContext(ctx context.Context, key string)
 	return s.rdb.Del(ctx, s.prefix+key).Err()
 }
 
-func (s *redisLimiterStorage) Reset() error                        { return nil }
+func (s *redisLimiterStorage) Reset() error                           { return nil }
 func (s *redisLimiterStorage) ResetWithContext(context.Context) error { return nil }
-func (s *redisLimiterStorage) Close() error                        { return nil }
+func (s *redisLimiterStorage) Close() error                           { return nil }
 
 // securityLimiter enforces a globally consistent fixed-window rate limit on
 // security-critical routes (auth, 2FA, SSO, OAuth token, invites, reports). When
@@ -130,17 +130,24 @@ func securityLimiter(bucket string, max int, per time.Duration, keyGen func(fibe
 // throttle everyone behind it. Mount it after RequireAuth.
 func perUserLimiter(max int, per time.Duration) fiber.Handler {
 	return limiter.New(limiter.Config{
-		Max:        max,
-		Expiration: per,
-		Storage:    nextLimiterStorage(),
-		KeyGenerator: func(c fiber.Ctx) string {
-			if u := auth.GetUser(c); u != nil {
-				return "u:" + strconv.FormatInt(u.ID, 10)
-			}
-			return clientKey(c)
-		},
+		Max:          max,
+		Expiration:   per,
+		Storage:      nextLimiterStorage(),
+		KeyGenerator: accountKey,
 		LimitReached: rateLimited,
 	})
+}
+
+// Keep separate budgets so starting a ceremony cannot exhaust its finish allowance.
+func passkeyRegistrationLimiter(step string) fiber.Handler {
+	return securityLimiter("passkey_register_"+step, 10, time.Minute, accountKey)
+}
+
+func accountKey(c fiber.Ctx) string {
+	if u := auth.GetUser(c); u != nil {
+		return "u:" + strconv.FormatInt(u.ID, 10)
+	}
+	return clientKey(c)
 }
 
 // clientKey is the limiter key for a client that has not signed in: its address, with an

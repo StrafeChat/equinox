@@ -26,6 +26,8 @@ func twoFactorErrorStatus(err error) (int, string) {
 		return http.StatusUnauthorized, "invalid_recovery_code"
 	case errors.Is(err, ErrInvalidWebAuthnResponse):
 		return http.StatusUnauthorized, "invalid_passkey_response"
+	case errors.Is(err, ErrPasskeyLimit):
+		return http.StatusConflict, "passkey_limit"
 	case errors.Is(err, ErrFactorChangeBusy):
 		return http.StatusConflict, "factor_change_busy"
 	case errors.Is(err, ErrNoSecondFactor):

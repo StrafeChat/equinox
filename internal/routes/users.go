@@ -127,8 +127,8 @@ func SetupUsersRoutes(d Deps) {
 	me.Post("/2fa/totp/setup", authHandler.SetupTOTP)
 	me.Post("/2fa/totp/enable", twoFactorLimiter, authHandler.EnableTOTP)
 	me.Post("/2fa/totp/disable", twoFactorLimiter, authHandler.DisableTOTP)
-	me.Post("/2fa/webauthn/register/begin", authHandler.BeginWebAuthnRegistration)
-	me.Post("/2fa/webauthn/register/finish", authHandler.FinishWebAuthnRegistration)
+	me.Post("/2fa/webauthn/register/begin", passkeyRegistrationLimiter("begin"), authHandler.BeginWebAuthnRegistration)
+	me.Post("/2fa/webauthn/register/finish", passkeyRegistrationLimiter("finish"), authHandler.FinishWebAuthnRegistration)
 	me.Delete("/2fa/webauthn/:credential_id", twoFactorLimiter, authHandler.DeleteWebAuthnCredential)
 	me.Post("/2fa/recovery_codes/regenerate", twoFactorLimiter, authHandler.RegenerateRecoveryCodes)
 
