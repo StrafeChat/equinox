@@ -31,6 +31,12 @@ type SpaceRemover interface {
 	SetOfficial(ctx context.Context, spaceID int64, official bool) (*spaces.Space, error)
 }
 
+// BotModerator is what the instance needs from the spaces module about bots.
+type BotModerator interface {
+	RemoveBotEverywhere(ctx context.Context, botID int64, reason string) error
+	ReportBot(ctx context.Context, reporterID, spaceID, botID int64, reason, details string) error
+}
+
 // ModerationDeps is everything moderation reaches into beyond the instance's own tables.
 // Set through SetModeration so NewService keeps its two-argument shape for the invite
 // tests, and so a build without moderation wired in still serves invites.
@@ -42,8 +48,12 @@ type ModerationDeps struct {
 	Messages messages.Repository
 	Rooms    rooms.Repository
 	Remover  SpaceRemover
-	Redis    *redis.Client
-	Region   string
+	Bots     BotModerator
+	// TellBotHome passes a report of another instance's bot to that instance; nil without
+	// federation.
+	TellBotHome func(bot *auth.User, reason, details string)
+	Redis       *redis.Client
+	Region      string
 	// TwoFactor issues replacement recovery codes for an admin recovery action; Mailer
 	// delivers them to the user. Either may be nil (2FA store absent / email off).
 	TwoFactor auth.TwoFactorRepository
@@ -112,8 +122,9 @@ func (s *Service) banUser(ctx context.Context, actorID, userID int64, in BanInpu
 	if u == nil {
 		return nil, ErrUserNotFound
 	}
-	if u.IsRemote() {
-		// A shadow row has no sessions here and no login here; there is nothing to ban.
+	if u.IsRemote() && !u.Bot {
+		// A shadow row has no sessions here and no login here; there is nothing to ban. A bot
+		// can be blocked: federation asks for its ban before it lets the bot do anything here.
 		return nil, ErrCannotBanRemote
 	}
 	if existing, err := s.IsBanned(ctx, userID); err != nil {
@@ -135,6 +146,17 @@ func (s *Service) banUser(ctx context.Context, actorID, userID int64, in BanInpu
 	}
 	if err := s.mod.Repo.CreateBan(ctx, b); err != nil {
 		return nil, err
+	}
+
+	if u.IsRemote() {
+		if s.mod.Bots != nil {
+			// The block stands whatever happens here; a space this fails for can still kick it.
+			if err := s.mod.Bots.RemoveBotEverywhere(context.WithoutCancel(ctx), userID, reason); err != nil {
+				logger.Err("instance", err, map[string]any{"stage": "remove_blocked_bot", "user_id": userID})
+			}
+		}
+		s.audit(ctx, actorID, AuditUserBan, TargetUser, userID, reason)
+		return b, nil
 	}
 
 	// The ban is written first, so even if what follows fails the account cannot log in
@@ -404,6 +426,9 @@ func (s *Service) UnbanUser(ctx context.Context, actorID, userID int64) error {
 		return err
 	}
 	s.audit(ctx, actorID, AuditUserUnban, TargetUser, userID, "")
+	if u, err := s.mod.Users.GetByID(ctx, userID); err == nil && u != nil && u.Bot {
+		return nil
+	}
 	// Welcome them back through the official account; they can log in again now, so unlike
 	// a ban DM (SESSION_REVOKED already carries that) this one will actually be seen.
 	s.notifyBestEffort(ctx, userID, "Your ban on "+s.instanceName()+" has been lifted. Welcome back.")
@@ -488,7 +513,7 @@ func (s *Service) takeDownSpace(ctx context.Context, actorID, spaceID int64, rea
 // ----------------------------------------------------------------------------- users ----
 
 // SearchUsers finds accounts by the exact handles an administrator has to hand: an id, an
-// email, or a username. Scylla has no substring search and this instance does not run one;
+// email, a username, or a bot of another instance as in its link (client id@domain). Scylla has no substring search and this instance does not run one;
 // exact lookups are what a support request actually contains.
 func (s *Service) SearchUsers(ctx context.Context, actorID int64, query string) ([]*auth.User, error) {
 	if err := s.requireAdmin(ctx, actorID); err != nil {
@@ -510,6 +535,13 @@ func (s *Service) SearchUsers(ctx context.Context, actorID int64, query string) 
 	}
 	switch {
 	case strings.Contains(q, "@"):
+		if raw, domain, _ := strings.Cut(q, "@"); raw != "" {
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+				if err := add(s.mod.Users.GetByRemote(ctx, strings.ToLower(domain), n)); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if err := add(s.mod.Users.GetByEmail(ctx, strings.ToLower(q))); err != nil {
 			return nil, err
 		}
@@ -600,6 +632,7 @@ func (s *Service) CreateReport(ctx context.Context, reporterID int64, in CreateR
 	if len([]rune(details)) > MaxReportDetails {
 		return nil, ErrInvalidReport
 	}
+	var bot *auth.User
 	if in.TargetType == TargetUser {
 		if targetID == reporterID {
 			return nil, ErrReportSelf
@@ -610,6 +643,9 @@ func (s *Service) CreateReport(ctx context.Context, reporterID int64, in CreateR
 		}
 		if u == nil {
 			return nil, ErrUserNotFound
+		}
+		if u.Bot {
+			bot = u
 		}
 	} else {
 		sp, err := s.mod.Spaces.GetByID(ctx, targetID)
@@ -624,8 +660,23 @@ func (s *Service) CreateReport(ctx context.Context, reporterID int64, in CreateR
 	if err != nil {
 		return nil, err
 	}
+	// The people running the space hear about a bot too, without who reported it.
+	spaceID := optionalID(in.SpaceID)
+	toldSpace := false
+	if bot != nil && spaceID != nil && s.mod.Bots != nil {
+		if err := s.mod.Bots.ReportBot(ctx, reporterID, *spaceID, targetID, in.Reason, details); err != nil {
+			logger.Warn("instance", "report of bot %d not passed to space %d: %v", targetID, *spaceID, err)
+		} else {
+			toldSpace = true
+		}
+	}
 	for _, e := range existing {
 		if e.ReporterID == reporterID && e.Status == ReportOpen {
+			if toldSpace {
+				// Already in this queue; what they said now is with the space.
+				return &Report{ID: e.ID, ReporterID: reporterID, TargetType: in.TargetType, TargetID: targetID, SpaceID: spaceID,
+					Reason: in.Reason, Details: details, Status: ReportOpen, CreatedAt: e.CreatedAt, ToldSpace: true}, nil
+			}
 			return nil, ErrDuplicateReport
 		}
 	}
@@ -639,14 +690,45 @@ func (s *Service) CreateReport(ctx context.Context, reporterID int64, in CreateR
 		Details:    details,
 		Status:     ReportOpen,
 		CreatedAt:  time.Now().UTC(),
+		SpaceID:    spaceID,
+		ToldSpace:  toldSpace,
 	}
-	rep.SpaceID = optionalID(in.SpaceID)
 	rep.RoomID = optionalID(in.RoomID)
 	rep.MessageID = optionalID(in.MessageID)
 	if err := s.mod.Repo.CreateReport(ctx, rep); err != nil {
 		return nil, err
 	}
+	if in.TellHome && bot != nil && bot.IsRemote() && s.mod.TellBotHome != nil {
+		s.mod.TellBotHome(bot, in.Reason, details)
+		rep.ToldHome = true
+	}
 	return rep, nil
+}
+
+// FileForeignReport files what someone on another instance reported about a bot of this one.
+// Their instance does not say who they are.
+func (s *Service) FileForeignReport(ctx context.Context, domain string, bot *auth.User, reason, details string) error {
+	details = strings.TrimSpace(details)
+	if s.mod == nil || domain == "" || !validReason(reason) || len([]rune(details)) > MaxReportDetails {
+		return spaces.ErrInvalidBotReport
+	}
+	existing, err := s.mod.Repo.ListReportsByTarget(ctx, TargetUser, bot.ID)
+	if err != nil {
+		return err
+	}
+	open := 0
+	for _, e := range existing {
+		if e.ReporterID == 0 && e.Status == ReportOpen {
+			open++
+		}
+	}
+	if open >= maxOpenForeignReports {
+		return nil // enough to act on; the queue is for other things too
+	}
+	return s.mod.Repo.CreateReport(ctx, &Report{
+		ID: id.Next(), TargetType: TargetUser, TargetID: bot.ID, Reason: reason, Details: details,
+		Status: ReportOpen, CreatedAt: time.Now().UTC(), FromDomain: domain,
+	})
 }
 
 func optionalID(raw string) *int64 {

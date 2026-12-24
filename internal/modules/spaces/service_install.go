@@ -3,6 +3,7 @@ package spaces
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"time"
 
@@ -29,6 +30,8 @@ var (
 type InstallTarget struct {
 	Space     *Space
 	Grantable int64
+	// Current is what the bot's own role carries where it is in the space already, else nil.
+	Current *int64
 }
 
 // SpaceSummary is the light per-space row of GET /users/@me/spaces: what an OAuth2 app
@@ -67,8 +70,8 @@ func (s *Service) canInstallBots(ctx context.Context, actorID, spaceID int64) (*
 }
 
 // BotInstallTargets lists the spaces userID may add a bot to, for the consent screen's
-// space picker, each with the permissions that user could grant there.
-func (s *Service) BotInstallTargets(ctx context.Context, userID int64) ([]InstallTarget, error) {
+// space picker, each with the permissions that user could grant there and what bot has already.
+func (s *Service) BotInstallTargets(ctx context.Context, userID int64, bot *auth.User) ([]InstallTarget, error) {
 	summaries, err := s.ListSpaceSummaries(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -86,6 +89,12 @@ func (s *Service) BotInstallTargets(ctx context.Context, userID int64) ([]Instal
 		// A space hosted elsewhere is a target too (the bot is added through its origin);
 		// the picker says where it lives.
 		s.attachFederation(ctx, sm.Space)
+		if bot != nil && slices.Contains(bot.Spaces, sm.Space.ID) {
+			if snap, err := s.Snapshot(ctx, sm.Space.ID); err == nil && snap != nil {
+				cur := botGrant(snap.Roles, bot.ID)
+				out[len(out)-1].Current = &cur
+			}
+		}
 	}
 	return out, nil
 }
@@ -174,6 +183,16 @@ func (s *Service) InstallBot(ctx context.Context, actorID, spaceID, botUserID, p
 		}
 		return s.fed.RemoteInstallBot(ctx, origin, spaceID, actor, bot, 0, perms)
 	}
+	granted, err := s.installHere(ctx, actorID, spaceID, bot, perms)
+	if err == nil {
+		s.recordInstall(ctx, actorID, spaceID, bot, perms)
+	}
+	return granted, err
+}
+
+// installHere is InstallBot at the space's origin.
+func (s *Service) installHere(ctx context.Context, actorID, spaceID int64, bot *auth.User, perms int64) (int64, error) {
+	botUserID := bot.ID
 	sp, grantable, err := s.canInstallBots(ctx, actorID, spaceID)
 	if err != nil {
 		return 0, err
@@ -182,7 +201,7 @@ func (s *Service) InstallBot(ctx context.Context, actorID, spaceID, botUserID, p
 	if ok, err := s.repo.IsMember(ctx, spaceID, botUserID); err != nil {
 		return 0, err
 	} else if ok {
-		return s.updateBotRole(ctx, actorID, sp, bot, granted)
+		return s.updateBotRole(ctx, actorID, sp, bot, granted, perms)
 	}
 	if ban, err := s.repo.GetBan(ctx, spaceID, botUserID); err != nil {
 		return 0, err
@@ -268,7 +287,7 @@ func (s *Service) insertBotRole(ctx context.Context, sp *Space, everyoneID int64
 
 // updateBotRole re-applies granted permissions to an installed bot's managed role (or
 // creates the role when the bot was first added with none).
-func (s *Service) updateBotRole(ctx context.Context, actorID int64, sp *Space, bot *auth.User, granted int64) (int64, error) {
+func (s *Service) updateBotRole(ctx context.Context, actorID int64, sp *Space, bot *auth.User, granted, asked int64) (int64, error) {
 	eid, err := s.ensureEveryoneRoleID(ctx, sp)
 	if err != nil {
 		return 0, err
@@ -291,6 +310,8 @@ func (s *Service) updateBotRole(ctx context.Context, actorID int64, sp *Space, b
 			continue
 		}
 		old := r.Permissions
+		// What it has already and is to keep is not a grant, so whoever reviews it need not hold it.
+		granted |= old & asked & permissions.AllSpace
 		if old == granted {
 			unlock()
 			return granted, nil

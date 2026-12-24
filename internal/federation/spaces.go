@@ -1651,6 +1651,9 @@ func (s *Service) GetRemote(ctx context.Context, origin string, room *rooms.Room
 // storeHistory keeps a message read from the origin, without the bookkeeping a new
 // message gets (it is history, not news).
 func (s *Service) storeHistory(ctx context.Context, sc *roomScope, m *messages.Message) {
+	if m.Flags&messages.FlagWithheld != 0 {
+		return // the block may be lifted
+	}
 	if existing, err := s.msgRepo.GetByID(ctx, sc.room.ID, m.ID); err == nil && existing != nil {
 		return
 	}
@@ -1707,6 +1710,9 @@ func (h *Handler) spaceActor(c fiber.Ctx, fid string) (*auth.User, error) {
 	}
 	if u == nil {
 		return nil, ErrRemoteUserNotFound
+	}
+	if h.svc.botBlocked(c.Context(), u) {
+		return nil, errBotBlocked
 	}
 	return u, nil
 }
@@ -1775,6 +1781,9 @@ func (h *Handler) SpaceJoin(c fiber.Ctx) error {
 	user, err := h.svc.EnsureShadow(ctx, requester, body.User)
 	if err != nil {
 		return fail(c, err, map[string]any{"peer": requester})
+	}
+	if h.svc.botBlocked(ctx, user) {
+		return fail(c, errBotBlocked, nil)
 	}
 	if body.Presence != nil {
 		// Their status before the member is announced, so every mirror starts right.

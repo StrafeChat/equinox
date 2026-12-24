@@ -142,6 +142,9 @@ func (h *Handler) Info(c fiber.Ctx) error {
 				// A space hosted on another instance: the bot is added through its origin.
 				row["hosted_on"] = t.Space.Federation.OriginDomain
 			}
+			if t.Current != nil {
+				row["current_permissions"] = *t.Current
+			}
 			targets = append(targets, row)
 		}
 		out["spaces"] = targets

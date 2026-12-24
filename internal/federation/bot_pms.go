@@ -67,6 +67,9 @@ func (s *Service) AnnounceBotPM(ctx context.Context, rwp *rooms.RoomWithParticip
 	if len(users) != 2 || local == nil || remote == nil {
 		return 0, nil, rooms.ErrUserNotFound
 	}
+	if s.botBlocked(ctx, remote) {
+		return 0, nil, rooms.ErrBlocked
+	}
 	peer := remote.HomeDomain
 	// A PM that exists already may be registered under either side's name for it.
 	ref := RoomRef{OriginDomain: s.fcfg.Domain, OriginRoomID: id.Format(rwp.ID)}
@@ -169,7 +172,7 @@ func (h *Handler) BotPMOpen(c fiber.Ctx) error {
 	if err != nil {
 		return fail(c, err, map[string]any{"peer": requester})
 	}
-	if user.IsDeleted() {
+	if user.IsDeleted() || s.botBlocked(ctx, user) {
 		return refuseBotPM(c, http.StatusForbidden, codePMRefused, rooms.ErrBlocked)
 	}
 	plain, err := s.roomSvc.PMIsPlaintext(ctx, user.ID, target.ID)

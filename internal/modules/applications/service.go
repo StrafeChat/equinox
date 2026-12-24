@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -195,6 +196,7 @@ func (s *Service) Update(ctx context.Context, actorID, appID int64, in UpdateInp
 	if in.BotPublic != nil {
 		a.BotPublic = *in.BotPublic
 	}
+	asked, said := a.InstallPermissions, a.DisclosureJSON
 	if in.InstallPermissions != nil {
 		v := in.InstallPermissions.Resolve(a.InstallPermissions)
 		if err := permissions.CheckKnown(v); err != nil {
@@ -202,11 +204,32 @@ func (s *Service) Update(ctx context.Context, actorID, appID int64, in UpdateInp
 		}
 		a.InstallPermissions = v & permissions.AllSpace
 	}
+	if in.Disclosure != nil {
+		if err := in.Disclosure.Clean(); err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(in.Disclosure)
+		if err != nil {
+			return nil, err
+		}
+		a.DisclosureJSON = string(raw)
+	}
 	a.UpdatedAt = time.Now().UTC()
+	if a.InstallPermissions != asked || a.DisclosureJSON != said {
+		at := a.UpdatedAt
+		a.AsksChangedAt = &at
+	}
 	if err := s.repo.Update(ctx, a); err != nil {
 		return nil, err
 	}
 	return a, nil
+}
+
+// Describe fills in what people are shown about an application's bot (About).
+func (s *Service) Describe(ctx context.Context, a *Application, bot *auth.User) {
+	if a.HasBot() {
+		a.About = AboutOf(ctx, s.users, a, bot)
+	}
 }
 
 // Delete is the developer deleting their own application. Its bot account goes with it,

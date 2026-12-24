@@ -66,6 +66,7 @@ type Federator interface {
 	noteFederator
 	eventFederator
 	commandFederator
+	botTrustFederator
 	AfterSpaceUpdated(ctx context.Context, sp *Space)
 	AfterSpaceDeleted(ctx context.Context, sp *Space)
 	AfterSpaceMemberAdded(ctx context.Context, spaceID int64, m *SpaceMember)

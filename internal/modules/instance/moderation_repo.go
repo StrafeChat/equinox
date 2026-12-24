@@ -34,7 +34,7 @@ var instanceIPBansTable = table.New(table.Metadata{
 
 var reportColumns = []string{
 	"id", "reporter_id", "target_type", "target_id", "space_id", "room_id", "message_id",
-	"reason", "details", "status", "created_at", "resolved_by", "resolved_at", "resolution", "resolution_note",
+	"reason", "details", "status", "created_at", "resolved_by", "resolved_at", "resolution", "resolution_note", "from_domain",
 }
 
 var reportsTable = table.New(table.Metadata{
@@ -48,7 +48,7 @@ var reportsByStatusTable = table.New(table.Metadata{
 	Name: "reports_by_status",
 	Columns: []string{
 		"status", "id", "reporter_id", "target_type", "target_id", "space_id", "room_id", "message_id",
-		"reason", "details", "created_at", "resolved_by", "resolved_at", "resolution", "resolution_note",
+		"reason", "details", "created_at", "resolved_by", "resolved_at", "resolution", "resolution_note", "from_domain",
 	},
 	PartKey: []string{"status"},
 	SortKey: []string{"id"},
@@ -184,14 +184,14 @@ func (r *repo) ListIPBans(ctx context.Context) ([]IPBan, error) {
 func reportArgs(rep *Report) []interface{} {
 	return []interface{}{
 		rep.ID, rep.ReporterID, rep.TargetType, rep.TargetID, rep.SpaceID, rep.RoomID, rep.MessageID,
-		rep.Reason, rep.Details, rep.Status, rep.CreatedAt, rep.ResolvedBy, rep.ResolvedAt, rep.Resolution, rep.ResolutionNote,
+		rep.Reason, rep.Details, rep.Status, rep.CreatedAt, rep.ResolvedBy, rep.ResolvedAt, rep.Resolution, rep.ResolutionNote, rep.FromDomain,
 	}
 }
 
 func reportByStatusArgs(rep *Report) []interface{} {
 	return []interface{}{
 		rep.Status, rep.ID, rep.ReporterID, rep.TargetType, rep.TargetID, rep.SpaceID, rep.RoomID, rep.MessageID,
-		rep.Reason, rep.Details, rep.CreatedAt, rep.ResolvedBy, rep.ResolvedAt, rep.Resolution, rep.ResolutionNote,
+		rep.Reason, rep.Details, rep.CreatedAt, rep.ResolvedBy, rep.ResolvedAt, rep.Resolution, rep.ResolutionNote, rep.FromDomain,
 	}
 }
 
@@ -223,7 +223,7 @@ func (r *repo) GetReport(ctx context.Context, id int64) (*Report, error) {
 func (r *repo) ListReportsByStatus(ctx context.Context, status string, limit int) ([]Report, error) {
 	q := r.session.Query(
 		"SELECT status, id, reporter_id, target_type, target_id, space_id, room_id, message_id, reason, details, "+
-			"created_at, resolved_by, resolved_at, resolution, resolution_note FROM reports_by_status WHERE status = ? LIMIT ?",
+			"created_at, resolved_by, resolved_at, resolution, resolution_note, from_domain FROM reports_by_status WHERE status = ? LIMIT ?",
 		[]string{"status", "limit"},
 	).WithContext(ctx)
 	defer q.Release()

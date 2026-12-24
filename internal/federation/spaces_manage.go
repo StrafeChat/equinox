@@ -1011,6 +1011,9 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			return nil, err
 		}
 		if op == "bot.install" {
+			if s.botBlocked(ctx, u) {
+				return nil, errBotBlocked
+			}
 			granted, err := svc.InstallBot(ctx, actor.ID, spaceID, u.ID, perms)
 			if err != nil {
 				return nil, err
@@ -1026,6 +1029,8 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		return s.runNoteOp(ctx, op, actor, spaceID, params)
 	case "event.create", "event.update", "event.cover", "event.delete", "event.answer", "event.people":
 		return s.runEventOp(ctx, op, actor, spaceID, params)
+	case "bots.list", "bot.report", "bot.reports.dismiss":
+		return s.runBotOp(ctx, op, actor, spaceID, params)
 	case "commands.set":
 		return nil, s.runSetCommands(ctx, actor, spaceID, params)
 	case "bans.list":

@@ -25,6 +25,7 @@ func SetupOAuthRoutes(d Deps) {
 	// lands in the system room.
 	roomRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	spaceSvc := spaces.NewService(spaces.NewRepository(d.Scylla), roomRepo, userRepo, d.Redis, d.Config)
+	spaceSvc.SetBotDirectory(newBotDirectory(d, userRepo))
 	spaceSvc.SetSystemMessenger(spaces.SystemMessenger(newSystemMessenger(d, roomRepo, messages.NewRepository(d.Scylla))))
 	if d.Federation != nil {
 		// A bot installed into a space hosted here must reach the mirrors, and a bot of

@@ -177,6 +177,9 @@ func commandError(err error, peer, path string) error {
 }
 
 func (s *Service) RemoteCommands(ctx context.Context, bot *auth.User, at commands.Place) ([]commands.Command, error) {
+	if s.botBlocked(ctx, bot) {
+		return nil, commands.ErrNotAllowed
+	}
 	req := BotCommandsRequest{Bot: s.FIDOf(bot)}
 	if at.SpaceID != 0 {
 		ref := s.spaceRef(ctx, at.SpaceID)
@@ -206,6 +209,9 @@ func (s *Service) RemoteCommands(ctx context.Context, bot *auth.User, at command
 }
 
 func (s *Service) RemoteInvoke(ctx context.Context, bot *auth.User, u *commands.Use) error {
+	if s.botBlocked(ctx, bot) {
+		return commands.ErrNotAllowed
+	}
 	ref, err := s.roomRef(ctx, u.Room.ID)
 	if err != nil {
 		return err
@@ -591,6 +597,9 @@ func (h *Handler) InteractionReply(c fiber.Ctx) error {
 		}
 		if a.Message, err = s.messageFromEvent(ctx, requester, sc, *body.Message); err != nil {
 			return nil, err
+		}
+		if a.Message.Flags&messages.FlagWithheld != 0 {
+			return nil, commands.ErrUnknownInteraction
 		}
 		a.Message.ID = a.MessageID // the bot's instance names it; it is in no history
 		return a, nil

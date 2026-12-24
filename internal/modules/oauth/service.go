@@ -21,7 +21,7 @@ import (
 // Installer is what the `bot` and `spaces.join` scopes need from the spaces module. The
 // spaces service implements it; it is injected so this package never constructs one.
 type Installer interface {
-	BotInstallTargets(ctx context.Context, userID int64) ([]spaces.InstallTarget, error)
+	BotInstallTargets(ctx context.Context, userID int64, bot *auth.User) ([]spaces.InstallTarget, error)
 	InstallBot(ctx context.Context, actorID, spaceID, botUserID, permissions int64) (granted int64, err error)
 	AddMemberViaOAuth(ctx context.Context, actorID, spaceID, userID int64) (added bool, err error)
 	InstallRemoteBot(ctx context.Context, actorID, spaceID int64, bot *auth.User, appID, permissions int64) (granted int64, err error)
@@ -204,7 +204,10 @@ func (s *Service) AuthorizeInfo(ctx context.Context, userID int64, client Client
 		view.Permissions = req.App.InstallPermissions & permissions.AllSpace
 	}
 	if req.wantsBot() {
-		targets, err := s.installer.BotInstallTargets(ctx, userID)
+		if req.Domain == "" {
+			req.App.About = applications.AboutOf(ctx, s.users, req.App, req.Bot)
+		}
+		targets, err := s.installer.BotInstallTargets(ctx, userID, req.Bot)
 		if err != nil {
 			return nil, err
 		}

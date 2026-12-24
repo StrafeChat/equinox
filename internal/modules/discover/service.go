@@ -462,6 +462,7 @@ func (s *Service) entry(ctx context.Context, l *Listing, admin bool) (Entry, boo
 		card := &BotCard{ApplicationID: id.Format(app.ID), Name: app.Name, Description: app.Description, Icon: app.Icon}
 		if bot, _ := s.users.GetByID(ctx, app.BotUserID); bot != nil {
 			card.Bot = userRef(bot)
+			card.About = applications.AboutOf(ctx, s.users, app, bot)
 		}
 		e.Bot = card
 	case KindTheme:

@@ -48,7 +48,7 @@ func newInstanceService(d Deps, userRepo auth.UserRepository, sessionRepo auth.S
 		spaceSvc.SetRoomRemovedHook(ev.OnSpaceRoomRemoved)
 		spaceSvc.SetMemberRemovedHook(ev.OnSpaceMemberRemoved)
 	}
-	svc.SetModeration(instance.ModerationDeps{
+	deps := instance.ModerationDeps{
 		Repo:      instance.NewModerationRepository(d.Scylla),
 		Users:     userRepo,
 		Sessions:  sessionRepo,
@@ -56,13 +56,18 @@ func newInstanceService(d Deps, userRepo auth.UserRepository, sessionRepo auth.S
 		Messages:  msgRepo,
 		Rooms:     roomRepo,
 		Remover:   spaceSvc,
+		Bots:      spaceSvc,
 		Redis:     d.Redis,
 		Region:    d.Config.Stargate.Region,
 		TwoFactor: auth.NewTwoFactorRepository(d.Scylla),
 		Mailer:    d.Mailer,
 		RoomsSvc:  roomsSvc,
 		MsgsSvc:   msgsSvc,
-	})
+	}
+	if d.Federation != nil {
+		deps.TellBotHome = d.Federation.ForwardBotReport
+	}
+	svc.SetModeration(deps)
 	return svc
 }
 
@@ -77,6 +82,10 @@ func SetupInstanceRoutes(d Deps) {
 	stepUpSvc := auth.NewService(d.Config, userRepo, sessionRepo, auth.NewTwoFactorRepository(d.Scylla), d.Redis)
 	svc.SetStepUp(stepUpSvc.StepUp)
 	h := instance.NewHandler(svc)
+	if d.Federation != nil {
+		d.Federation.SetBotReports(svc)
+		d.Federation.SetBans(newBanChecker(d))
+	}
 
 	// An instance that already had accounts when invites shipped must not hand its next
 	// registrant the administrator bit. Runs once per keyspace; a failure is logged and

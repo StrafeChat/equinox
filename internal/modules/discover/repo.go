@@ -32,7 +32,7 @@ var remoteBotsTable = table.New(table.Metadata{
 	Name: "discover_remote_bots",
 	Columns: []string{
 		"bucket", "domain", "application_id", "bot_id", "name", "description", "icon",
-		"username", "display_name", "avatar", "tagline", "tags", "fetched_at",
+		"username", "display_name", "avatar", "tagline", "tags", "fetched_at", "about",
 	},
 	PartKey: []string{"bucket"},
 	SortKey: []string{"domain", "application_id"},
@@ -125,6 +125,13 @@ func (r *repo) ReplaceRemote(ctx context.Context, domain string, dir RemoteDirec
 	for i := range dir.Bots {
 		b := dir.Bots[i]
 		b.Domain = domain
+		if b.About != nil {
+			raw, err := json.Marshal(b.About)
+			if err != nil {
+				return err
+			}
+			b.AboutJSON = string(raw)
+		}
 		if err := r.session.Query(stmt, names).WithContext(ctx).BindStructMap(&b, map[string]interface{}{"bucket": remoteBucket}).ExecRelease(); err != nil {
 			return err
 		}
@@ -154,6 +161,11 @@ func (r *repo) ListRemoteBots(ctx context.Context) ([]RemoteBot, error) {
 	var out []RemoteBot
 	if err := q.Bind(remoteBucket).Select(&out); err != nil && err != gocql.ErrNotFound {
 		return nil, err
+	}
+	for i := range out {
+		if out[i].AboutJSON != "" {
+			_ = json.Unmarshal([]byte(out[i].AboutJSON), &out[i].About)
+		}
 	}
 	return out, nil
 }

@@ -103,7 +103,7 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		errors.Is(err, ErrInvalidMemberNote), errors.Is(err, ErrTooManyMemberNotes),
 		errors.Is(err, ErrEventTitle), errors.Is(err, ErrEventDescription), errors.Is(err, ErrEventTimes), errors.Is(err, ErrEventTimezone),
 		errors.Is(err, ErrEventRecurrence), errors.Is(err, ErrEventLocation), errors.Is(err, ErrEventCapacity),
-		errors.Is(err, ErrTooManyEvents), errors.Is(err, ErrInvalidRSVP):
+		errors.Is(err, ErrInvalidBotReport), errors.Is(err, ErrTooManyEvents), errors.Is(err, ErrInvalidRSVP):
 		return http.StatusBadRequest, err.Error(), true
 	case errors.Is(err, ErrSpaceNotFound):
 		return http.StatusNotFound, "space not found", true

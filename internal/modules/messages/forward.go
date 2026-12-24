@@ -33,6 +33,9 @@ const (
 	FlagIsCrosspost = 1 << 1
 	// FlagHasSnapshot: a forward.
 	FlagHasSnapshot = 1 << 14
+	// FlagWithheld: written by a bot of another instance that this one's administrators
+	// blocked, and shown without its content. Never stored and never taken from a peer.
+	FlagWithheld = 1 << 20
 	// storedFlags are the flags a message may carry; anything else on the wire is dropped.
 	storedFlags = FlagPublished | FlagIsCrosspost | FlagHasSnapshot
 )
@@ -375,7 +378,7 @@ func referenceJSON(r *Reference) map[string]interface{} {
 // addReferenceFields puts flags, message_reference and message_snapshots on a serialized
 // message. A snapshot's embed images go through this instance's proxy, as a message's do.
 func (s *Service) addReferenceFields(out map[string]interface{}, m *Message) {
-	if f := CleanFlags(m.Flags); f != 0 {
+	if f := m.Flags & (storedFlags | FlagWithheld); f != 0 {
 		out["flags"] = f
 	}
 	if r := m.Reference(); r != nil {

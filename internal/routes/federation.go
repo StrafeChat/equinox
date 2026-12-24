@@ -98,6 +98,7 @@ func SetupFederationRoutes(d Deps) {
 	g.Get("/bots/:id", s2s, perPeerLimiter(600, time.Minute), h.BotGet)
 	g.Post("/bots/accept", s2s, perPeerLimiter(120, time.Hour), h.BotAccept)
 	g.Post("/bots/installed", s2s, h.BotInstalled)
+	g.Post("/bots/report", s2s, perPeerLimiter(60, time.Hour), h.BotReport)
 	// Commands: a bot's here, used by people elsewhere, and what bots elsewhere answer people
 	// here (federation/commands.go).
 	g.Post("/bots/commands", s2s, perPeerLimiter(600, time.Minute), h.BotCommands)

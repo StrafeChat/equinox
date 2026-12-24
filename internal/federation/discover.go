@@ -10,6 +10,7 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/discover"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
@@ -57,6 +58,8 @@ type DirectoryBot struct {
 	Avatar        string   `json:"avatar,omitempty"`
 	Tagline       string   `json:"tagline,omitempty"`
 	Tags          []string `json:"tags,omitempty"`
+
+	About *applications.About `json:"about,omitempty"`
 }
 
 // DirectorySpace is one card. Ids are the serving instance's own.
@@ -126,6 +129,7 @@ func (h *Handler) Directory(c fiber.Ctx) error {
 			Avatar:        b.Avatar,
 			Tagline:       b.Tagline,
 			Tags:          b.Tags,
+			About:         b.About,
 		})
 	}
 	return c.JSON(reply)
@@ -271,6 +275,7 @@ func (s *Service) FetchDirectory(ctx context.Context, domain string) (*discover.
 			Avatar:        httpURLOnly(b.Avatar),
 			Tagline:       b.Tagline,
 			Tags:          b.Tags,
+			About:         applications.CleanRemoteAbout(b.About),
 		})
 	}
 	return &discover.RemoteDirectory{Spaces: out, Bots: bots}, nil

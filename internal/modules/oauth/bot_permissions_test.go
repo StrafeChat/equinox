@@ -26,7 +26,7 @@ func (consentUsers) GetByID(context.Context, int64) (*auth.User, error) {
 
 type consentInstaller struct{ Installer }
 
-func (consentInstaller) BotInstallTargets(context.Context, int64) ([]spaces.InstallTarget, error) {
+func (consentInstaller) BotInstallTargets(context.Context, int64, *auth.User) ([]spaces.InstallTarget, error) {
 	return nil, nil
 }
 

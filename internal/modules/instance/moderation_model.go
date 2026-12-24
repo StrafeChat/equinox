@@ -51,8 +51,10 @@ const (
 	MinIPv6BanPrefix = 32
 	// A report queue page. The admin reads newest first; nobody pages through thousands.
 	ReportPageSize = 100
-	AuditPageSize  = 200
-	SearchLimit    = 25
+	// Open reports from other instances kept about one bot.
+	maxOpenForeignReports = 50
+	AuditPageSize         = 200
+	SearchLimit           = 25
 )
 
 var ReportReasons = []string{"spam", "harassment", "hate", "sexual", "violence", "illegal", "impersonation", "other"}
@@ -147,6 +149,11 @@ type Report struct {
 	ResolvedAt     *time.Time `db:"resolved_at" json:"resolved_at,omitempty"`
 	Resolution     string     `db:"resolution" json:"resolution,omitempty"`
 	ResolutionNote string     `db:"resolution_note" json:"resolution_note,omitempty"`
+	// FromDomain is the instance a report about a bot of this one came from; ReporterID is 0.
+	FromDomain string `db:"from_domain" json:"from_domain,omitempty"`
+	// Who else heard of a bot's report; only on the answer to filing it.
+	ToldSpace bool `db:"-" json:"told_space,omitempty"`
+	ToldHome  bool `db:"-" json:"told_home,omitempty"`
 }
 
 // ReportSummary is the reports_by_target row: enough to list and count, not the full text.
@@ -178,6 +185,8 @@ type CreateReportInput struct {
 	MessageID  string `json:"message_id"`
 	Reason     string `json:"reason"`
 	Details    string `json:"details"`
+	// TellHome passes a report of another instance's bot to that instance, without the reporter.
+	TellHome bool `json:"tell_home"`
 }
 
 type BanInput struct {

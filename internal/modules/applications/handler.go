@@ -29,7 +29,7 @@ func errorFor(c fiber.Ctx, err error) error {
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error()})
 	case ErrTooMany, ErrHasBot, ErrBotOwnsSpace, ErrBotBeingDeleted:
 		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error()})
-	case ErrInvalidName, ErrInvalidRedirect, ErrInvalidField, ErrInvalidIcon:
+	case ErrInvalidName, ErrInvalidRedirect, ErrInvalidField, ErrInvalidIcon, ErrInvalidDisclosure:
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	default:
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
@@ -51,6 +51,7 @@ func (h *Handler) appJSON(ctx context.Context, a *Application) fiber.Map {
 		"bot_public":          a.BotPublic,
 		"created_at":          a.CreatedAt,
 		"install_permissions": a.InstallPermissions,
+		"disclosure":          a.Disclosure(),
 	}
 	if a.RedirectURIs == nil {
 		m["redirect_uris"] = []string{}
@@ -79,6 +80,9 @@ func PublicJSON(a *Application, bot *auth.User) fiber.Map {
 	}
 	if bot != nil {
 		m["bot"] = botJSON(bot)
+	}
+	if a.About != nil {
+		m["about"] = a.About
 	}
 	return m
 }
@@ -158,6 +162,7 @@ func (h *Handler) GetPublic(c fiber.Ctx) error {
 		return errorFor(c, err)
 	}
 	bot, _ := h.svc.BotUser(c.Context(), a)
+	h.svc.Describe(c.Context(), a, bot)
 	return c.JSON(PublicJSON(a, bot))
 }
 

@@ -53,6 +53,11 @@ type Application struct {
 	InstallPermissions int64     `db:"install_permissions" json:"install_permissions"`
 	CreatedAt          time.Time `db:"created_at" json:"created_at"`
 	UpdatedAt          time.Time `db:"updated_at" json:"updated_at"`
+	// DisclosureJSON and AsksChangedAt: about.go.
+	DisclosureJSON string     `db:"disclosure" json:"-"`
+	AsksChangedAt  *time.Time `db:"asks_changed_at" json:"-"`
+	// About is filled for whoever is shown the application; never stored.
+	About *About `db:"-" json:"-"`
 }
 
 func (a *Application) HasBot() bool { return a.BotUserID != 0 }
@@ -66,4 +71,5 @@ type UpdateInput struct {
 	BotPublic    *bool     `json:"bot_public"`
 	// Written as a decimal string (bits 31 and up); a JSON number is the legacy 31-bit form.
 	InstallPermissions *permissions.Input `json:"install_permissions"`
+	Disclosure         *Disclosure        `json:"disclosure"`
 }

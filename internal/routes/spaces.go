@@ -22,6 +22,7 @@ func SetupSpacesRoutes(d Deps) {
 	spaceSvc := spaces.NewService(spaceRepo, roomRepo, userRepo, d.Redis, d.Config)
 	// Join/leave notices in a space's system room go through the same path as group
 	// "X added Y" messages.
+	spaceSvc.SetBotDirectory(newBotDirectory(d, userRepo))
 	spaceSvc.SetSystemMessenger(spaces.SystemMessenger(newSystemMessenger(d, roomRepo, messages.NewRepository(d.Scylla))))
 	// A kick, ban or leave also ends the member's voice connection in the space, a room being
 	// deleted ends its call, and losing View of a room ends a call in it.
@@ -131,6 +132,9 @@ func SetupSpacesRoutes(d Deps) {
 	r.Get("/:id/members/:userId/notes", perUserLimiter(120, time.Minute), spaceHandler.ListMemberNotes)
 	r.Post("/:id/members/:userId/notes", perUserLimiter(20, time.Minute), spaceHandler.AddMemberNote)
 	r.Delete("/:id/members/:userId/notes/:noteId", perUserLimiter(60, time.Minute), spaceHandler.DeleteMemberNote)
+	// Its bots, for those who manage it (bot_trust.go). Asks each bot's home what it asks for.
+	r.Get("/:id/bots", perUserLimiter(30, time.Minute), spaceHandler.ListBots)
+	r.Delete("/:id/bots/:botId/reports", perUserLimiter(30, time.Minute), spaceHandler.DismissBotReports)
 	// Events: what is on in the space, and each member's answer.
 	r.Get("/:id/events", perUserLimiter(60, time.Minute), spaceHandler.ListEvents)
 	r.Post("/:id/events", perUserLimiter(10, time.Minute), spaceHandler.CreateEvent)

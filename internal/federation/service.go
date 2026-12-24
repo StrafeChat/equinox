@@ -63,6 +63,12 @@ type Service struct {
 	announce Announcements
 	// commands is the commands module (SetCommands); nil until wired.
 	commands Commands
+	// Bots of other instances: this one's bans of them, the reports about its own they pass on,
+	// and what each asks for (bot_trust.go).
+	bans    auth.BanChecker
+	reports BotReports
+	asks    asksCache
+	blocked blockCache
 
 	// Relays to a peer go out in the order they were made, one at a time: ephemeral ones
 	// (typing, presence, calls) through an in-memory queue per peer, everything else

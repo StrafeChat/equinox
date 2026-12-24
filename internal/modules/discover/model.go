@@ -2,8 +2,10 @@ package discover
 
 import (
 	"errors"
-	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"time"
+
+	"github.com/StrafeChat/equinox/internal/modules/applications"
+	"github.com/StrafeChat/equinox/internal/modules/spaces"
 )
 
 // Discover is the instance's directory: the spaces and bots whose managers asked to be
@@ -128,6 +130,9 @@ type RemoteBot struct {
 	Tagline       string    `db:"tagline"`
 	Tags          []string  `db:"tags"`
 	FetchedAt     time.Time `db:"fetched_at"`
+	// About is what its home knows of it and its developer says, kept as JSON in one column.
+	About     *applications.About `db:"-"`
+	AboutJSON string              `db:"about"`
 }
 
 // RemoteDirectory is everything one instance shares.
@@ -174,6 +179,8 @@ type BotCard struct {
 	Description   string   `json:"description,omitempty"`
 	Icon          string   `json:"icon,omitempty"`
 	Bot           *UserRef `json:"bot,omitempty"`
+	// About is absent for a bot of an instance that does not say.
+	About *applications.About `json:"about,omitempty"`
 }
 
 // ThemeCard is a listed theme. CSS is left out of the directory (it can be large) and

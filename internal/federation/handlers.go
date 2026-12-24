@@ -104,7 +104,7 @@ func fail(c fiber.Ctx, err error, fields map[string]any) error {
 	switch {
 	case errors.Is(err, ErrRemoteUserNotFound), errors.Is(err, rooms.ErrRoomNotFound), errors.Is(err, messages.ErrMessageNotFound):
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
-	case errors.Is(err, ErrPeerNotAllowed):
+	case errors.Is(err, ErrPeerNotAllowed), errors.Is(err, errBotBlocked):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error()})
 	case errors.Is(err, ErrInvalidFID), errors.Is(err, ErrInvalidHandle), errors.Is(err, ErrPayloadTooLarge),
 		errors.Is(err, messages.ErrContentTooLong), errors.Is(err, messages.ErrInvalidInput), errors.Is(err, messages.ErrInvalidEmbed),
@@ -471,6 +471,14 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 			msg.MentionRoles = append(msg.MentionRoles, rid)
 		}
 	}
+	if sender != nil && ev.SystemType == "" && s.botBlocked(ctx, sender) {
+		// History keeps its place, so a page is as long as the origin said; what it says does not
+		// come in. News of it is refused by the callers.
+		return &messages.Message{
+			ID: msg.ID, RoomID: msg.RoomID, SenderID: msg.SenderID, CreatedAt: msg.CreatedAt, UpdatedAt: msg.UpdatedAt,
+			Flags: messages.FlagWithheld,
+		}, nil
+	}
 	msg.SetAttachments(sanitizeAttachments(ev.Attachments))
 	// Flags, the reference and a forward's snapshot. A published copy's mark is the origin's
 	// to give (its follower webhook posted it); a forward needs a snapshot to be one.
@@ -511,6 +519,9 @@ func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomSc
 	msg, err := s.messageFromEvent(ctx, from, sc, ev)
 	if err != nil {
 		return nil, err
+	}
+	if msg.Flags&messages.FlagWithheld != 0 {
+		return nil, errBotBlocked
 	}
 	// News has to come from someone in the room, unlike history: a peer may not invent a sender.
 	// A webhook is not a member; that it came from the space's origin was checked already.
@@ -855,6 +866,11 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 	if body.Ciphertext != "" || body.Plaintext != "" || body.Embeds != nil || body.Components != nil {
 		if err := messages.ValidateFederatedBody(sc.room, body.Plaintext, body.Ciphertext, ""); err != nil {
 			return fail(c, err, nil)
+		}
+	}
+	if m, err := h.svc.msgRepo.GetByID(c.Context(), sc.room.ID, msgID); err == nil && m != nil && !m.IsWebhookMessage() && m.SenderID != 0 {
+		if u, err := h.svc.users.GetByID(c.Context(), m.SenderID); err == nil && h.svc.botBlocked(c.Context(), u) {
+			return fail(c, errBotBlocked, nil)
 		}
 	}
 	h.svc.recordEmojiRefs(c.Context(), body.Emojis)

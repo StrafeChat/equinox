@@ -286,7 +286,9 @@ func (s *Service) commandsOf(ctx context.Context, bot *auth.User, at Place, fres
 		}
 		ttl = remoteCommandsTTL
 	}
-	if s.redis != nil && ctx.Err() == nil {
+	// A home that has not heard yet that its bot was added answers at once, and is asked again:
+	// what is remembered is one that does not answer.
+	if s.redis != nil && ctx.Err() == nil && !errors.Is(err, ErrUnknownCommand) {
 		if serr := s.redis.Set(ctx, key, raw, ttl).Err(); serr != nil {
 			logger.Warn("commands", "could not keep the commands of bot %d: %v", bot.ID, serr)
 		}

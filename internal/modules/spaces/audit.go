@@ -100,6 +100,10 @@ const (
 	AuditBridgePuppetBlock   = "bridge_puppet_block"
 	AuditBridgePuppetUnblock = "bridge_puppet_unblock"
 	AuditBridgeConsentUpdate = "bridge_consent_update"
+
+	// Reports of a bot dealt with, and a bot the instance's administrators took out (no actor).
+	AuditBotReportsDismiss = "bot_reports_dismiss"
+	AuditBotBlocked        = "bot_blocked"
 )
 
 // userTargetActions are the actions whose target_id is a user id (hydrated on read).

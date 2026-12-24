@@ -350,6 +350,16 @@ Go identifiers, error strings, docs:
   sent and for whom, signed with a key of the bot's instance (`interaction_keys`), which alone
   opens it. Never put anything in a seal that the person was not shown, and never store what is
   written in a form.
+- **Trusting bots (`applications/about.go`, `spaces/bot_trust.go`, `federation/bot_trust.go`)**: `about`
+  is facts from the bot's home plus the developer's `disclosure`, which nothing checks and is always
+  marked as theirs. The number of spaces is only ever sent in steps. A bot never gains a permission
+  without a person: asking for more only shows as `new_asks` against what was asked at the last
+  approval, kept by the space's origin. Members' reports go to the space's managers without who made
+  them, and to the bot's home (`tell_home`) without it either. An instance ban on another instance's
+  *bot* is the switch for one bot (never a person there): `botBlocked` refuses its installs, news,
+  commands and PMs, and its messages in history keep their place, emptied, as `FlagWithheld`,
+  which is never stored or taken from a peer. A new way in for a bot's content goes through
+  `botBlocked` too.
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code

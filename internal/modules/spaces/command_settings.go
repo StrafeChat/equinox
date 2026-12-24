@@ -356,6 +356,10 @@ func (s *Service) SpaceBots(ctx context.Context, spaceID int64) ([]int64, error)
 			return c.ids, nil
 		}
 	}
+	return s.readSpaceBots(ctx, spaceID)
+}
+
+func (s *Service) readSpaceBots(ctx context.Context, spaceID int64) ([]int64, error) {
 	members, err := s.repo.ListMembers(ctx, spaceID)
 	if err != nil {
 		return nil, err

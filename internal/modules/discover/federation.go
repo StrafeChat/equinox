@@ -37,6 +37,8 @@ type Federator interface {
 	// JoinListedSpace adds a local user to a space that `domain` lists publicly, building
 	// (or extending) this instance's mirror of it from the answer.
 	JoinListedSpace(ctx context.Context, domain string, originSpaceID, userID int64) (*spaces.Space, error)
+	// BotBlocked reports whether this instance's administrators blocked a bot of domain.
+	BotBlocked(ctx context.Context, domain string, botID int64) bool
 }
 
 func (s *Service) SetFederator(f Federator) { s.fed = f }
@@ -77,6 +79,7 @@ func (s *Service) SharedBots(ctx context.Context) ([]RemoteBot, error) {
 			Avatar:        e.Bot.Bot.Avatar,
 			Tagline:       e.Tagline,
 			Tags:          e.Tags,
+			About:         e.Bot.About,
 		})
 		if len(out) >= MaxRemotePerPeer {
 			break
@@ -313,7 +316,7 @@ func (s *Service) remoteBotEntries(ctx context.Context) []Entry {
 	out := make([]Entry, 0, len(rows))
 	for i := range rows {
 		r := rows[i]
-		if !allowed[r.Domain] {
+		if !allowed[r.Domain] || s.fed.BotBlocked(ctx, r.Domain, r.BotID) {
 			continue
 		}
 		out = append(out, Entry{
@@ -332,6 +335,7 @@ func (s *Service) remoteBotEntries(ctx context.Context) []Entry {
 				Description:   r.Description,
 				Icon:          r.Icon,
 				Bot:           &UserRef{ID: id.Format(r.BotID), Username: r.Username, DisplayName: r.DisplayName, Avatar: r.Avatar, Bot: true},
+				About:         r.About,
 			},
 		})
 	}

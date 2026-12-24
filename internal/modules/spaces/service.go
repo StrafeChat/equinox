@@ -65,6 +65,9 @@ type Service struct {
 	// that has none; botCache is the bots of each space.
 	commands CommandStore
 	botCache botCache
+	// trust keeps what was approved and reported of each bot, bots what they ask for (bot_trust.go).
+	trust BotTrustStore
+	bots  BotDirectory
 	// now is time.Now; tests set it.
 	now func() time.Time
 	// memberRemoved: see SetMemberRemovedHook.
@@ -194,6 +197,7 @@ func NewService(repo Repository, roomRepo rooms.Repository, userRepo auth.UserRe
 	s := &Service{repo: repo, roomRepo: roomRepo, userRepo: userRepo, redis: redis, cfg: cfg}
 	s.events, _ = repo.(EventStore)
 	s.commands, _ = repo.(CommandStore)
+	s.trust, _ = repo.(BotTrustStore)
 	return s
 }
 

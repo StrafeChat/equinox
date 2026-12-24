@@ -16,7 +16,6 @@ import (
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
-	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 )
 
@@ -60,6 +59,8 @@ type BotApplication struct {
 	// InstallPermissions is what "Add to Space" asks for, a decimal string.
 	InstallPermissions string  `json:"install_permissions,omitempty"`
 	Bot                Profile `json:"bot"`
+	// About is what the home knows of it and its developer says; absent from an older instance.
+	About *applications.About `json:"about,omitempty"`
 }
 
 // BotAcceptRequest: POST /bots/accept - a space's origin, about to add a bot of the
@@ -156,6 +157,7 @@ func (h *Handler) BotGet(c fiber.Ctx) error {
 		Icon:               app.Icon,
 		InstallPermissions: strconv.FormatInt(app.InstallPermissions, 10),
 		Bot:                h.svc.ProfileOf(bot),
+		About:              applications.AboutOf(c.Context(), h.svc.users, app, bot),
 	})
 }
 
@@ -333,7 +335,7 @@ func (s *Service) RemoteApplication(ctx context.Context, home string, appID int6
 	if err != nil {
 		return nil, nil, err
 	}
-	perms, _ := strconv.ParseInt(reply.InstallPermissions, 10, 64)
+	asks := s.keepAsks(bot, &reply)
 	return &applications.Application{
 		ID:                 appID,
 		Name:               clampText(reply.Name, applications.MaxName),
@@ -341,7 +343,8 @@ func (s *Service) RemoteApplication(ctx context.Context, home string, appID int6
 		Icon:               httpURLOnly(reply.Icon),
 		BotUserID:          bot.ID,
 		BotPublic:          true,
-		InstallPermissions: perms & permissions.AllSpace,
+		InstallPermissions: asks.Permissions,
+		About:              asks.About,
 	}, bot, nil
 }
 
@@ -356,6 +359,9 @@ func (s *Service) botShadow(ctx context.Context, home string, p Profile) (*auth.
 	}
 	if bot.IsDeleted() || !bot.Bot { // settledBotFlag: known here as a person
 		return nil, errNoSuchBot
+	}
+	if s.botBlocked(ctx, bot) {
+		return nil, errBotBlocked
 	}
 	return bot, nil
 }
