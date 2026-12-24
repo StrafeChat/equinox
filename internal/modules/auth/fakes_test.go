@@ -185,6 +185,7 @@ func (m *memUsers) GetByRemote(context.Context, string, int64) (*User, error) {
 
 // memTwoFactor holds TOTP state, recovery codes (by hash) and a passkey count per user.
 type memTwoFactor struct {
+	settings sync.Mutex
 	mu       sync.Mutex
 	totp     map[int64]string // user -> secret ciphertext, present when enabled
 	recovery map[int64]map[string]bool
@@ -200,6 +201,13 @@ func (f *memTwoFactor) GetTOTPState(_ context.Context, id int64) (bool, string, 
 	defer f.mu.Unlock()
 	c, ok := f.totp[id]
 	return ok, c, nil
+}
+
+func (f *memTwoFactor) BeginFactorChange(ctx context.Context, _ int64) (context.Context, func(), error) {
+	if !f.settings.TryLock() {
+		return nil, nil, ErrFactorChangeBusy
+	}
+	return ctx, f.settings.Unlock, nil
 }
 
 func (f *memTwoFactor) CreateRecoveryCodes(_ context.Context, id int64, hashes []string) error {
@@ -246,8 +254,13 @@ func (f *memTwoFactor) ListWebAuthnCredentials(_ context.Context, id int64) ([]W
 	return make([]WebAuthnCredentialRow, f.passkeys[id]), nil
 }
 
-func (f *memTwoFactor) GetWebAuthnCredential(context.Context, int64, string) (*WebAuthnCredentialRow, error) {
-	return nil, nil
+func (f *memTwoFactor) GetWebAuthnCredential(_ context.Context, id int64, key string) (*WebAuthnCredentialRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.passkeys[id] == 0 {
+		return nil, nil
+	}
+	return &WebAuthnCredentialRow{UserID: id, CredentialID: key}, nil
 }
 func (f *memTwoFactor) UpdateWebAuthnCredential(context.Context, int64, string, []byte, time.Time) error {
 	return nil

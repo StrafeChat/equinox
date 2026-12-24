@@ -29,6 +29,8 @@ var (
 	ErrInvalidWebAuthnResponse = errors.New("passkey verification failed")
 
 	// Settings-time errors.
+	ErrFactorChangeBusy           = errors.New("another two-factor settings change is in progress")
+	ErrNoSecondFactor             = errors.New("enable a second factor before generating recovery codes")
 	ErrTOTPAlreadyEnabled         = errors.New("authenticator app is already enabled")
 	ErrTOTPNotEnabled             = errors.New("authenticator app is not enabled")
 	ErrTOTPNotSetUp               = errors.New("call totp/setup before totp/enable")
@@ -437,14 +439,22 @@ func (s *service) TwoFactorStatus(ctx context.Context, userID int64) (*TwoFactor
 	for _, row := range rows {
 		views = append(views, WebAuthnCredentialView{ID: row.CredentialID, Name: row.Name, CreatedAt: row.CreatedAt, LastUsedAt: row.LastUsedAt})
 	}
-	remaining, err := s.tfrepo.CountUnusedRecoveryCodes(ctx, userID)
-	if err != nil {
-		return nil, err
+	remaining := 0
+	if enabled || len(rows) > 0 {
+		remaining, err = s.tfrepo.CountUnusedRecoveryCodes(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &TwoFactorStatus{TOTPEnabled: enabled, WebAuthnCredentials: views, RecoveryCodesRemaining: remaining}, nil
 }
 
 func (s *service) SetupTOTP(ctx context.Context, userID int64) (string, string, error) {
+	ctx, release, err := s.tfrepo.BeginFactorChange(ctx, userID)
+	if err != nil {
+		return "", "", err
+	}
+	defer release()
 	enabled, _, err := s.tfrepo.GetTOTPState(ctx, userID)
 	if err != nil {
 		return "", "", err
@@ -479,6 +489,11 @@ func (s *service) SetupTOTP(ctx context.Context, userID int64) (string, string, 
 }
 
 func (s *service) EnableTOTP(ctx context.Context, userID int64, code string) ([]string, error) {
+	ctx, release, err := s.tfrepo.BeginFactorChange(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	enabled, secretCipher, err := s.tfrepo.GetTOTPState(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -496,10 +511,14 @@ func (s *service) EnableTOTP(ctx context.Context, userID int64, code string) ([]
 	if err := s.verifyTOTPCode(ctx, userID, code, secret); err != nil {
 		return nil, err
 	}
+	codes, err := prepareRecoveryCodes(ctx, s.tfrepo, userID)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.repo.SetTOTP(ctx, userID, secretCipher, true); err != nil {
 		return nil, err
 	}
-	return s.ensureRecoveryCodes(ctx, userID)
+	return codes, nil
 }
 
 func (s *service) DisableTOTP(ctx context.Context, userID int64, password string) error {
@@ -513,12 +532,26 @@ func (s *service) DisableTOTP(ctx context.Context, userID int64, password string
 	if err := s.verifyPassword(ctx, u, password); err != nil {
 		return err
 	}
+	ctx, release, err := s.tfrepo.BeginFactorChange(ctx, userID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	enabled, _, err := s.tfrepo.GetTOTPState(ctx, userID)
 	if err != nil {
 		return err
 	}
 	if !enabled {
 		return ErrTOTPNotEnabled
+	}
+	keys, err := s.tfrepo.ListWebAuthnCredentials(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if len(keys) == 0 {
+		if err := s.tfrepo.CreateRecoveryCodes(ctx, userID, nil); err != nil {
+			return err
+		}
 	}
 	return s.repo.SetTOTP(ctx, userID, "", false)
 }
@@ -571,6 +604,11 @@ func (s *service) FinishWebAuthnRegistration(ctx context.Context, userID int64, 
 	if u == nil {
 		return nil, ErrInvalidCredentials
 	}
+	ctx, release, err := s.tfrepo.BeginFactorChange(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	var sessionRaw []byte
 	if st := s.ephemeral(); st != nil {
 		b, ok, getErr := st.Get(ctx, authNSWebAuthnReg, fmt.Sprint(userID))
@@ -623,10 +661,14 @@ func (s *service) FinishWebAuthnRegistration(ctx context.Context, userID int64, 
 		Credential:   credJSON,
 		Name:         displayName,
 	}
+	codes, err := prepareRecoveryCodes(ctx, s.tfrepo, userID)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.tfrepo.CreateWebAuthnCredential(ctx, row); err != nil {
 		return nil, err
 	}
-	return s.ensureRecoveryCodes(ctx, userID)
+	return codes, nil
 }
 
 func (s *service) DeleteWebAuthnCredential(ctx context.Context, userID int64, credentialID, password string) error {
@@ -640,12 +682,32 @@ func (s *service) DeleteWebAuthnCredential(ctx context.Context, userID int64, cr
 	if err := s.verifyPassword(ctx, u, password); err != nil {
 		return err
 	}
+	ctx, release, err := s.tfrepo.BeginFactorChange(ctx, userID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	row, err := s.tfrepo.GetWebAuthnCredential(ctx, userID, credentialID)
 	if err != nil {
 		return err
 	}
 	if row == nil {
 		return ErrWebAuthnCredentialNotFound
+	}
+	enabled, _, err := s.tfrepo.GetTOTPState(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		keys, err := s.tfrepo.ListWebAuthnCredentials(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if len(keys) <= 1 {
+			if err := s.tfrepo.CreateRecoveryCodes(ctx, userID, nil); err != nil {
+				return err
+			}
+		}
 	}
 	return s.tfrepo.DeleteWebAuthnCredential(ctx, userID, credentialID)
 }
@@ -657,18 +719,7 @@ func (s *service) DeleteWebAuthnCredential(ctx context.Context, userID int64, cr
 // The codes only help someone who also has the account password (they bypass the 2FA step, not
 // the password), so delivering them to the user by email is safe.
 func AdminRegenerateRecoveryCodes(ctx context.Context, tfrepo TwoFactorRepository, userID int64) ([]string, error) {
-	codes, err := generateRecoveryCodes()
-	if err != nil {
-		return nil, err
-	}
-	hashes := make([]string, len(codes))
-	for i, c := range codes {
-		hashes[i] = hashRecoveryCode(c)
-	}
-	if err := tfrepo.CreateRecoveryCodes(ctx, userID, hashes); err != nil {
-		return nil, err
-	}
-	return codes, nil
+	return regenerateRecoveryCodes(ctx, tfrepo, userID)
 }
 
 func (s *service) RegenerateRecoveryCodes(ctx context.Context, userID int64, password string) ([]string, error) {
@@ -682,31 +733,52 @@ func (s *service) RegenerateRecoveryCodes(ctx context.Context, userID int64, pas
 	if err := s.verifyPassword(ctx, u, password); err != nil {
 		return nil, err
 	}
-	codes, err := generateRecoveryCodes()
-	if err != nil {
-		return nil, err
-	}
-	hashes := make([]string, len(codes))
-	for i, c := range codes {
-		hashes[i] = hashRecoveryCode(c)
-	}
-	if err := s.tfrepo.CreateRecoveryCodes(ctx, userID, hashes); err != nil {
-		return nil, err
-	}
-	return codes, nil
+	return regenerateRecoveryCodes(ctx, s.tfrepo, userID)
 }
 
-// ensureRecoveryCodes issues a fresh batch only the first time a user enables any second
-// factor (TOTP or a passkey) - a later one reuses whatever set is already live, exactly like
-// GitHub/Discord: recovery codes are the fallback for the *whole* account, not per-method.
-func (s *service) ensureRecoveryCodes(ctx context.Context, userID int64) ([]string, error) {
-	remaining, err := s.tfrepo.CountUnusedRecoveryCodes(ctx, userID)
+func hasSecondFactor(ctx context.Context, repo TwoFactorRepository, userID int64) (bool, error) {
+	enabled, _, err := repo.GetTOTPState(ctx, userID)
+	if err != nil || enabled {
+		return enabled, err
+	}
+	keys, err := repo.ListWebAuthnCredentials(ctx, userID)
+	return len(keys) != 0, err
+}
+
+func regenerateRecoveryCodes(ctx context.Context, repo TwoFactorRepository, userID int64) ([]string, error) {
+	ctx, release, err := repo.BeginFactorChange(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	if remaining > 0 {
-		return nil, nil
+	defer release()
+	active, err := hasSecondFactor(ctx, repo, userID)
+	if err != nil {
+		return nil, err
 	}
+	if !active {
+		return nil, ErrNoSecondFactor
+	}
+	return issueRecoveryCodes(ctx, repo, userID)
+}
+
+// Called under the settings lock, before saving the new factor. First enrollment
+// always replaces any leftover codes from older versions. An additional factor
+// keeps the current set unless every code has been used.
+func prepareRecoveryCodes(ctx context.Context, repo TwoFactorRepository, userID int64) ([]string, error) {
+	active, err := hasSecondFactor(ctx, repo, userID)
+	if err != nil {
+		return nil, err
+	}
+	if active {
+		remaining, err := repo.CountUnusedRecoveryCodes(ctx, userID)
+		if err != nil || remaining > 0 {
+			return nil, err
+		}
+	}
+	return issueRecoveryCodes(ctx, repo, userID)
+}
+
+func issueRecoveryCodes(ctx context.Context, tfrepo TwoFactorRepository, userID int64) ([]string, error) {
 	codes, err := generateRecoveryCodes()
 	if err != nil {
 		return nil, err
@@ -715,7 +787,7 @@ func (s *service) ensureRecoveryCodes(ctx context.Context, userID int64) ([]stri
 	for i, c := range codes {
 		hashes[i] = hashRecoveryCode(c)
 	}
-	if err := s.tfrepo.CreateRecoveryCodes(ctx, userID, hashes); err != nil {
+	if err := tfrepo.CreateRecoveryCodes(ctx, userID, hashes); err != nil {
 		return nil, err
 	}
 	return codes, nil

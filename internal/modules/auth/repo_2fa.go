@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
+	"strconv"
 	"time"
 
 	"github.com/gocql/gocql"
@@ -41,10 +43,11 @@ type TwoFactorRepository interface {
 	// TOTPSecret from a cached GetByID.
 	GetTOTPState(ctx context.Context, userID int64) (enabled bool, secretCiphertext string, err error)
 
-	// Recovery codes. CreateRecoveryCodes replaces the whole set (it deletes the partition
-	// first) so "regenerate" is one call. ConsumeRecoveryCode marks one used with a
-	// lightweight transaction, atomically, so the same code cannot be spent twice by two
-	// concurrent requests.
+	// BeginFactorChange serializes changes to an account's factors and recovery
+	// codes across instances of the API. Use the returned context until release.
+	BeginFactorChange(ctx context.Context, userID int64) (context.Context, func(), error)
+	// CreateRecoveryCodes replaces the set as one mutation. An empty set
+	// retires all codes. Callers changing the set hold the factor lock.
 	CreateRecoveryCodes(ctx context.Context, userID int64, hashes []string) error
 	CountUnusedRecoveryCodes(ctx context.Context, userID int64) (int, error)
 	ConsumeRecoveryCode(ctx context.Context, userID int64, codeHash string) (bool, error)
@@ -95,19 +98,70 @@ func (r *scyllaTwoFactorRepo) GetTOTPState(ctx context.Context, userID int64) (b
 	return enabled, secret, nil
 }
 
+// Factor changes touch three partitions. Serialize the decision on the shared
+// auth store, even when each region uses its own Redis. Bound the work well
+// inside the expiry and only release our own claim.
+func (r *scyllaTwoFactorRepo) BeginFactorChange(ctx context.Context, userID int64) (context.Context, func(), error) {
+	const namespace = "mfa:settings"
+	key := strconv.FormatInt(userID, 10)
+	owner := make([]byte, 16)
+	if _, err := rand.Read(owner); err != nil {
+		return nil, nil, err
+	}
+	work, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ok, err := r.session.Session.Query(
+		"INSERT INTO auth_ephemeral_state (namespace, key, value) VALUES (?, ?, ?) IF NOT EXISTS USING TTL 60",
+		namespace, key, owner,
+	).WithContext(work).SerialConsistency(gocql.Serial).MapScanCAS(map[string]any{})
+	if err != nil || !ok {
+		cancel()
+		if err == nil {
+			err = ErrFactorChangeBusy
+		}
+		return nil, nil, err
+	}
+	return work, func() {
+		cancel()
+		cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer done()
+		_, _ = r.session.Session.Query(
+			"DELETE FROM auth_ephemeral_state WHERE namespace = ? AND key = ? IF value = ?",
+			namespace, key, owner,
+		).WithContext(cleanup).SerialConsistency(gocql.Serial).MapScanCAS(map[string]any{})
+	}, nil
+}
+
 func (r *scyllaTwoFactorRepo) CreateRecoveryCodes(ctx context.Context, userID int64, hashes []string) error {
-	// A partition-level delete needs no clustering key, so the old set (whatever its size)
-	// goes in one statement before the new ten are batched in.
-	if err := r.session.Session.Query("DELETE FROM recovery_codes_by_user WHERE user_id = ?", userID).WithContext(ctx).Exec(); err != nil {
+	// Delete only the previous keys, since a partition tombstone in the same
+	// batch would also cover the new rows. All mutations share one partition.
+	iter := r.session.Session.Query("SELECT code_hash FROM recovery_codes_by_user WHERE user_id = ?", userID).
+		WithContext(ctx).Consistency(gocql.Serial).Iter()
+	b := r.session.Session.Batch(gocql.LoggedBatch).WithContext(ctx).DefaultTimestamp(false)
+	var old string
+	for iter.Scan(&old) {
+		b.Query("DELETE FROM recovery_codes_by_user WHERE user_id = ? AND code_hash = ? IF EXISTS", userID, old)
+	}
+	if err := iter.Close(); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
-	stmt, _ := recoveryCodesTable.Insert()
 	for _, h := range hashes {
-		b.Query(stmt, userID, h, time.Time{}, now)
+		b.Query("INSERT INTO recovery_codes_by_user (user_id, code_hash, created_at) VALUES (?, ?, ?) IF NOT EXISTS", userID, h, now)
 	}
-	return r.session.ExecuteBatch(b)
+	if len(b.Entries) == 0 {
+		return nil
+	}
+	applied, result, err := r.session.Session.MapExecuteBatchCAS(b, map[string]any{})
+	if result != nil {
+		_ = result.Close()
+	}
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return ErrFactorChangeBusy
+	}
+	return nil
 }
 
 func (r *scyllaTwoFactorRepo) CountUnusedRecoveryCodes(ctx context.Context, userID int64) (int, error) {
