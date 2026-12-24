@@ -127,12 +127,11 @@ func (r *scyllaTwoFactorRepo) CountUnusedRecoveryCodes(ctx context.Context, user
 	return count, iter.Close()
 }
 
-// ConsumeRecoveryCode marks a code used only if it exists and is still unused (IF used_at =
-// null), the same compare-and-set shape sessions and everything else single-use in this
-// codebase already uses to close a check-then-act race.
+// ConsumeRecoveryCode requires a live issuance record and an unused code in
+// the same lightweight transaction. Rotation and removal invalidate old rows.
 func (r *scyllaTwoFactorRepo) ConsumeRecoveryCode(ctx context.Context, userID int64, codeHash string) (bool, error) {
 	q := r.session.Session.Query(
-		"UPDATE recovery_codes_by_user SET used_at = ? WHERE user_id = ? AND code_hash = ? IF used_at = null",
+		"UPDATE recovery_codes_by_user SET used_at = ? WHERE user_id = ? AND code_hash = ? IF created_at != null AND used_at = null",
 		time.Now().UTC(), userID, codeHash,
 	).WithContext(ctx)
 	defer q.Release()
