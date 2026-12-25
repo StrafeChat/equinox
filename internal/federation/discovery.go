@@ -225,6 +225,17 @@ func (d *Discovery) fetch(ctx context.Context, domain string) (*InstanceInfo, er
 	return &info, nil
 }
 
+func isApexOfPeer(host, peer string) bool {
+	if host == "" || peer == "" || host == peer {
+		return false
+	}
+	if !strings.HasSuffix(peer, "."+host) {
+		return false
+	}
+	// Require at least a two-label apex (e.g. example.com) so bare TLDs never match.
+	return strings.Count(host, ".") >= 1
+}
+
 // validFederationURL binds the base used for signed requests to the peer that
 // answered discovery. Compare the escaped path because the client appends the
 // operation directly to this URL.
@@ -250,7 +261,8 @@ func (d *Discovery) validFederationURL(domain, raw string) bool {
 	}
 	peer, port, _ := strings.Cut(domain, ":")
 	host := strings.ToLower(u.Hostname())
-	if host != peer && !strings.HasSuffix(host, "."+peer) {
+	apexAllowed := isApexOfPeer(host, peer)
+	if host != peer && !strings.HasSuffix(host, "."+peer) && !apexAllowed {
 		return false
 	}
 	// Use the discovery port, treating implicit and explicit defaults alike.
