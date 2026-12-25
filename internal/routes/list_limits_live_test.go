@@ -15,6 +15,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/scylladb/gocqlx/v3"
 
+	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
@@ -96,6 +97,8 @@ func TestLiveListLimits(t *testing.T) {
 	for _, stmt := range []string{
 		"CREATE TABLE space_events (space_id bigint,id bigint,creator_id bigint,title text,description text,start_at timestamp,end_at timestamp,timezone text,recurrence text,room_id bigint,location text,cover text,capacity int,on_discover boolean,going_count int,interested_count int,declined_count int,rsvp_rev int,created_at timestamp,updated_at timestamp,PRIMARY KEY(space_id,id))",
 		"CREATE TABLE space_event_queue (bucket text,at timestamp,space_id bigint,event_id bigint,kind text,PRIMARY KEY(bucket,at,space_id,event_id,kind))",
+		"CREATE TABLE applications (id bigint PRIMARY KEY,owner_id bigint,name text,description text,icon text,secret_hash text,bot_user_id bigint,bot_public boolean,redirect_uris list<text>,created_at timestamp,updated_at timestamp,install_permissions bigint,disclosure text,asks_changed_at timestamp)",
+		"CREATE TABLE applications_by_owner (owner_id bigint,id bigint,created_at timestamp,PRIMARY KEY(owner_id,id))",
 		"CREATE TABLE cluster_leases (name text PRIMARY KEY,owner_token text,generation bigint,lease_expires_at timestamp,updated_at timestamp)",
 		"CREATE TABLE saved_messages (user_id bigint,message_id bigint,room_id bigint,saved_at timestamp,remind_at timestamp,reminded_at timestamp,PRIMARY KEY(user_id,message_id))",
 		"CREATE TABLE saved_message_reminders (bucket text,remind_at timestamp,user_id bigint,message_id bigint,PRIMARY KEY(bucket,remind_at,user_id,message_id))",
@@ -112,6 +115,7 @@ func TestLiveListLimits(t *testing.T) {
 		app := fiber.New()
 		app.Use(func(c fiber.Ctx) error { c.Locals(auth.LocalsKeyUser, &auth.User{ID: 1}); return c.Next() })
 		app.Put("/saved/:room_id/:message_id", saved.NewHandler(saved.NewService(saved.NewStore(db), limitMessages{}, nil, "", ""), func(c fiber.Ctx, err error) error { return err }).Put)
+		app.Post("/applications", applications.NewHandler(applications.NewService(applications.NewRepository(db), limitUsers{})).Create)
 		app.Post("/scheduled", scheduled.NewHandler(scheduled.NewService(scheduled.NewStore(db), limitMessages{}, nil, nil, "", "")).Create)
 		repo := spaces.NewRepository(db)
 		svc := spaces.NewService(limitEvents{limitSpace{repo}, repo.(spaces.EventStore)}, limitRooms{}, limitUsers{}, nil, nil)
@@ -132,10 +136,16 @@ func TestLiveListLimits(t *testing.T) {
 		{"saved", "INSERT INTO saved_messages (user_id,message_id,room_id) VALUES (1,?,7)", "saved_messages WHERE user_id=1", "PUT", "/saved/7/", reminder, saved.MaxItems, 200, 409},
 		{"scheduled", "INSERT INTO scheduled_messages (user_id,id,room_id,rev) VALUES (1,?,7,1)", "scheduled_messages WHERE user_id=1", "POST", "/scheduled", body, scheduled.MaxItems, 201, 409},
 		{"events", fmt.Sprintf("INSERT INTO space_events (space_id,id,start_at,end_at) VALUES (7,?,%d,%d)", due.UnixMilli(), due.Add(time.Hour).UnixMilli()), "space_events WHERE space_id=7", "POST", "/spaces/7/events", event, spaces.MaxUpcomingEvents, 201, 400},
+		{"applications", "INSERT INTO applications_by_owner (owner_id,id) VALUES (1,?)", "applications_by_owner WHERE owner_id=1", "POST", "/applications", `{"name":"Test"}`, applications.MaxAppsPerUser, 201, 409},
 		{"notes", "INSERT INTO space_member_notes (space_id,user_id,id) VALUES (7,3,?)", "space_member_notes WHERE space_id=7 AND user_id=3", "POST", "/spaces/7/members/3/notes", `{"text":"test"}`, spaces.MaxMemberNotes, 201, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for i := 1; i < tc.limit; i++ {
+				if tc.name == "applications" {
+					if err := db.Session.Query("INSERT INTO applications (id,owner_id,name) VALUES (?,1,'Test')", i).Exec(); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if err := db.Session.Query(tc.insert, i).Exec(); err != nil {
 					t.Fatal(err)
 				}
@@ -185,7 +195,7 @@ func TestLiveListLimits(t *testing.T) {
 				}
 			}
 			// Only accepted requests should have enqueued work.
-			if tc.name != "notes" {
+			if tc.name == "saved" || tc.name == "scheduled" || tc.name == "events" {
 				table, want := "scheduled_message_queue", 1
 				if tc.name == "saved" {
 					table, want = "saved_message_reminders", 2
@@ -197,6 +207,12 @@ func TestLiveListLimits(t *testing.T) {
 				var queued int
 				if err := db.Session.Query("SELECT count(*) FROM " + table).Scan(&queued); err != nil || queued != want {
 					t.Errorf("%s: got %d rows, want %d, error %v", table, queued, want, err)
+				}
+			}
+			if tc.name == "applications" {
+				var rows int
+				if err := db.Session.Query("SELECT count(*) FROM applications").Scan(&rows); err != nil || rows != n {
+					t.Errorf("applications: %d rows, %d owner entries, error %v", rows, n, err)
 				}
 			}
 			if winners != 1 || n != tc.limit {

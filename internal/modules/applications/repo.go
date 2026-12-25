@@ -2,7 +2,10 @@ package applications
 
 import (
 	"context"
+	"strconv"
 	"time"
+
+	"github.com/StrafeChat/equinox/internal/cluster"
 
 	"github.com/gocql/gocql"
 	"github.com/scylladb/gocqlx/v3"
@@ -25,6 +28,7 @@ var applicationsByOwnerTable = table.New(table.Metadata{
 // Repository stores applications and the two token lookup tables. OAuth grant tables are in
 // the oauth package's repository, kept separate so each module owns its own storage.
 type Repository interface {
+	// Create enforces MaxAppsPerUser before writing either row.
 	Create(ctx context.Context, a *Application) error
 	GetByID(ctx context.Context, id int64) (*Application, error)
 	ListByOwner(ctx context.Context, ownerID int64) ([]Application, error)
@@ -52,7 +56,24 @@ func NewRepository(session gocqlx.Session) Repository {
 }
 
 func (r *repo) Create(ctx context.Context, a *Application) error {
+	ctx, release, err := cluster.BeginListWrite(ctx, r.session, "applications:"+strconv.FormatInt(a.OwnerID, 10))
+	if err != nil {
+		return err
+	}
+	defer release()
+	// The owner index and application are in the same logged batch. Count
+	// the index directly instead of loading every application and its secrets.
+	var count int
+	if err := r.session.Session.Query("SELECT count(*) FROM applications_by_owner WHERE owner_id = ?", a.OwnerID).
+		WithContext(ctx).Consistency(gocql.Quorum).Scan(&count); err != nil {
+		return err
+	}
+	if count >= MaxAppsPerUser {
+		return ErrTooMany
+	}
+
 	batch := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
+	batch.SetConsistency(gocql.Quorum)
 	stmt, _ := applicationsTable.Insert()
 	batch.Query(stmt, a.ID, a.OwnerID, a.Name, a.Description, a.Icon, a.SecretHash, a.BotUserID, a.BotPublic, a.RedirectURIs, a.CreatedAt, a.UpdatedAt, a.InstallPermissions, a.DisclosureJSON, a.AsksChangedAt)
 	stmt, _ = applicationsByOwnerTable.Insert()

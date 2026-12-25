@@ -107,13 +107,6 @@ func (s *Service) Create(ctx context.Context, ownerID int64, name string) (*Appl
 	if name == "" || len([]rune(name)) > MaxName {
 		return nil, "", ErrInvalidName
 	}
-	existing, err := s.repo.ListByOwner(ctx, ownerID)
-	if err != nil {
-		return nil, "", err
-	}
-	if len(existing) >= MaxAppsPerUser {
-		return nil, "", ErrTooMany
-	}
 	secret, secretHash := newToken()
 	now := time.Now().UTC()
 	a := &Application{
