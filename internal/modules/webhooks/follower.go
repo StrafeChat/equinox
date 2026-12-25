@@ -108,7 +108,7 @@ func (s *Service) CreateFollower(ctx context.Context, actor *auth.User, room *ro
 		app := actor.ID
 		wh.ApplicationID = &app
 	}
-	if err := s.repo.Create(ctx, wh); err != nil {
+	if err := s.placeWebhook(ctx, wh, 0); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, wh, actor.ID, spaces.AuditWebhookCreate, map[string]spaces.AuditChange{

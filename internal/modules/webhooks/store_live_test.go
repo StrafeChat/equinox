@@ -52,7 +52,8 @@ func scratchKeyspace(t *testing.T) gocqlx.Session {
 	}
 	cluster := gocql.NewCluster(host)
 	cluster.Port = port
-	cluster.Timeout = 10 * time.Second
+	// Dropping the scratch keyspace may snapshot every table before returning.
+	cluster.Timeout = 60 * time.Second
 	cluster.ConnectTimeout = 10 * time.Second
 	cluster.Consistency = gocql.Quorum
 	admin, err := cluster.CreateSession()
@@ -127,6 +128,7 @@ func scratchKeyspace(t *testing.T) gocqlx.Session {
 		}
 	}
 	cluster.Keyspace = keyspace
+	cluster.Timeout = 10 * time.Second
 	sess, err := gocqlx.WrapSession(cluster.CreateSession())
 	if err != nil {
 		t.Fatal(err)

@@ -442,33 +442,6 @@ func (s *Service) CreateBridge(ctx context.Context, actor *auth.User, roomID int
 		}
 		st.PrivateAck = true
 	}
-	// The limits: bridges per room and space, and every webhook per room and space.
-	all, err := s.repo.ListByRoom(ctx, roomID)
-	if err != nil {
-		return nil, err
-	}
-	nb := 0
-	for _, w := range all {
-		if w.Type == TypeBridge {
-			nb++
-		}
-	}
-	if nb >= s.cfg.BridgesPerRoom {
-		return nil, &BridgeLimitError{Max: s.cfg.BridgesPerRoom, Scope: "room"}
-	}
-	if len(all) >= s.cfg.PerRoom {
-		return nil, &LimitError{Max: s.cfg.PerRoom, Scope: "room"}
-	}
-	if ids, err := s.store.BridgeIDsBySpace(ctx, spaceID); err != nil {
-		return nil, err
-	} else if len(ids) >= s.cfg.BridgesPerSpace {
-		return nil, &BridgeLimitError{Max: s.cfg.BridgesPerSpace, Scope: "space"}
-	}
-	if n, err := s.repo.CountBySpace(ctx, spaceID); err != nil {
-		return nil, err
-	} else if n >= s.cfg.PerSpace {
-		return nil, &LimitError{Max: s.cfg.PerSpace, Scope: "space"}
-	}
 	now := s.now()
 	app := actor.ID // a bot's user id is its application's id
 	b := &Webhook{
@@ -478,11 +451,14 @@ func (s *Service) CreateBridge(ctx context.Context, actor *auth.User, roomID int
 	}
 	b.SetBridgeSettings(st)
 	if in.Avatar != nil {
+		if err := s.checkUploadCapacity(ctx, spaceID, roomID, false); err != nil {
+			return nil, err
+		}
 		if b.Avatar, err = s.storeAvatar(ctx, b.ID, in.Avatar); err != nil {
 			return nil, err
 		}
 	}
-	if err := s.repo.Create(ctx, b); err != nil {
+	if err := s.placeWebhook(ctx, b, 0); err != nil {
 		if b.Avatar != "" && s.avatars != nil {
 			s.avatars.Delete(ctx, b.Avatar)
 		}
@@ -753,7 +729,7 @@ func (s *Service) DeleteBridge(ctx context.Context, actor *auth.User, bridgeID i
 // removeBridge deletes a bridge with everything it kept (puppets, blocks, the id map),
 // tells the room (the notice, when the room still exists) and the driver, and logs it.
 func (s *Service) removeBridge(ctx context.Context, b *Webhook, actorID int64, reason string, extra map[string]spaces.AuditChange, notice bool) error {
-	if err := s.repo.Delete(ctx, b); err != nil {
+	if err := s.deleteWebhook(ctx, b); err != nil {
 		return err
 	}
 	if b.Avatar != "" && s.avatars != nil {
