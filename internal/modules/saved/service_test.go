@@ -3,6 +3,7 @@ package saved
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -10,6 +11,7 @@ import (
 type key struct{ user, msg int64 }
 
 type memStore struct {
+	mu      sync.Mutex
 	items   map[key]Item
 	due     map[Due]bool
 	listErr error
@@ -25,6 +27,9 @@ func (m *memStore) List(_ context.Context, userID int64) ([]Item, error) {
 	return out, nil
 }
 func (m *memStore) Get(_ context.Context, u, msg int64) (*Item, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	it, ok := m.items[key{u, msg}]
 	if !ok {
 		return nil, nil
@@ -49,6 +54,9 @@ func (m *memStore) Delete(_ context.Context, u, msg int64) error {
 	return nil
 }
 func (m *memStore) ListDue(_ context.Context, bucket string, now time.Time) ([]Due, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	if m.listErr != nil {
 		return nil, m.listErr
 	}
@@ -60,8 +68,16 @@ func (m *memStore) ListDue(_ context.Context, bucket string, now time.Time) ([]D
 	}
 	return out, nil
 }
-func (m *memStore) DropDue(_ context.Context, d Due) error { delete(m.due, d); return nil }
+func (m *memStore) DropDue(_ context.Context, d Due) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.due, d)
+	return nil
+}
 func (m *memStore) Fire(_ context.Context, d Due, at time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	it, ok := m.items[key{d.UserID, d.MessageID}]
 	if !ok || it.RemindAt == nil || !it.RemindAt.Equal(d.RemindAt) || it.RemindedAt != nil {
 		return false, nil
@@ -75,6 +91,7 @@ func (m *memStore) PurgeUser(context.Context, int64) error { return nil }
 var errUnreadable = errors.New("unreadable")
 
 type fakeMessages struct {
+	mu     sync.Mutex
 	hidden map[int64]bool
 	pushed []int64
 }
@@ -89,6 +106,8 @@ func (f *fakeMessages) PushReminder(ctx context.Context, u, r, msgID int64) erro
 	if err := f.CheckReadable(ctx, u, r, msgID); err != nil {
 		return err
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.pushed = append(f.pushed, msgID)
 	return nil
 }
@@ -108,7 +127,10 @@ func newWorld() *world {
 	}
 	w.Service = NewService(w.store, w.msgs, nil, "", "")
 	w.now = func() time.Time { return w.at }
+	var eventsMu sync.Mutex
 	w.publish = func(_ context.Context, _ int64, event string, data any) {
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
 		w.events = append(w.events, event+" "+data.(map[string]any)["message_id"].(string))
 	}
 	return w
@@ -206,5 +228,83 @@ func TestSweep(t *testing.T) {
 	w.sweep(ctx, w.at)
 	if len(w.events) != 5 || w.events[4] != EventReminder+" 6" {
 		t.Fatalf("after a snooze: %v", w.events)
+	}
+}
+
+// The first reminder is in an older hour. Later reminders must still go
+// out before a slow operation finishes, and a failed hour must be retried.
+type delayedReminders struct {
+	*memStore
+	mode    string
+	first   time.Time
+	release chan struct{}
+	second  chan struct{}
+}
+
+func (m *delayedReminders) ListDue(ctx context.Context, bucket string, now time.Time) ([]Due, error) {
+	if m.mode == "list error" && bucket == bucketOf(m.first) {
+		return nil, errors.New("unavailable")
+	}
+	return m.memStore.ListDue(ctx, bucket, now)
+}
+
+func (m *delayedReminders) Get(ctx context.Context, userID, messageID int64) (*Item, error) {
+	if messageID == 1 && m.mode == "read error" {
+		return nil, errors.New("unavailable")
+	}
+	return m.memStore.Get(ctx, userID, messageID)
+}
+
+func (m *delayedReminders) Fire(ctx context.Context, d Due, at time.Time) (bool, error) {
+	if d.MessageID == 1 {
+		switch m.mode {
+		case "slow":
+			select {
+			case <-m.release:
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		case "item error":
+			return false, errors.New("unavailable")
+		}
+	}
+	return m.memStore.Fire(ctx, d, at)
+}
+
+func TestSweepIsolatesReminders(t *testing.T) {
+	for _, mode := range []string{"slow", "item error", "list error", "read error"} {
+		t.Run(mode, func(t *testing.T) {
+			w := newWorld()
+			from := w.at
+			w.save(t, 1, time.Second)
+			w.save(t, 2, 2*time.Hour)
+			w.at = w.at.Add(4 * time.Hour)
+			m := &delayedReminders{memStore: w.store, mode: mode, first: from.Add(time.Second), release: make(chan struct{}), second: make(chan struct{}, 1)}
+			w.Service.store = m
+			w.Service.publish = func(_ context.Context, _ int64, _ string, data any) {
+				if data.(map[string]any)["message_id"] == "2" {
+					m.second <- struct{}{}
+				}
+			}
+			done := make(chan time.Time, 1)
+			go func() { done <- w.sweep(t.Context(), from) }()
+			select {
+			case <-m.second:
+			case <-time.After(time.Second):
+				t.Error("later reminder blocked")
+			}
+			close(m.release)
+			next := <-done
+			if mode != "slow" {
+				if next.After(m.first) {
+					t.Fatal("retry skipped the failed hour")
+				}
+				m.mode = ""
+				w.sweep(t.Context(), next)
+			}
+			if len(w.store.due) != 0 || len(w.msgs.pushed) != 2 {
+				t.Errorf("pending %d, pushed %v", len(w.store.due), w.msgs.pushed)
+			}
+		})
 	}
 }

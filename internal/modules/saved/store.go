@@ -72,7 +72,7 @@ func (s *scyllaStore) List(ctx context.Context, userID int64) ([]Item, error) {
 func (s *scyllaStore) Get(ctx context.Context, userID, messageID int64) (*Item, error) {
 	var it Item
 	err := s.session.Session.Query("SELECT "+itemColumns+" FROM saved_messages WHERE user_id = ? AND message_id = ?", userID, messageID).
-		WithContext(ctx).Scan(&it.UserID, &it.MessageID, &it.RoomID, &it.SavedAt, &it.RemindAt, &it.RemindedAt)
+		WithContext(ctx).Consistency(gocql.Quorum).Scan(&it.UserID, &it.MessageID, &it.RoomID, &it.SavedAt, &it.RemindAt, &it.RemindedAt)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return nil, nil
 	}
