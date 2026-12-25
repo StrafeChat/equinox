@@ -21,6 +21,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/botstats"
 	"github.com/StrafeChat/equinox/internal/modules/games"
 	"github.com/StrafeChat/equinox/internal/modules/media"
 	"github.com/StrafeChat/equinox/internal/modules/music"
@@ -545,6 +546,8 @@ func main() {
 		return app.OwnerID, nil
 	})
 
+	botStats := botstats.NewRecorder(botstats.NewStore(scylla))
+	botStats.Start(hubCtx)
 	srv := stargate.NewServer(stargate.ServerConfig{
 		Hub:               hub,
 		RecheckRooms:      cfg.Stargate.RecheckRooms,
@@ -553,6 +556,7 @@ func main() {
 		AllowedOrigins:    cfg.Stargate.AllowedOrigins,
 		ReadBufferSize:    cfg.Stargate.ReadBufferSize,
 		WriteBufferSize:   cfg.Stargate.WriteBufferSize,
+		BotConnection:     botStats.Connection,
 	})
 
 	mux := http.NewServeMux()
@@ -602,6 +606,7 @@ func main() {
 	if eventBus != nil {
 		eventBus.Flush(shutdownCtx)
 	}
+	botStats.Flush(shutdownCtx)
 	scylla.Close()
 	_ = redis.Close()
 }

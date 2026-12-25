@@ -8,6 +8,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/federation"
 	"github.com/StrafeChat/equinox/internal/mail"
+	"github.com/StrafeChat/equinox/internal/modules/botstats"
 	"github.com/StrafeChat/equinox/internal/modules/media"
 )
 
@@ -26,4 +27,6 @@ type Deps struct {
 	// off or its key could not be loaded. Every messages service gets it (withMedia), so the
 	// embeds it serializes carry proxy URLs.
 	Media *media.Service
+	// BotStats counts what bots here do, for their owners.
+	BotStats *botstats.Recorder
 }

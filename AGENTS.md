@@ -350,6 +350,13 @@ Go identifiers, error strings, docs:
   sent and for whom, signed with a key of the bot's instance (`interaction_keys`), which alone
   opens it. Never put anything in a seal that the person was not shown, and never store what is
   written in a form.
+- **Bot statistics (`internal/modules/botstats`)** are totals per bot, day and kind, for the
+  application's owner (`GET /applications/:id/stats`): never an id of a person, space, room or
+  message, and never text beyond the bot's own command names. A `Recorder` in each process adds
+  up in memory and writes its *totals* under its own `writer` every half minute, so a write can be
+  repeated; reads add the writers up. Rows live 91 days by TTL. A new thing to count is a `Kind*`
+  with a bounded set of names (a name a bot can make up at will is not one: `custom_id`s are not
+  counted apart).
 - **Trusting bots (`applications/about.go`, `spaces/bot_trust.go`, `federation/bot_trust.go`)**: `about`
   is facts from the bot's home plus the developer's `disclosure`, which nothing checks and is always
   marked as theirs. The number of spaces is only ever sent in steps. A bot never gains a permission

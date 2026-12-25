@@ -56,6 +56,7 @@ func registerCommandRoutes(d Deps, requireAuth fiber.Handler, msgSvc *messages.S
 		svc.SetFederator(d.Federation)
 		d.Federation.SetCommands(svc)
 	}
+	svc.SetStats(d.BotStats, spaceOrigin(d))
 	h := commands.NewHandler(svc)
 	d.App.Get("/rooms/:id/commands", requireAuth, perUserLimiter(60, time.Minute), h.Usable)
 	d.App.Post("/rooms/:id/interactions", requireAuth, invokeLimiter(10, commands.KindCommand), invokeLimiter(40, commands.KindAutocomplete),

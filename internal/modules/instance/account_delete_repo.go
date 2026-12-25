@@ -11,8 +11,8 @@ import (
 // accountPartitions drops the per-user partitions a deleted account leaves that no module's
 // teardown removes on its own: room read state and notify settings (rooms_by_user - the
 // 1:1 PMs' room_participants rows are kept on purpose), mention counters, the space and
-// thread membership indexes, the nicknames the account gave its friends, and how it arranged
-// its spaces list.
+// thread membership indexes, the nicknames the account gave its friends, how it arranged
+// its spaces list, and a bot's statistics.
 type accountPartitions struct {
 	session gocqlx.Session
 }
@@ -30,6 +30,7 @@ var accountPartitionDeletes = []string{
 	"DELETE FROM user_space_layout WHERE user_id = ?",
 	"DELETE FROM user_recent_activity WHERE user_id = ?",
 	"DELETE FROM user_recent_activity_settings WHERE user_id = ?",
+	"DELETE FROM bot_stats WHERE bot_id = ?",
 }
 
 func (r *accountPartitions) DeleteUserPartitions(ctx context.Context, userID int64) error {

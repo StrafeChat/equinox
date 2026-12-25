@@ -17,6 +17,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/botstats"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
@@ -74,6 +75,9 @@ type Service struct {
 	msgs  Messages
 	space Spaces
 	fed   Federator // nil without federation
+	stats *botstats.Recorder
+	// origin is the instance a space lives on, "" for this one.
+	origin func(ctx context.Context, spaceID int64) string
 
 	redis  *redis.Client
 	prefix string
@@ -88,6 +92,11 @@ func NewService(store Store, apps *applications.Service, users auth.UserReposito
 }
 
 func (s *Service) SetFederator(f Federator) { s.fed = f }
+
+// SetStats counts the uses of this instance's bots for their owners.
+func (s *Service) SetStats(r *botstats.Recorder, origin func(ctx context.Context, spaceID int64) string) {
+	s.stats, s.origin = r, origin
+}
 
 // ---- declaring -------------------------------------------------------------------------------
 

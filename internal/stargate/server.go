@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ type Server struct {
 	recheckInterval time.Duration
 	recheckTimeout  time.Duration
 	recheckRooms    bool
+	botConn         func(botID int64, ended string)
 }
 
 // ReadyDataProvider fetches initial data (rooms, relationships, spaces, space_rooms) for the READY payload.
@@ -60,6 +62,9 @@ type ServerConfig struct {
 	ReadBufferSize    int
 	WriteBufferSize   int
 	RecheckRooms      bool // opt-in staging: periodically revalidate held room/space channels
+	// BotConnection is told of a bot's connection once it is ready, with "", and again when it
+	// is over, with an End*.
+	BotConnection func(botID int64, ended string)
 }
 
 func NewServer(cfg ServerConfig) *Server {
@@ -104,6 +109,7 @@ func NewServer(cfg ServerConfig) *Server {
 		recheckInterval: 30 * time.Second,
 		recheckTimeout:  5 * time.Second,
 		recheckRooms:    cfg.RecheckRooms,
+		botConn:         cfg.BotConnection,
 	}
 }
 
@@ -295,7 +301,29 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	safego.Go("stargate", func() { s.revalidateConnection(ctx2, client, scheme, tokenHash) })
 	safego.Go("stargate", func() { client.writePump(ctx2) })
+	if user.Bot && s.botConn != nil {
+		s.botConn(user.ID, "")
+		client.onEnd = func(how string) { s.botConn(user.ID, how) }
+	}
 	client.readPump(ctx2)
+}
+
+// How a connection ended, as BotConnection is told.
+const (
+	EndClosed = "closed" // the client said goodbye
+	EndLost   = "lost"   // it went without a word
+	EndServer = "server" // this side closed it
+)
+
+func (c *Client) howEnded(err error) string {
+	var bye *websocket.CloseError
+	switch {
+	case c.hungUp.Load():
+		return EndServer
+	case errors.As(err, &bye) && bye.Code != websocket.CloseAbnormalClosure:
+		return EndClosed
+	}
+	return EndLost
 }
 
 // maxConnectionsPerUser caps one account's simultaneous sockets, on every gateway together

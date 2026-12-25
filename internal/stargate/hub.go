@@ -243,7 +243,7 @@ func (h *Hub) Shutdown() {
 	}
 	h.regMu.Unlock()
 	for _, c := range targets {
-		_ = c.conn.Close()
+		c.hangUp()
 	}
 	if len(targets) > 0 {
 		logger.Info("stargate", "event stream fence closed %d active connection(s)", len(targets))
@@ -295,7 +295,7 @@ func (h *Hub) fenceEventBus() {
 	}
 	h.regMu.Unlock()
 	for _, c := range targets {
-		_ = c.conn.Close()
+		c.hangUp()
 	}
 	if len(targets) > 0 {
 		logger.Info("stargate", "scylla event bus fence closed %d active connection(s)", len(targets))
@@ -530,7 +530,7 @@ func (h *Hub) handleRedisMessage(msg *redis.Message) {
 		}
 		h.subMu.RUnlock()
 		for _, c := range affected {
-			c.conn.Close()
+			c.hangUp()
 		}
 		return
 	}
@@ -859,7 +859,7 @@ func (h *Hub) disconnectUser(userID int64) {
 	}
 	h.regMu.RUnlock()
 	for _, c := range targets {
-		_ = c.conn.Close()
+		c.hangUp()
 	}
 	if len(targets) > 0 {
 		logger.Info("stargate", "closed %d connection(s) for revoked user_id=%d", len(targets), userID)

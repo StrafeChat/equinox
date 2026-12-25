@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -24,10 +25,37 @@ type OAuthResolver func(ctx context.Context, rawToken string) (*auth.User, []str
 var (
 	botResolver   BotResolver
 	oauthResolver OAuthResolver
+	botRequest    func(botID int64, status int)
 )
 
 func SetBotResolver(r BotResolver)     { botResolver = r }
 func SetOAuthResolver(r OAuthResolver) { oauthResolver = r }
+
+// SetBotRequestHook is told how each request of a bot ended.
+func SetBotRequestHook(f func(botID int64, status int)) { botRequest = f }
+
+// localsKeyBotCounted marks a request the hook will be told of: a route can ask for
+// authorization twice.
+const localsKeyBotCounted = "bot_counted"
+
+func nextAsBot(c fiber.Ctx, botID int64) error {
+	if botRequest == nil || c.Locals(localsKeyBotCounted) != nil {
+		return c.Next()
+	}
+	c.Locals(localsKeyBotCounted, true)
+	err := c.Next()
+	status := c.Response().StatusCode()
+	if err != nil {
+		// What the app's error handler makes of it.
+		status = http.StatusInternalServerError
+		var fe *fiber.Error
+		if errors.As(err, &fe) {
+			status = fe.Code
+		}
+	}
+	botRequest(botID, status)
+	return err
+}
 
 // ResolveBot is the bot account behind a raw bot token, for a route that takes one outside
 // RequireAuth (a webhook execute by the bot that owns the webhook). Nil when the token is not
@@ -85,7 +113,7 @@ func requireAuth(sessionRepo auth.SessionRepository, userRepo auth.UserRepositor
 				return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "invalid bot token"})
 			}
 			c.Locals(auth.LocalsKeyUser, u)
-			return c.Next()
+			return nextAsBot(c, u.ID)
 		}
 
 		raw, err := hex.DecodeString(token)
