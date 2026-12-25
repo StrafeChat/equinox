@@ -75,8 +75,14 @@ func NewService(store Store, messages Messages, rdb *redis.Client, prefix, regio
 	return s
 }
 
+// The item outlives its queue entry. An undelivered reminder outside the
+// worker window stays visible until the person clears it or sets a new time.
+func (it *Item) missed(now time.Time) bool {
+	return it.RemindAt != nil && !it.RemindAt.IsZero() && it.RemindedAt == nil && it.RemindAt.Before(now.Add(-catchUp))
+}
+
 // JSON is an item as clients get it.
-func (it *Item) JSON() map[string]any {
+func (it *Item) JSON(now time.Time) map[string]any {
 	stamp := func(t *time.Time) any {
 		if t == nil || t.IsZero() {
 			return nil
@@ -86,6 +92,7 @@ func (it *Item) JSON() map[string]any {
 	return map[string]any{
 		"message_id": id.Format(it.MessageID), "room_id": id.Format(it.RoomID),
 		"saved_at": it.SavedAt.UTC(), "remind_at": stamp(it.RemindAt), "reminded_at": stamp(it.RemindedAt),
+		"reminder_failed": it.missed(now),
 	}
 }
 
@@ -139,7 +146,7 @@ func (s *Service) Save(ctx context.Context, userID, roomID, msgID int64, setRemi
 	if setReminder && (remindAt == nil || previous.RemindAt == nil || !previous.RemindAt.Equal(*remindAt)) {
 		s.unqueue(ctx, &previous)
 	}
-	s.publish(ctx, userID, EventUpdate, it.JSON())
+	s.publish(ctx, userID, EventUpdate, it.JSON(s.now()))
 	return it, nil
 }
 
@@ -250,17 +257,18 @@ func (s *Service) fire(ctx context.Context, d Due) error {
 	if err != nil {
 		return err
 	}
-	if it == nil || it.RemindAt == nil || !it.RemindAt.Equal(d.RemindAt) || it.RemindedAt != nil {
+	now := s.now().UTC()
+	if it == nil || it.RemindAt == nil || !it.RemindAt.Equal(d.RemindAt) || it.RemindedAt != nil || it.missed(now) {
 		return s.store.DropDue(ctx, d)
 	}
-	at := s.now().UTC().Truncate(time.Millisecond)
+	at := now.Truncate(time.Millisecond)
 	fired, err := s.store.Fire(ctx, d, at)
 	if err != nil {
 		return err
 	}
 	if fired {
 		it.RemindedAt = &at
-		s.publish(ctx, d.UserID, EventReminder, it.JSON())
+		s.publish(ctx, d.UserID, EventReminder, it.JSON(s.now()))
 		// The message may be gone or out of reach by now. The list still shows the reminder.
 		if err := s.messages.PushReminder(ctx, d.UserID, it.RoomID, it.MessageID); err != nil {
 			logger.Warn("saved", "no push for a reminder: %v", err)
