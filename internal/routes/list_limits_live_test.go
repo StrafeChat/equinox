@@ -1,13 +1,17 @@
 package routes
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"mime/multipart"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +19,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/scylladb/gocqlx/v3"
 
+	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
@@ -99,6 +104,8 @@ func TestLiveListLimits(t *testing.T) {
 		"CREATE TABLE space_event_queue (bucket text,at timestamp,space_id bigint,event_id bigint,kind text,PRIMARY KEY(bucket,at,space_id,event_id,kind))",
 		"CREATE TABLE applications (id bigint PRIMARY KEY,owner_id bigint,name text,description text,icon text,secret_hash text,bot_user_id bigint,bot_public boolean,redirect_uris list<text>,created_at timestamp,updated_at timestamp,install_permissions bigint,disclosure text,asks_changed_at timestamp)",
 		"CREATE TABLE applications_by_owner (owner_id bigint,id bigint,created_at timestamp,PRIMARY KEY(owner_id,id))",
+		"CREATE TABLE space_emoji (space_id bigint,id bigint,name text,image_hash text,url text,animated boolean,creator_id bigint,created_at timestamp,updated_at timestamp,PRIMARY KEY(space_id,id))",
+		"CREATE TABLE space_emoji_by_id (id bigint PRIMARY KEY,space_id bigint,name text,url text,animated boolean)",
 		"CREATE TABLE cluster_leases (name text PRIMARY KEY,owner_token text,generation bigint,lease_expires_at timestamp,updated_at timestamp)",
 		"CREATE TABLE saved_messages (user_id bigint,message_id bigint,room_id bigint,saved_at timestamp,remind_at timestamp,reminded_at timestamp,PRIMARY KEY(user_id,message_id))",
 		"CREATE TABLE saved_message_reminders (bucket text,remind_at timestamp,user_id bigint,message_id bigint,PRIMARY KEY(bucket,remind_at,user_id,message_id))",
@@ -111,6 +118,23 @@ func TestLiveListLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var images atomic.Int32
+	neb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method {
+		case http.MethodPut:
+			images.Add(1)
+			w.WriteHeader(201)
+		case http.MethodDelete:
+			images.Add(-1)
+			w.WriteHeader(204)
+		default:
+			w.WriteHeader(405)
+		}
+	}))
+	defer neb.Close()
+	uploads := &config.Config{}
+	uploads.Nebula.BaseURL = neb.URL
+	uploads.Nebula.UploadSecret = "test"
 	newAPI := func() *fiber.App {
 		app := fiber.New()
 		app.Use(func(c fiber.Ctx) error { c.Locals(auth.LocalsKeyUser, &auth.User{ID: 1}); return c.Next() })
@@ -119,7 +143,10 @@ func TestLiveListLimits(t *testing.T) {
 		app.Post("/scheduled", scheduled.NewHandler(scheduled.NewService(scheduled.NewStore(db), limitMessages{}, nil, nil, "", "")).Create)
 		repo := spaces.NewRepository(db)
 		svc := spaces.NewService(limitEvents{limitSpace{repo}, repo.(spaces.EventStore)}, limitRooms{}, limitUsers{}, nil, nil)
-		handler := spaces.NewHandler(svc, nil)
+		handler := spaces.NewHandler(svc, uploads)
+		app.Post("/spaces/:id/emojis", handler.PostEmoji)
+		app.Patch("/spaces/:id/emojis/:emojiId", handler.PatchEmoji)
+		app.Delete("/spaces/:id/emojis/:emojiId", handler.DeleteEmoji)
 		app.Post("/spaces/:id/members/:userId/notes", handler.AddMemberNote)
 		app.Post("/spaces/:id/events", handler.CreateEvent)
 		app.Patch("/spaces/:id/events/:eventId", handler.PatchEvent)
@@ -137,6 +164,7 @@ func TestLiveListLimits(t *testing.T) {
 		{"scheduled", "INSERT INTO scheduled_messages (user_id,id,room_id,rev) VALUES (1,?,7,1)", "scheduled_messages WHERE user_id=1", "POST", "/scheduled", body, scheduled.MaxItems, 201, 409},
 		{"events", fmt.Sprintf("INSERT INTO space_events (space_id,id,start_at,end_at) VALUES (7,?,%d,%d)", due.UnixMilli(), due.Add(time.Hour).UnixMilli()), "space_events WHERE space_id=7", "POST", "/spaces/7/events", event, spaces.MaxUpcomingEvents, 201, 400},
 		{"applications", "INSERT INTO applications_by_owner (owner_id,id) VALUES (1,?)", "applications_by_owner WHERE owner_id=1", "POST", "/applications", `{"name":"Test"}`, applications.MaxAppsPerUser, 201, 409},
+		{"emoji", "INSERT INTO space_emoji (space_id,id,name) VALUES (7,?,'existing')", "space_emoji WHERE space_id=7", "POST", "/spaces/7/emojis", "", spaces.MaxEmojisPerSpace, 201, 400},
 		{"notes", "INSERT INTO space_member_notes (space_id,user_id,id) VALUES (7,3,?)", "space_member_notes WHERE space_id=7 AND user_id=3", "POST", "/spaces/7/members/3/notes", `{"text":"test"}`, spaces.MaxMemberNotes, 201, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,9 +186,13 @@ func TestLiveListLimits(t *testing.T) {
 				if tc.name == "saved" {
 					path += strconv.Itoa(1000 + i)
 				}
+				req := httptest.NewRequest(tc.method, path, strings.NewReader(tc.body))
+				if tc.name == "emoji" {
+					req = emojiRequest(t, path, fmt.Sprintf("smile%d", i))
+				}
 				go func() {
 					<-start
-					res, err := app.Test(httptest.NewRequest(tc.method, path, strings.NewReader(tc.body)), fiber.TestConfig{Timeout: 15 * time.Second})
+					res, err := app.Test(req, fiber.TestConfig{Timeout: 15 * time.Second})
 					if err != nil {
 						t.Error(err)
 						results <- 0
@@ -215,11 +247,77 @@ func TestLiveListLimits(t *testing.T) {
 					t.Errorf("applications: %d rows, %d owner entries, error %v", rows, n, err)
 				}
 			}
+			if tc.name == "emoji" && images.Load() != 1 {
+				t.Errorf("retained %d images, want 1", images.Load())
+			}
 			if winners != 1 || n != tc.limit {
 				t.Errorf("last slot admitted %d requests, total %d, limit %d", winners, n, tc.limit)
 			}
 		})
 	}
+	t.Run("emoji-name", func(t *testing.T) {
+		if err := db.ExecStmt("INSERT INTO space_emoji (space_id,id,name) VALUES (9,900,'first')"); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		results := make(chan int, 2)
+		for _, req := range []*http.Request{emojiRequest(t, "/spaces/9/emojis", "Wave"), httptest.NewRequest("PATCH", "/spaces/9/emojis/900", strings.NewReader(`{"name":"wave"}`))} {
+			app := newAPI()
+			go func() {
+				<-start
+				res, err := app.Test(req, fiber.TestConfig{Timeout: 15 * time.Second})
+				if err != nil {
+					t.Error(err)
+					results <- 0
+					return
+				}
+				res.Body.Close()
+				results <- res.StatusCode
+			}()
+		}
+		close(start)
+		a, b := <-results, <-results
+		if max(a, b) != 400 || (min(a, b) != 200 && min(a, b) != 201) {
+			t.Errorf("create and rename returned %d and %d", a, b)
+		}
+		repo := spaces.NewRepository(db)
+		list, err := repo.ListEmojis(t.Context(), 9)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var match *spaces.SpaceEmoji
+		for i := range list {
+			if strings.EqualFold(list[i].Name, "wave") {
+				if match != nil {
+					t.Fatal("duplicate emoji name")
+				}
+				match = &list[i]
+			}
+		}
+		if match == nil {
+			t.Fatal("missing emoji")
+		}
+		if ref, err := repo.GetEmojiByID(t.Context(), match.ID); err != nil || ref == nil || ref.Name != match.Name {
+			t.Fatalf("inconsistent lookup: %+v, %v", ref, err)
+		}
+		path := fmt.Sprintf("/spaces/9/emojis/%d", match.ID)
+		for _, tc := range []struct {
+			method string
+			status int
+		}{{"DELETE", 204}, {"PATCH", 404}} {
+			res, err := newAPI().Test(httptest.NewRequest(tc.method, path, strings.NewReader(`{"name":"again"}`)), fiber.TestConfig{Timeout: 15 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != tc.status {
+				t.Errorf("%s returned %d", tc.method, res.StatusCode)
+			}
+		}
+		if ref, err := repo.GetEmojiByID(t.Context(), match.ID); err != nil || ref != nil {
+			t.Errorf("lookup after deletion: %+v, %v", ref, err)
+		}
+	})
 	t.Run("edits", func(t *testing.T) {
 		store := spaces.NewRepository(db).(spaces.EventStore)
 		e := &spaces.SpaceEvent{SpaceID: 8, ID: 2, CreatorID: 1, Title: "Picnic", Location: "Park", StartAt: due, EndAt: due.Add(time.Hour), Timezone: "UTC", CreatedAt: time.Now(), UpdatedAt: time.Now()}
@@ -262,4 +360,26 @@ func TestLiveListLimits(t *testing.T) {
 	if err := db.Session.Query("SELECT count(*) FROM cluster_leases").Scan(&leases); err != nil || leases != 0 {
 		t.Errorf("remaining leases: %d, error %v", leases, err)
 	}
+}
+
+func emojiRequest(t *testing.T, path, name string) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	form := multipart.NewWriter(&buf)
+	if err := form.WriteField("name", name); err != nil {
+		t.Fatal(err)
+	}
+	part, err := form.CreateFormFile("file", "emoji.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte("test")); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", path, &buf)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	return req
 }

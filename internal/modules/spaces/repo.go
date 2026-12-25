@@ -3,6 +3,7 @@ package spaces
 import (
 	"context"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/scylladb/gocqlx/v3"
 	"github.com/scylladb/gocqlx/v3/table"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/db"
 )
 
@@ -134,6 +136,8 @@ type Repository interface {
 	GetByIDs(ctx context.Context, ids []int64) ([]*Space, error)
 
 	// Custom emoji (space_emoji + the by-id lookup table, kept in step).
+	// WithEmojiWrite checks the current names and limit under the origin's per-space lease.
+	WithEmojiWrite(ctx context.Context, spaceID int64, write func(context.Context, []SpaceEmoji) error) error
 	ListEmojis(ctx context.Context, spaceID int64) ([]SpaceEmoji, error)
 	GetEmoji(ctx context.Context, spaceID, emojiID int64) (*SpaceEmoji, error)
 	GetEmojiByID(ctx context.Context, emojiID int64) (*SpaceEmojiRef, error)
@@ -1022,18 +1026,32 @@ var spaceEmojiByIDTable = table.New(table.Metadata{
 	PartKey: []string{"id"},
 })
 
+func (r *repo) WithEmojiWrite(ctx context.Context, spaceID int64, write func(context.Context, []SpaceEmoji) error) error {
+	ctx, release, err := cluster.BeginListWrite(ctx, r.session, "emoji:"+strconv.FormatInt(spaceID, 10))
+	if err != nil {
+		return err
+	}
+	defer release()
+	list, err := r.listEmojis(ctx, spaceID, true)
+	if err != nil {
+		return err
+	}
+	return write(ctx, list)
+}
+
 func (r *repo) ListEmojis(ctx context.Context, spaceID int64) ([]SpaceEmoji, error) {
+	return r.listEmojis(ctx, spaceID, false)
+}
+
+func (r *repo) listEmojis(ctx context.Context, spaceID int64, forWrite bool) ([]SpaceEmoji, error) {
 	stmt, names := spaceEmojiTable.Select()
 	q := r.session.Query(stmt, names).WithContext(ctx)
-	defer q.Release()
-	iter := q.Bind(spaceID).Iter()
-	defer iter.Close()
-	var out []SpaceEmoji
-	var row SpaceEmoji
-	for iter.StructScan(&row) {
-		out = append(out, row)
+	if forWrite {
+		q.SetConsistency(gocql.Quorum)
 	}
-	return out, iter.Close()
+	var out []SpaceEmoji
+	err := q.Bind(spaceID).SelectRelease(&out)
+	return out, err
 }
 
 func (r *repo) GetEmoji(ctx context.Context, spaceID, emojiID int64) (*SpaceEmoji, error) {
@@ -1075,31 +1093,33 @@ func (r *repo) InsertEmojiRefIfAbsent(ctx context.Context, ref *SpaceEmojiRef) e
 }
 
 func (r *repo) CreateEmoji(ctx context.Context, e *SpaceEmoji) error {
-	stmt, names := spaceEmojiTable.Insert()
-	if err := r.session.Query(stmt, names).WithContext(ctx).BindStruct(e).ExecRelease(); err != nil {
-		return err
-	}
-	ref := &SpaceEmojiRef{ID: e.ID, SpaceID: e.SpaceID, Name: e.Name, URL: e.URL, Animated: e.Animated}
-	stmt, names = spaceEmojiByIDTable.Insert()
-	return r.session.Query(stmt, names).WithContext(ctx).BindStruct(ref).ExecRelease()
+	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
+	b.SetConsistency(gocql.Quorum)
+	stmt, _ := spaceEmojiTable.Insert()
+	b.Query(stmt, e.SpaceID, e.ID, e.Name, e.ImageHash, e.URL, e.Animated, e.CreatorID, e.CreatedAt, e.UpdatedAt)
+	stmt, _ = spaceEmojiByIDTable.Insert()
+	b.Query(stmt, e.ID, e.SpaceID, e.Name, e.URL, e.Animated)
+	return r.session.ExecuteBatch(b)
 }
 
 func (r *repo) UpdateEmojiName(ctx context.Context, spaceID, emojiID int64, name string, now time.Time) error {
-	stmt, names := spaceEmojiTable.Update("name", "updated_at")
-	if err := r.session.Query(stmt, names).WithContext(ctx).Bind(name, now, spaceID, emojiID).ExecRelease(); err != nil {
-		return err
-	}
-	stmt, names = spaceEmojiByIDTable.Update("name")
-	return r.session.Query(stmt, names).WithContext(ctx).Bind(name, emojiID).ExecRelease()
+	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
+	b.SetConsistency(gocql.Quorum)
+	stmt, _ := spaceEmojiTable.Update("name", "updated_at")
+	b.Query(stmt, name, now, spaceID, emojiID)
+	stmt, _ = spaceEmojiByIDTable.Update("name")
+	b.Query(stmt, name, emojiID)
+	return r.session.ExecuteBatch(b)
 }
 
 func (r *repo) DeleteEmoji(ctx context.Context, spaceID, emojiID int64) error {
-	stmt, names := spaceEmojiTable.Delete()
-	if err := r.session.Query(stmt, names).WithContext(ctx).Bind(spaceID, emojiID).ExecRelease(); err != nil {
-		return err
-	}
-	stmt, names = spaceEmojiByIDTable.Delete()
-	return r.session.Query(stmt, names).WithContext(ctx).Bind(emojiID).ExecRelease()
+	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
+	b.SetConsistency(gocql.Quorum)
+	stmt, _ := spaceEmojiTable.Delete()
+	b.Query(stmt, spaceID, emojiID)
+	stmt, _ = spaceEmojiByIDTable.Delete()
+	b.Query(stmt, emojiID)
+	return r.session.ExecuteBatch(b)
 }
 
 // DeleteSpace wipes the tables partitioned by space_id alone and then the space row

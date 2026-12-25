@@ -100,26 +100,31 @@ func ValidateEmojiName(name string) (string, error) {
 	return name, nil
 }
 
-func (s *Service) emojiNameTaken(ctx context.Context, spaceID int64, name string, exceptID int64) (bool, error) {
-	list, err := s.repo.ListEmojis(ctx, spaceID)
-	if err != nil {
-		return false, err
-	}
+func emojiNameTaken(list []SpaceEmoji, name string, exceptID int64) bool {
 	for _, e := range list {
 		if e.ID != exceptID && strings.EqualFold(e.Name, name) {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
-// CreateEmoji records an already-uploaded image as a custom emoji. The handler uploads
-// to Nebula first (after CanManageEmojis) and passes the resulting URL here.
+func findEmoji(list []SpaceEmoji, emojiID int64) *SpaceEmoji {
+	for i := range list {
+		if list[i].ID == emojiID {
+			return &list[i]
+		}
+	}
+	return nil
+}
+
 // EmojiRefByID looks an emoji up by its global id (nil when none has it).
 func (s *Service) EmojiRefByID(ctx context.Context, emojiID int64) (*SpaceEmojiRef, error) {
 	return s.repo.GetEmojiByID(ctx, emojiID)
 }
 
+// CreateEmoji records an image already uploaded to Nebula. Mirror imports
+// use the repository directly because the origin already admitted the emoji.
 func (s *Service) CreateEmoji(ctx context.Context, actorID, spaceID, emojiID int64, name, url string, animated bool) (*SpaceEmoji, error) {
 	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
 		return nil, err
@@ -133,18 +138,6 @@ func (s *Service) CreateEmoji(ctx context.Context, actorID, spaceID, emojiID int
 	if err != nil {
 		return nil, err
 	}
-	existing, err := s.repo.ListEmojis(ctx, spaceID)
-	if err != nil {
-		return nil, err
-	}
-	if len(existing) >= MaxEmojisPerSpace {
-		return nil, ErrEmojiLimit
-	}
-	for _, e := range existing {
-		if strings.EqualFold(e.Name, name) {
-			return nil, ErrEmojiNameTaken
-		}
-	}
 	now := time.Now().UTC()
 	e := &SpaceEmoji{
 		SpaceID:   spaceID,
@@ -156,7 +149,16 @@ func (s *Service) CreateEmoji(ctx context.Context, actorID, spaceID, emojiID int
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if err := s.repo.CreateEmoji(ctx, e); err != nil {
+	err = s.repo.WithEmojiWrite(ctx, spaceID, func(ctx context.Context, list []SpaceEmoji) error {
+		if len(list) >= MaxEmojisPerSpace {
+			return ErrEmojiLimit
+		}
+		if emojiNameTaken(list, name, 0) {
+			return ErrEmojiNameTaken
+		}
+		return s.repo.CreateEmoji(ctx, e)
+	})
+	if err != nil {
 		return nil, err
 	}
 	s.publishSpaceEvent(ctx, spaceID, "SPACE_EMOJI_CREATE", spaceEmojiEventData(e))
@@ -178,20 +180,19 @@ func (s *Service) RenameEmoji(ctx context.Context, actorID, spaceID, emojiID int
 	if err != nil {
 		return nil, err
 	}
-	e, err := s.repo.GetEmoji(ctx, spaceID, emojiID)
-	if err != nil {
-		return nil, err
-	}
-	if e == nil {
-		return nil, ErrEmojiNotFound
-	}
-	if taken, err := s.emojiNameTaken(ctx, spaceID, name, emojiID); err != nil {
-		return nil, err
-	} else if taken {
-		return nil, ErrEmojiNameTaken
-	}
+	var e *SpaceEmoji
 	now := time.Now().UTC()
-	if err := s.repo.UpdateEmojiName(ctx, spaceID, emojiID, name, now); err != nil {
+	err = s.repo.WithEmojiWrite(ctx, spaceID, func(ctx context.Context, list []SpaceEmoji) error {
+		e = findEmoji(list, emojiID)
+		if e == nil {
+			return ErrEmojiNotFound
+		}
+		if emojiNameTaken(list, name, emojiID) {
+			return ErrEmojiNameTaken
+		}
+		return s.repo.UpdateEmojiName(ctx, spaceID, emojiID, name, now)
+	})
+	if err != nil {
 		return nil, err
 	}
 	oldName := e.Name
@@ -213,14 +214,16 @@ func (s *Service) DeleteEmoji(ctx context.Context, actorID, spaceID, emojiID int
 	if err := s.CanManageEmojis(ctx, actorID, spaceID); err != nil {
 		return nil, err
 	}
-	e, err := s.repo.GetEmoji(ctx, spaceID, emojiID)
+	// A rename must not upsert an emoji that a concurrent delete removed.
+	var e *SpaceEmoji
+	err := s.repo.WithEmojiWrite(ctx, spaceID, func(ctx context.Context, list []SpaceEmoji) error {
+		e = findEmoji(list, emojiID)
+		if e == nil {
+			return ErrEmojiNotFound
+		}
+		return s.repo.DeleteEmoji(ctx, spaceID, emojiID)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if e == nil {
-		return nil, ErrEmojiNotFound
-	}
-	if err := s.repo.DeleteEmoji(ctx, spaceID, emojiID); err != nil {
 		return nil, err
 	}
 	s.publishSpaceEvent(ctx, spaceID, "SPACE_EMOJI_DELETE", map[string]interface{}{
