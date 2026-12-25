@@ -16,8 +16,9 @@ import (
 // The repository is one; a Service whose repository is not has no events.
 type EventStore interface {
 	// WithEventSchedule serializes origin writes in one space. The callback
-	// receives only the IDs and timing fields needed to count upcoming events.
-	WithEventSchedule(ctx context.Context, spaceID int64, write func(context.Context, []SpaceEvent) error) error
+	// receives the timing fields for counting upcoming events and, for an
+	// edit (eventID != 0), the current event read after taking the lease.
+	WithEventSchedule(ctx context.Context, spaceID, eventID int64, write func(context.Context, []SpaceEvent, *SpaceEvent) error) error
 	ListEvents(ctx context.Context, spaceID int64) ([]SpaceEvent, error)
 	GetEvent(ctx context.Context, spaceID, eventID int64) (*SpaceEvent, error)
 	// InsertEvent adds an event unless it is there; UpdateEvent rewrites one, counts aside, and
@@ -65,7 +66,7 @@ func (r *repo) cql(ctx context.Context, stmt string, args ...any) *gocql.Query {
 	return r.session.Session.Query(stmt, args...).WithContext(ctx)
 }
 
-func (r *repo) WithEventSchedule(ctx context.Context, spaceID int64, write func(context.Context, []SpaceEvent) error) error {
+func (r *repo) WithEventSchedule(ctx context.Context, spaceID, eventID int64, write func(context.Context, []SpaceEvent, *SpaceEvent) error) error {
 	ctx, release, err := cluster.BeginListWrite(ctx, r.session, "events:"+strconv.FormatInt(spaceID, 10))
 	if err != nil {
 		return err
@@ -80,7 +81,14 @@ func (r *repo) WithEventSchedule(ctx context.Context, spaceID int64, write func(
 	if err := iter.Close(); err != nil {
 		return err
 	}
-	return write(ctx, list)
+	var current *SpaceEvent
+	if eventID != 0 {
+		current, err = scanEvent(r.eventQuery(ctx, spaceID, eventID).Consistency(gocql.Quorum))
+		if err != nil {
+			return err
+		}
+	}
+	return write(ctx, list, current)
 }
 
 func (r *repo) ListEvents(ctx context.Context, spaceID int64) ([]SpaceEvent, error) {
@@ -96,8 +104,16 @@ func (r *repo) ListEvents(ctx context.Context, spaceID int64) ([]SpaceEvent, err
 }
 
 func (r *repo) GetEvent(ctx context.Context, spaceID, eventID int64) (*SpaceEvent, error) {
+	return scanEvent(r.eventQuery(ctx, spaceID, eventID))
+}
+
+func (r *repo) eventQuery(ctx context.Context, spaceID, eventID int64) *gocql.Query {
+	return r.cql(ctx, "SELECT "+eventColumns+" FROM space_events WHERE space_id = ? AND id = ?", spaceID, eventID)
+}
+
+func scanEvent(q *gocql.Query) (*SpaceEvent, error) {
 	var e SpaceEvent
-	err := r.cql(ctx, "SELECT "+eventColumns+" FROM space_events WHERE space_id = ? AND id = ?", spaceID, eventID).Scan(e.fields()...)
+	err := q.Scan(e.fields()...)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return nil, nil
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
+	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/saved"
 	"github.com/StrafeChat/equinox/internal/modules/scheduled"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
@@ -34,8 +35,8 @@ func (limitMessages) HoldUploads(context.Context, int64, []messages.Attachment, 
 
 type limitSpace struct{ spaces.Repository }
 
-func (limitSpace) GetByID(context.Context, int64) (*spaces.Space, error) {
-	return &spaces.Space{ID: 7, OwnerID: 1, EveryoneRoleID: 2}, nil
+func (limitSpace) GetByID(_ context.Context, id int64) (*spaces.Space, error) {
+	return &spaces.Space{ID: id, OwnerID: 1, EveryoneRoleID: 2}, nil
 }
 func (limitSpace) ListSpaceRoles(context.Context, int64) ([]spaces.SpaceRole, error) { return nil, nil }
 func (limitSpace) InsertAuditEntry(context.Context, *spaces.SpaceAuditEntry) error   { return nil }
@@ -43,6 +44,19 @@ func (limitSpace) InsertAuditEntry(context.Context, *spaces.SpaceAuditEntry) err
 type limitEvents struct {
 	limitSpace
 	spaces.EventStore
+}
+
+func (limitEvents) MemberRoleIDs(context.Context, int64, int64) ([]int64, bool, error) {
+	return nil, true, nil
+}
+func (limitEvents) GetRSVP(context.Context, int64, int64, int64) (*spaces.EventRSVP, error) {
+	return nil, nil
+}
+
+type limitRooms struct{ rooms.Repository }
+
+func (limitRooms) ListBySpace(context.Context, int64) ([]rooms.RoomBySpaceRow, error) {
+	return nil, nil
 }
 
 type limitUsers struct{ auth.UserRepository }
@@ -100,10 +114,11 @@ func TestLiveListLimits(t *testing.T) {
 		app.Put("/saved/:room_id/:message_id", saved.NewHandler(saved.NewService(saved.NewStore(db), limitMessages{}, nil, "", ""), func(c fiber.Ctx, err error) error { return err }).Put)
 		app.Post("/scheduled", scheduled.NewHandler(scheduled.NewService(scheduled.NewStore(db), limitMessages{}, nil, nil, "", "")).Create)
 		repo := spaces.NewRepository(db)
-		svc := spaces.NewService(limitEvents{limitSpace{repo}, repo.(spaces.EventStore)}, nil, limitUsers{}, nil, nil)
+		svc := spaces.NewService(limitEvents{limitSpace{repo}, repo.(spaces.EventStore)}, limitRooms{}, limitUsers{}, nil, nil)
 		handler := spaces.NewHandler(svc, nil)
 		app.Post("/spaces/:id/members/:userId/notes", handler.AddMemberNote)
 		app.Post("/spaces/:id/events", handler.CreateEvent)
+		app.Patch("/spaces/:id/events/:eventId", handler.PatchEvent)
 		return app
 	}
 	due := time.Now().UTC().Add(time.Hour)
@@ -189,6 +204,43 @@ func TestLiveListLimits(t *testing.T) {
 			}
 		})
 	}
+	t.Run("edits", func(t *testing.T) {
+		store := spaces.NewRepository(db).(spaces.EventStore)
+		e := &spaces.SpaceEvent{SpaceID: 8, ID: 2, CreatorID: 1, Title: "Picnic", Location: "Park", StartAt: due, EndAt: due.Add(time.Hour), Timezone: "UTC", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+		if err := store.InsertEvent(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+		edits := []string{`{"title":"Lunch"}`, `{"description":"Bring snacks"}`, `{"location":"Beach"}`, `{"capacity":30}`}
+		start := make(chan struct{})
+		done := make(chan struct{}, len(edits))
+		for _, body := range edits {
+			app := newAPI()
+			go func() {
+				defer func() { done <- struct{}{} }()
+				<-start
+				res, err := app.Test(httptest.NewRequest("PATCH", "/spaces/8/events/2", strings.NewReader(body)), fiber.TestConfig{Timeout: 15 * time.Second})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				res.Body.Close()
+				if res.StatusCode != 200 {
+					t.Errorf("edit %s: HTTP %d", body, res.StatusCode)
+				}
+			}()
+		}
+		close(start)
+		for range edits {
+			<-done
+		}
+		got, err := store.GetEvent(t.Context(), 8, 2)
+		if err != nil || got == nil {
+			t.Fatalf("read edited event: %v", err)
+		}
+		if got.Title != "Lunch" || got.Description != "Bring snacks" || got.Location != "Beach" || got.Capacity != 30 {
+			t.Errorf("lost concurrent edits: %+v", got)
+		}
+	})
 	// Every writer releases its lease, including quota rejections.
 	var leases int
 	if err := db.Session.Query("SELECT count(*) FROM cluster_leases").Scan(&leases); err != nil || leases != 0 {

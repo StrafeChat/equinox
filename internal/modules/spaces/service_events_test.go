@@ -21,12 +21,16 @@ type memEvents struct {
 	queue  []EventDue
 }
 
-func (m *memEvents) WithEventSchedule(ctx context.Context, spaceID int64, write func(context.Context, []SpaceEvent) error) error {
+func (m *memEvents) WithEventSchedule(ctx context.Context, spaceID, eventID int64, write func(context.Context, []SpaceEvent, *SpaceEvent) error) error {
 	list, err := m.ListEvents(ctx, spaceID)
 	if err != nil {
 		return err
 	}
-	return write(ctx, list)
+	current, err := m.GetEvent(ctx, spaceID, eventID)
+	if err != nil {
+		return err
+	}
+	return write(ctx, list, current)
 }
 
 func (m *memEvents) ListEvents(_ context.Context, spaceID int64) (out []SpaceEvent, _ error) {
@@ -331,6 +335,28 @@ func TestEventLimitOnReschedule(t *testing.T) {
 	}
 	if len(w.ev.queue) != queued || !w.ev.events[old.ID].EndAt.Equal(old.EndAt) {
 		t.Error("rejected edit changed the event or queue")
+	}
+}
+
+func TestEventEditsInSameMillisecond(t *testing.T) {
+	w := newEventWorld(t)
+	ctx := t.Context()
+	original := w.create(t, w.input(time.Hour, ""))
+	covered, err := w.svc.SetEventCover(ctx, rfModID, rfSpace, original.ID, "cover")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := w.svc.UpdateEvent(ctx, rfModID, rfSpace, original.ID, &EventInput{Title: ptr("Movie night")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !covered.UpdatedAt.After(original.UpdatedAt) || !edited.UpdatedAt.After(covered.UpdatedAt) || edited.Cover != "cover" {
+		t.Errorf("a mirror would miss an edit: %+v, %+v, %+v", original, covered, edited)
+	}
+	before := len(w.ev.queue)
+	same, err := w.svc.SetEventCover(ctx, rfModID, rfSpace, original.ID, "cover")
+	if err != nil || !same.UpdatedAt.Equal(edited.UpdatedAt) || same.Title != edited.Title || len(w.ev.queue) != before {
+		t.Errorf("unchanged cover triggered an edit: %+v, %v", same, err)
 	}
 }
 
