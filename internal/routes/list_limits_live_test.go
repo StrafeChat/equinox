@@ -40,6 +40,11 @@ func (limitSpace) GetByID(context.Context, int64) (*spaces.Space, error) {
 func (limitSpace) ListSpaceRoles(context.Context, int64) ([]spaces.SpaceRole, error) { return nil, nil }
 func (limitSpace) InsertAuditEntry(context.Context, *spaces.SpaceAuditEntry) error   { return nil }
 
+type limitEvents struct {
+	limitSpace
+	spaces.EventStore
+}
+
 type limitUsers struct{ auth.UserRepository }
 
 func (limitUsers) GetByID(context.Context, int64) (*auth.User, error) { return &auth.User{ID: 3}, nil }
@@ -75,6 +80,8 @@ func TestLiveListLimits(t *testing.T) {
 	}
 	defer db.Close()
 	for _, stmt := range []string{
+		"CREATE TABLE space_events (space_id bigint,id bigint,creator_id bigint,title text,description text,start_at timestamp,end_at timestamp,timezone text,recurrence text,room_id bigint,location text,cover text,capacity int,on_discover boolean,going_count int,interested_count int,declined_count int,rsvp_rev int,created_at timestamp,updated_at timestamp,PRIMARY KEY(space_id,id))",
+		"CREATE TABLE space_event_queue (bucket text,at timestamp,space_id bigint,event_id bigint,kind text,PRIMARY KEY(bucket,at,space_id,event_id,kind))",
 		"CREATE TABLE cluster_leases (name text PRIMARY KEY,owner_token text,generation bigint,lease_expires_at timestamp,updated_at timestamp)",
 		"CREATE TABLE saved_messages (user_id bigint,message_id bigint,room_id bigint,saved_at timestamp,remind_at timestamp,reminded_at timestamp,PRIMARY KEY(user_id,message_id))",
 		"CREATE TABLE saved_message_reminders (bucket text,remind_at timestamp,user_id bigint,message_id bigint,PRIMARY KEY(bucket,remind_at,user_id,message_id))",
@@ -92,11 +99,16 @@ func TestLiveListLimits(t *testing.T) {
 		app.Use(func(c fiber.Ctx) error { c.Locals(auth.LocalsKeyUser, &auth.User{ID: 1}); return c.Next() })
 		app.Put("/saved/:room_id/:message_id", saved.NewHandler(saved.NewService(saved.NewStore(db), limitMessages{}, nil, "", ""), func(c fiber.Ctx, err error) error { return err }).Put)
 		app.Post("/scheduled", scheduled.NewHandler(scheduled.NewService(scheduled.NewStore(db), limitMessages{}, nil, nil, "", "")).Create)
-		app.Post("/spaces/:id/members/:userId/notes", spaces.NewHandler(spaces.NewService(limitSpace{spaces.NewRepository(db)}, nil, limitUsers{}, nil, nil), nil).AddMemberNote)
+		repo := spaces.NewRepository(db)
+		svc := spaces.NewService(limitEvents{limitSpace{repo}, repo.(spaces.EventStore)}, nil, limitUsers{}, nil, nil)
+		handler := spaces.NewHandler(svc, nil)
+		app.Post("/spaces/:id/members/:userId/notes", handler.AddMemberNote)
+		app.Post("/spaces/:id/events", handler.CreateEvent)
 		return app
 	}
 	due := time.Now().UTC().Add(time.Hour)
 	body := fmt.Sprintf(`{"room_id":"7","plaintext":"test","send_at":%q}`, due.Format(time.RFC3339))
+	event := fmt.Sprintf(`{"title":"Test","location":"Park","start_at":%q,"end_at":%q}`, due.Add(48*time.Hour).Format(time.RFC3339), due.Add(49*time.Hour).Format(time.RFC3339))
 	reminder := fmt.Sprintf(`{"remind_at":%q}`, due.Format(time.RFC3339))
 	for _, tc := range []struct {
 		name, insert, where, method, path, body string
@@ -104,6 +116,7 @@ func TestLiveListLimits(t *testing.T) {
 	}{
 		{"saved", "INSERT INTO saved_messages (user_id,message_id,room_id) VALUES (1,?,7)", "saved_messages WHERE user_id=1", "PUT", "/saved/7/", reminder, saved.MaxItems, 200, 409},
 		{"scheduled", "INSERT INTO scheduled_messages (user_id,id,room_id,rev) VALUES (1,?,7,1)", "scheduled_messages WHERE user_id=1", "POST", "/scheduled", body, scheduled.MaxItems, 201, 409},
+		{"events", fmt.Sprintf("INSERT INTO space_events (space_id,id,start_at,end_at) VALUES (7,?,%d,%d)", due.UnixMilli(), due.Add(time.Hour).UnixMilli()), "space_events WHERE space_id=7", "POST", "/spaces/7/events", event, spaces.MaxUpcomingEvents, 201, 400},
 		{"notes", "INSERT INTO space_member_notes (space_id,user_id,id) VALUES (7,3,?)", "space_member_notes WHERE space_id=7 AND user_id=3", "POST", "/spaces/7/members/3/notes", `{"text":"test"}`, spaces.MaxMemberNotes, 201, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,6 +174,10 @@ func TestLiveListLimits(t *testing.T) {
 				table, want := "scheduled_message_queue", 1
 				if tc.name == "saved" {
 					table, want = "saved_message_reminders", 2
+				}
+				if tc.name == "events" {
+					// All reminder times plus the eventual purge are still ahead.
+					table, want = "space_event_queue", len(spaces.EventReminders)+1
 				}
 				var queued int
 				if err := db.Session.Query("SELECT count(*) FROM " + table).Scan(&queued); err != nil || queued != want {

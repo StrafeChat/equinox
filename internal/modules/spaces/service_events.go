@@ -252,29 +252,53 @@ func (s *Service) CreateEvent(ctx context.Context, actorID, spaceID int64, in *E
 	if err := s.checkEventRoom(ctx, actorID, e); err != nil {
 		return nil, err
 	}
-	list, err := s.events.ListEvents(ctx, spaceID)
-	if err != nil {
-		return nil, err
-	}
-	upcoming := 0
-	for i := range list {
-		if !list[i].Over(now) {
-			upcoming++
-		}
-	}
-	if upcoming >= MaxUpcomingEvents {
-		return nil, ErrTooManyEvents
-	}
-	if err := s.queueEvent(ctx, e, now); err != nil {
-		return nil, err
-	}
-	if err := s.events.InsertEvent(ctx, e); err != nil {
+	if err := s.writeLocalEvent(ctx, e, true); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, spaceID, actorID, AuditEventCreate, id.Format(e.ID), map[string]change{"title": {New: e.Title}}, "")
 	s.publishEvent(ctx, "SPACE_EVENT_CREATE", e)
 	s.fedEventChanged(ctx, e, false, false)
 	return e, nil
+}
+
+// Count and write under the same lease, before publishing. An edit can
+// bring an ended event back, but moving an upcoming one needs no extra slot.
+// Only the origin decides the limit. Mirrors apply its changes directly.
+func (s *Service) writeLocalEvent(ctx context.Context, e *SpaceEvent, create bool) error {
+	return s.events.WithEventSchedule(ctx, e.SpaceID, func(ctx context.Context, list []SpaceEvent) error {
+		now := s.nowUTC().Truncate(time.Millisecond)
+		if !e.Over(now) {
+			upcoming := 0
+			alreadyUpcoming := false
+			for i := range list {
+				if !list[i].Over(now) {
+					upcoming++
+					if list[i].ID == e.ID {
+						alreadyUpcoming = true
+					}
+				}
+			}
+			if !alreadyUpcoming && upcoming >= MaxUpcomingEvents {
+				return ErrTooManyEvents
+			}
+		} else if create {
+			return ErrEventTimes
+		}
+		if err := s.queueEvent(ctx, e, now); err != nil {
+			return err
+		}
+		if create {
+			return s.events.InsertEvent(ctx, e)
+		}
+		ok, err := s.events.UpdateEvent(ctx, e)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrEventNotFound
+		}
+		return nil
+	})
 }
 
 // managedEvent is an event the actor may change.
@@ -350,22 +374,14 @@ func (s *Service) SetEventCover(ctx context.Context, actorID, spaceID, eventID i
 }
 
 func (s *Service) saveEvent(ctx context.Context, actorID int64, was, e *SpaceEvent, changes map[string]change) (*SpaceEvent, error) {
-	now := s.nowUTC().Truncate(time.Millisecond)
-	e.UpdatedAt = now
-	if err := s.queueEvent(ctx, e, now); err != nil {
-		return nil, err
-	}
+	e.UpdatedAt = s.nowUTC().Truncate(time.Millisecond)
 	moved := e.RoomID != was.RoomID
 	var lost []int64
 	if moved {
 		lost = s.eventLostTo(ctx, was, e)
 	}
-	ok, err := s.events.UpdateEvent(ctx, e)
-	if err != nil {
+	if err := s.writeLocalEvent(ctx, e, false); err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, ErrEventNotFound
 	}
 	s.audit(ctx, e.SpaceID, actorID, AuditEventUpdate, id.Format(e.ID), changes, "")
 	s.publishEventGone(ctx, e, lost)
