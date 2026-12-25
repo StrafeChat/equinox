@@ -3,8 +3,10 @@ package saved
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/gocql/gocql"
 	"github.com/scylladb/gocqlx/v3"
 )
@@ -30,7 +32,7 @@ type Due struct {
 type Store interface {
 	List(ctx context.Context, userID int64) ([]Item, error)
 	Get(ctx context.Context, userID, messageID int64) (*Item, error)
-	// Put writes the item whole, with its place in the reminder queue when it has a reminder
+	// Put enforces the account limit for new entries and writes the item whole, with its place in the reminder queue when it has a reminder
 	// that has not gone off.
 	Put(ctx context.Context, it *Item) error
 	Delete(ctx context.Context, userID, messageID int64) error
@@ -70,7 +72,7 @@ func (s *scyllaStore) List(ctx context.Context, userID int64) ([]Item, error) {
 func (s *scyllaStore) Get(ctx context.Context, userID, messageID int64) (*Item, error) {
 	var it Item
 	err := s.session.Session.Query("SELECT "+itemColumns+" FROM saved_messages WHERE user_id = ? AND message_id = ?", userID, messageID).
-		WithContext(ctx).Scan(&it.UserID, &it.MessageID, &it.RoomID, &it.SavedAt, &it.RemindAt, &it.RemindedAt)
+		WithContext(ctx).Consistency(gocql.Quorum).Scan(&it.UserID, &it.MessageID, &it.RoomID, &it.SavedAt, &it.RemindAt, &it.RemindedAt)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return nil, nil
 	}
@@ -81,6 +83,28 @@ func (s *scyllaStore) Get(ctx context.Context, userID, messageID int64) (*Item, 
 }
 
 func (s *scyllaStore) Put(ctx context.Context, it *Item) error {
+	ctx, release, err := cluster.BeginListWrite(ctx, s.session, "saved:"+strconv.FormatInt(it.UserID, 10))
+	if err != nil {
+		return err
+	}
+	defer release()
+	var count int
+	if err := s.session.Session.Query("SELECT count(*) FROM saved_messages WHERE user_id = ?", it.UserID).
+		WithContext(ctx).Consistency(gocql.Quorum).Scan(&count); err != nil {
+		return err
+	}
+	if count >= MaxItems {
+		// Changing an existing reminder does not take another slot.
+		var id int64
+		err := s.session.Session.Query("SELECT message_id FROM saved_messages WHERE user_id = ? AND message_id = ?", it.UserID, it.MessageID).
+			WithContext(ctx).Consistency(gocql.Quorum).Scan(&id)
+		if errors.Is(err, gocql.ErrNotFound) {
+			return ErrFull
+		}
+		if err != nil {
+			return err
+		}
+	}
 	// The queue first: a row there without its item is dropped when due, an item whose
 	// reminder was never queued would stay silent.
 	if it.RemindAt != nil && it.RemindedAt == nil {
@@ -91,7 +115,7 @@ func (s *scyllaStore) Put(ctx context.Context, it *Item) error {
 		}
 	}
 	return s.session.Session.Query("INSERT INTO saved_messages ("+itemColumns+") VALUES (?, ?, ?, ?, ?, ?)",
-		it.UserID, it.MessageID, it.RoomID, it.SavedAt, it.RemindAt, it.RemindedAt).WithContext(ctx).Exec()
+		it.UserID, it.MessageID, it.RoomID, it.SavedAt, it.RemindAt, it.RemindedAt).WithContext(ctx).Consistency(gocql.Quorum).Exec()
 }
 
 func (s *scyllaStore) Delete(ctx context.Context, userID, messageID int64) error {

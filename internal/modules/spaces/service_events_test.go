@@ -21,6 +21,18 @@ type memEvents struct {
 	queue  []EventDue
 }
 
+func (m *memEvents) WithEventSchedule(ctx context.Context, spaceID, eventID int64, write func(context.Context, []SpaceEvent, *SpaceEvent) error) error {
+	list, err := m.ListEvents(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	current, err := m.GetEvent(ctx, spaceID, eventID)
+	if err != nil {
+		return err
+	}
+	return write(ctx, list, current)
+}
+
 func (m *memEvents) ListEvents(_ context.Context, spaceID int64) (out []SpaceEvent, _ error) {
 	for _, e := range m.events {
 		if e.SpaceID == spaceID {
@@ -302,6 +314,49 @@ func TestEventInputRules(t *testing.T) {
 	}
 	if _, err := w.svc.CreateEvent(context.Background(), rfModID, rfSpace, w.input(h, "")); !errors.Is(err, ErrTooManyEvents) {
 		t.Errorf("one too many: %v", err)
+	}
+}
+
+func TestEventLimitOnReschedule(t *testing.T) {
+	w := newEventWorld(t)
+	old := w.create(t, w.input(time.Hour, ""))
+	w.now = w.now.Add(4 * time.Hour)
+	var current *SpaceEvent
+	for range MaxUpcomingEvents {
+		current = w.create(t, w.input(time.Hour, ""))
+	}
+	ctx := t.Context()
+	if _, err := w.svc.UpdateEvent(ctx, rfModID, rfSpace, current.ID, w.input(2*time.Hour, "")); err != nil {
+		t.Fatalf("moving an upcoming event at capacity: %v", err)
+	}
+	queued := len(w.ev.queue)
+	if _, err := w.svc.UpdateEvent(ctx, rfModID, rfSpace, old.ID, w.input(3*time.Hour, "")); !errors.Is(err, ErrTooManyEvents) {
+		t.Errorf("reviving an ended event at capacity: %v", err)
+	}
+	if len(w.ev.queue) != queued || !w.ev.events[old.ID].EndAt.Equal(old.EndAt) {
+		t.Error("rejected edit changed the event or queue")
+	}
+}
+
+func TestEventEditsInSameMillisecond(t *testing.T) {
+	w := newEventWorld(t)
+	ctx := t.Context()
+	original := w.create(t, w.input(time.Hour, ""))
+	covered, err := w.svc.SetEventCover(ctx, rfModID, rfSpace, original.ID, "cover")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := w.svc.UpdateEvent(ctx, rfModID, rfSpace, original.ID, &EventInput{Title: ptr("Movie night")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !covered.UpdatedAt.After(original.UpdatedAt) || !edited.UpdatedAt.After(covered.UpdatedAt) || edited.Cover != "cover" {
+		t.Errorf("a mirror would miss an edit: %+v, %+v, %+v", original, covered, edited)
+	}
+	before := len(w.ev.queue)
+	same, err := w.svc.SetEventCover(ctx, rfModID, rfSpace, original.ID, "cover")
+	if err != nil || !same.UpdatedAt.Equal(edited.UpdatedAt) || same.Title != edited.Title || len(w.ev.queue) != before {
+		t.Errorf("unchanged cover triggered an edit: %+v, %v", same, err)
 	}
 }
 

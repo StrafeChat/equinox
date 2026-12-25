@@ -11,6 +11,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/botstats"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
@@ -222,7 +223,14 @@ func (c *Command) fullName(options []Given) string {
 
 // deliver gives a use to a bot of this instance.
 func (s *Service) deliver(ctx context.Context, bot *auth.User, u *Use) error {
-	if !bot.Presence.Online {
+	over, err := s.endpoints.Of(ctx, bot.ID)
+	if err != nil {
+		return err
+	}
+	if over == nil && !bot.Presence.Online {
+		if u.Kind == KindCommand {
+			s.stats.Add(bot.ID, botstats.KindMissed, u.FullName())
+		}
 		return ErrBotOffline
 	}
 	event, err := s.event(ctx, bot, u)
@@ -232,7 +240,33 @@ func (s *Service) deliver(ctx context.Context, bot *auth.User, u *Use) error {
 	if err := s.store.PutInteraction(ctx, u.record(bot.ID)); err != nil {
 		return err
 	}
-	return stargate.PublishToUserIn(ctx, s.redis, bot.ID, stargate.InRoom(u.Room.SpaceID, u.Room.ID), "INTERACTION_CREATE", event, s.region)
+	if over != nil {
+		s.postTo(over, bot, u, event)
+		return nil
+	}
+	if err := stargate.PublishToUserIn(ctx, s.redis, bot.ID, stargate.InRoom(u.Room.SpaceID, u.Room.ID), "INTERACTION_CREATE", event, s.region); err != nil {
+		return err
+	}
+	s.countUse(ctx, bot, u)
+	return nil
+}
+
+// countUse adds a use to the bot's statistics: the command and the instance it came from,
+// nothing else about it.
+func (s *Service) countUse(ctx context.Context, bot *auth.User, u *Use) {
+	switch {
+	case s.stats == nil || u.Kind == KindAutocomplete:
+		return
+	case u.Press != nil:
+		s.stats.Add(bot.ID, botstats.KindPress, "")
+	default:
+		s.stats.Add(bot.ID, botstats.KindCommand, u.FullName())
+	}
+	from := u.User.HomeDomain
+	if u.Room.SpaceID != nil {
+		from = s.origin(ctx, *u.Room.SpaceID)
+	}
+	s.stats.Add(bot.ID, botstats.KindFrom, from)
 }
 
 // event is INTERACTION_CREATE: the use, who made it with what they may do in the room, and the
@@ -505,8 +539,9 @@ const (
 	AnswerUpdate   = "update"   // Message replaces the one with its id
 	AnswerDelete   = "delete"   // the message MessageID is gone, or the work is over without one
 	AnswerChoices  = "choices"
-	AnswerDone     = "done" // the bot answered in the room
-	AnswerForm     = "form" // Form is to be filled in
+	AnswerDone     = "done"   // the bot answered in the room
+	AnswerForm     = "form"   // Form is to be filled in
+	AnswerFailed   = "failed" // the bot could not be reached, or what it said was no answer
 )
 
 // Answer is what the person who used a command is told.
@@ -610,7 +645,7 @@ func (s *Service) AnswerFromPeer(ctx context.Context, home string, interactionID
 		return err
 	}
 	switch a.Kind {
-	case AnswerDeferred, AnswerDelete, AnswerDone:
+	case AnswerDeferred, AnswerDelete, AnswerDone, AnswerFailed:
 	case AnswerMessage, AnswerUpdate:
 		if a.Message == nil || a.Message.SenderID != i.BotID || a.Message.RoomID != i.RoomID {
 			return ErrInvalidAnswer
@@ -686,6 +721,14 @@ func (s *Service) Respond(ctx context.Context, bot *auth.User, interactionID int
 	if err != nil {
 		return nil, err
 	}
+	out, err := s.respond(ctx, i, in)
+	if err == nil && i.Kind == KindCommand {
+		s.stats.AddOn(i.CreatedAt, bot.ID, botstats.KindAnswered, i.CommandName)
+	}
+	return out, err
+}
+
+func (s *Service) respond(ctx context.Context, i *Interaction, in *Callback) (map[string]any, error) {
 	if (in.Type == CallbackChoices) != (i.Kind == KindAutocomplete) {
 		return nil, ErrInvalidAnswer
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/mail"
 	"github.com/StrafeChat/equinox/internal/middleware"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/botstats"
 	"github.com/StrafeChat/equinox/internal/modules/media"
 	"github.com/StrafeChat/equinox/internal/routes"
 )
@@ -35,6 +36,7 @@ type App struct {
 	Redis  *redis.Client
 	// releaseNode gives back the snowflake node id lease at shutdown.
 	releaseNode func()
+	botStats    *botstats.Recorder
 }
 
 func New(cfg *config.Config) (*App, error) {
@@ -206,6 +208,8 @@ func (a *App) register() error {
 		logger.Info("mail", "sending through %s:%d (%s) as %s - %s", a.Config.Mail.Host, a.Config.Mail.Port, a.Config.Mail.TLS, a.Config.Mail.From, policy)
 	}
 
+	a.botStats = botstats.NewRecorder(botstats.NewStore(a.Scylla))
+	a.botStats.Start(context.Background())
 	routes.SetupRoutes(routes.Deps{
 		App:        a.Fiber,
 		Config:     a.Config,
@@ -214,6 +218,7 @@ func (a *App) register() error {
 		Federation: fed,
 		Mailer:     mailer,
 		Media:      mediaSvc,
+		BotStats:   a.botStats,
 	})
 	return nil
 }
@@ -247,6 +252,7 @@ func (a *App) Start() error {
 	if bus := cluster.ScyllaEventBusAuthority(); bus != nil {
 		bus.Flush(ctx)
 	}
+	a.botStats.Flush(ctx)
 	if a.releaseNode != nil {
 		a.releaseNode()
 	}

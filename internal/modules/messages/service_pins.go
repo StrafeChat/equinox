@@ -48,25 +48,9 @@ func (s *Service) Pin(ctx context.Context, userID, roomID, msgID int64) (time.Ti
 	if err := s.checkPinPerms(ctx, userID, roomID, room); err != nil {
 		return time.Time{}, err
 	}
-	msg, err := s.getLiveMessage(ctx, roomID, msgID)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if msg.PinnedAt != nil && !msg.PinnedAt.IsZero() {
-		return *msg.PinnedAt, nil
-	}
-	n, err := s.repo.CountPins(ctx, roomID)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if n >= MaxPinsPerRoom {
-		return time.Time{}, ErrTooManyPins
-	}
-	// Millisecond precision: that is what Scylla stores, and the room_pins key has to match
-	// exactly when the pin is removed again.
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	if err := s.repo.Pin(ctx, roomID, msgID, userID, now); err != nil {
-		return time.Time{}, err
+	now, changed, err := s.repo.ChangePin(ctx, roomID, msgID, userID, time.Now(), false)
+	if err != nil || !changed {
+		return now, err
 	}
 	s.publishPinsUpdate(ctx, room, roomID, msgID, userID, &now, true)
 	s.postPinNotice(ctx, room, participants, userID, msgID)
@@ -89,15 +73,8 @@ func (s *Service) Unpin(ctx context.Context, userID, roomID, msgID int64) error 
 	if err := s.checkPinPerms(ctx, userID, roomID, room); err != nil {
 		return err
 	}
-	msg, err := s.repo.GetByID(ctx, roomID, msgID)
-	if err != nil {
-		return err
-	}
-	if msg == nil || msg.PinnedAt == nil || msg.PinnedAt.IsZero() {
-		return nil
-	}
-	at := *msg.PinnedAt
-	if err := s.repo.Unpin(ctx, roomID, msgID, at); err != nil {
+	at, changed, err := s.repo.ChangePin(ctx, roomID, msgID, userID, time.Time{}, true)
+	if err != nil || !changed {
 		return err
 	}
 	s.publishPinsUpdate(ctx, room, roomID, msgID, userID, nil, false)
@@ -155,26 +132,18 @@ func (s *Service) listPinsLocal(ctx context.Context, userID, roomID int64) ([]Pi
 // "pinned a message" notice arrives as its own relayed system message.
 func (s *Service) PinFederated(ctx context.Context, roomID, msgID, userID int64, at time.Time, remove bool) error {
 	at = at.UTC().Truncate(time.Millisecond)
-	msg, err := s.repo.GetByID(ctx, roomID, msgID)
-	if err != nil {
+	// Mirrors can receive a pin for a message older than their local history.
+	// Their clients still need the event and read the list from the origin.
+	saved, _, err := s.repo.ChangePin(ctx, roomID, msgID, userID, at, remove)
+	if err != nil && !errors.Is(err, ErrMessageNotFound) {
 		return err
 	}
 	if remove {
-		if msg != nil && msg.PinnedAt != nil && !msg.PinnedAt.IsZero() {
-			if err := s.repo.Unpin(ctx, roomID, msgID, *msg.PinnedAt); err != nil {
-				return err
-			}
-		}
 		s.publishPinsUpdate(ctx, nil, roomID, msgID, userID, nil, false)
 		return nil
 	}
-	// A mirror may not hold the message at all (it stores only what was relayed since one of
-	// its members joined); its clients still learn of the pin, and read the list from the
-	// origin anyway.
-	if msg != nil && (msg.PinnedAt == nil || msg.PinnedAt.IsZero()) {
-		if err := s.repo.Pin(ctx, roomID, msgID, userID, at); err != nil {
-			return err
-		}
+	if !saved.IsZero() {
+		at = saved
 	}
 	s.publishPinsUpdate(ctx, nil, roomID, msgID, userID, &at, true)
 	return nil
@@ -194,7 +163,7 @@ func (s *Service) dropPinOnDelete(ctx context.Context, room *rooms.Room, roomID 
 	if msg == nil || msg.PinnedAt == nil || msg.PinnedAt.IsZero() {
 		return
 	}
-	_ = s.repo.Unpin(ctx, roomID, msg.ID, *msg.PinnedAt)
+	_, _, _ = s.repo.ChangePin(ctx, roomID, msg.ID, actorID, time.Time{}, true)
 	s.publishPinsUpdate(ctx, room, roomID, msg.ID, actorID, nil, false)
 }
 

@@ -23,14 +23,25 @@ import (
 // emojiRepo is the profile fixture with a space's emoji kept in memory.
 type emojiRepo struct {
 	*profileRepo
-	mu     sync.Mutex
-	emojis []SpaceEmoji
+	writeMu sync.Mutex
+	mu      sync.Mutex
+	emojis  []SpaceEmoji
 }
 
 func (r *emojiRepo) ListEmojis(context.Context, int64) ([]SpaceEmoji, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]SpaceEmoji(nil), r.emojis...), nil
+}
+
+func (r *emojiRepo) WithEmojiWrite(ctx context.Context, spaceID int64, write func(context.Context, []SpaceEmoji) error) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	list, err := r.ListEmojis(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	return write(ctx, list)
 }
 
 func (r *emojiRepo) CreateEmoji(_ context.Context, e *SpaceEmoji) error {

@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -32,7 +34,8 @@ const (
 	EventRemove   = "SAVED_MESSAGE_REMOVE"
 	EventReminder = "SAVED_MESSAGE_REMINDER"
 
-	sweepEvery = 15 * time.Second
+	sweepEvery      = 15 * time.Second
+	reminderWorkers = 8
 	// catchUp is how far back a process that just started looks for reminders that fell due
 	// while nothing was running.
 	catchUp = 7 * 24 * time.Hour
@@ -72,8 +75,14 @@ func NewService(store Store, messages Messages, rdb *redis.Client, prefix, regio
 	return s
 }
 
+// The item outlives its queue entry. An undelivered reminder outside the
+// worker window stays visible until the person clears it or sets a new time.
+func (it *Item) missed(now time.Time) bool {
+	return it.RemindAt != nil && !it.RemindAt.IsZero() && it.RemindedAt == nil && it.RemindAt.Before(now.Add(-catchUp))
+}
+
 // JSON is an item as clients get it.
-func (it *Item) JSON() map[string]any {
+func (it *Item) JSON(now time.Time) map[string]any {
 	stamp := func(t *time.Time) any {
 		if t == nil || t.IsZero() {
 			return nil
@@ -83,6 +92,7 @@ func (it *Item) JSON() map[string]any {
 	return map[string]any{
 		"message_id": id.Format(it.MessageID), "room_id": id.Format(it.RoomID),
 		"saved_at": it.SavedAt.UTC(), "remind_at": stamp(it.RemindAt), "reminded_at": stamp(it.RemindedAt),
+		"reminder_failed": it.missed(now),
 	}
 }
 
@@ -122,25 +132,21 @@ func (s *Service) Save(ctx context.Context, userID, roomID, msgID int64, setRemi
 		if err := s.messages.CheckReadable(ctx, userID, roomID, msgID); err != nil {
 			return nil, err
 		}
-		all, err := s.store.List(ctx, userID)
-		if err != nil {
-			return nil, err
-		}
-		if len(all) >= MaxItems {
-			return nil, ErrFull
-		}
 		it = &Item{UserID: userID, MessageID: msgID, RoomID: roomID, SavedAt: now.Truncate(time.Millisecond)}
 	} else if !setReminder {
 		return it, nil
 	}
+	previous := *it
 	if setReminder {
-		s.unqueue(ctx, it)
 		it.RemindAt, it.RemindedAt = remindAt, nil
 	}
 	if err := s.store.Put(ctx, it); err != nil {
 		return nil, err
 	}
-	s.publish(ctx, userID, EventUpdate, it.JSON())
+	if setReminder && (remindAt == nil || previous.RemindAt == nil || !previous.RemindAt.Equal(*remindAt)) {
+		s.unqueue(ctx, &previous)
+	}
+	s.publish(ctx, userID, EventUpdate, it.JSON(s.now()))
 	return it, nil
 }
 
@@ -190,25 +196,52 @@ func (s *Service) StartWorker(ctx context.Context) {
 	})
 }
 
-// sweep fires what fell due from the hour of from until now, and returns where the next sweep
-// starts: this hour, or from again if an hour could not be read.
+// Keep a single concurrency limit across hours. Each reminder has its own
+// conditional claim, so a slow push need not delay the next one, even for
+// the same account. Revisit the range on error, including failed reads.
 func (s *Service) sweep(ctx context.Context, from time.Time) time.Time {
 	now := s.now().UTC()
 	if oldest := now.Add(-catchUp); from.Before(oldest) {
 		from = oldest
 	}
-	for h := from.UTC().Truncate(time.Hour); !h.After(now); h = h.Add(time.Hour) {
+	var wg sync.WaitGroup
+	var retry atomic.Bool
+	slots := make(chan struct{}, reminderWorkers)
+hours:
+	for h := from.UTC().Truncate(time.Hour); !h.After(now) && ctx.Err() == nil; h = h.Add(time.Hour) {
 		due, err := s.store.ListDue(ctx, bucketOf(h), now)
 		if err != nil {
 			logger.Err("saved", err, map[string]any{"step": "list reminders"})
-			return from
+			retry.Store(true)
+			continue
 		}
 		for _, d := range due {
-			if err := s.fire(ctx, d); err != nil {
-				logger.Err("saved", err, map[string]any{"step": "reminder", "user_id": d.UserID})
-				return from
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				break hours
 			}
+			wg.Add(1)
+			safego.Go("saved", func() {
+				done := false
+				defer func() {
+					if !done {
+						retry.Store(true)
+					}
+					<-slots
+					wg.Done()
+				}()
+				if err := s.fire(ctx, d); err != nil {
+					logger.Err("saved", err, map[string]any{"step": "reminder", "user_id": d.UserID})
+					return
+				}
+				done = true
+			})
 		}
+	}
+	wg.Wait()
+	if ctx.Err() != nil || retry.Load() {
+		return from
 	}
 	// The hour before as well next time: one saved near its end by another process, whose
 	// clock is a little behind, may land there after this sweep read it.
@@ -218,17 +251,27 @@ func (s *Service) sweep(ctx context.Context, from time.Time) time.Time {
 func (s *Service) fire(ctx context.Context, d Due) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	fired, err := s.store.Fire(ctx, d, s.now().UTC().Truncate(time.Millisecond))
+	// Load the notification payload before consuming the single-use claim.
+	// A read failure after Fire would leave no way to retry this reminder.
+	it, err := s.store.Get(ctx, d.UserID, d.MessageID)
+	if err != nil {
+		return err
+	}
+	now := s.now().UTC()
+	if it == nil || it.RemindAt == nil || !it.RemindAt.Equal(d.RemindAt) || it.RemindedAt != nil || it.missed(now) {
+		return s.store.DropDue(ctx, d)
+	}
+	at := now.Truncate(time.Millisecond)
+	fired, err := s.store.Fire(ctx, d, at)
 	if err != nil {
 		return err
 	}
 	if fired {
-		if it, err := s.store.Get(ctx, d.UserID, d.MessageID); err == nil && it != nil {
-			s.publish(ctx, d.UserID, EventReminder, it.JSON())
-			// The message may be gone or out of reach by now. The list still shows the reminder.
-			if err := s.messages.PushReminder(ctx, d.UserID, it.RoomID, it.MessageID); err != nil {
-				logger.Warn("saved", "no push for a reminder: %v", err)
-			}
+		it.RemindedAt = &at
+		s.publish(ctx, d.UserID, EventReminder, it.JSON(s.now()))
+		// The message may be gone or out of reach by now. The list still shows the reminder.
+		if err := s.messages.PushReminder(ctx, d.UserID, it.RoomID, it.MessageID); err != nil {
+			logger.Warn("saved", "no push for a reminder: %v", err)
 		}
 	}
 	return s.store.DropDue(ctx, d)

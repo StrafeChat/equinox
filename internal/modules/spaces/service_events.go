@@ -252,29 +252,53 @@ func (s *Service) CreateEvent(ctx context.Context, actorID, spaceID int64, in *E
 	if err := s.checkEventRoom(ctx, actorID, e); err != nil {
 		return nil, err
 	}
-	list, err := s.events.ListEvents(ctx, spaceID)
-	if err != nil {
-		return nil, err
-	}
-	upcoming := 0
-	for i := range list {
-		if !list[i].Over(now) {
-			upcoming++
-		}
-	}
-	if upcoming >= MaxUpcomingEvents {
-		return nil, ErrTooManyEvents
-	}
-	if err := s.queueEvent(ctx, e, now); err != nil {
-		return nil, err
-	}
-	if err := s.events.InsertEvent(ctx, e); err != nil {
+	if err := s.events.WithEventSchedule(ctx, spaceID, 0, func(ctx context.Context, list []SpaceEvent, _ *SpaceEvent) error {
+		return s.writeLocalEvent(ctx, list, e, true)
+	}); err != nil {
 		return nil, err
 	}
 	s.audit(ctx, spaceID, actorID, AuditEventCreate, id.Format(e.ID), map[string]change{"title": {New: e.Title}}, "")
 	s.publishEvent(ctx, "SPACE_EVENT_CREATE", e)
 	s.fedEventChanged(ctx, e, false, false)
 	return e, nil
+}
+
+// Count and write under the same lease, before publishing. An edit can
+// bring an ended event back, but moving an upcoming one needs no extra slot.
+// Only the origin decides the limit. Mirrors apply its changes directly.
+func (s *Service) writeLocalEvent(ctx context.Context, list []SpaceEvent, e *SpaceEvent, create bool) error {
+	now := s.nowUTC().Truncate(time.Millisecond)
+	if !e.Over(now) {
+		upcoming := 0
+		alreadyUpcoming := false
+		for i := range list {
+			if !list[i].Over(now) {
+				upcoming++
+				if list[i].ID == e.ID {
+					alreadyUpcoming = true
+				}
+			}
+		}
+		if !alreadyUpcoming && upcoming >= MaxUpcomingEvents {
+			return ErrTooManyEvents
+		}
+	} else if create {
+		return ErrEventTimes
+	}
+	if err := s.queueEvent(ctx, e, now); err != nil {
+		return err
+	}
+	if create {
+		return s.events.InsertEvent(ctx, e)
+	}
+	ok, err := s.events.UpdateEvent(ctx, e)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrEventNotFound
+	}
+	return nil
 }
 
 // managedEvent is an event the actor may change.
@@ -291,20 +315,85 @@ func (s *Service) UpdateEvent(ctx context.Context, actorID, spaceID, eventID int
 	} else if origin != "" {
 		return s.fed.RemoteUpdateEvent(ctx, origin, spaceID, actor, eventID, in)
 	}
-	was, err := s.managedEvent(ctx, actorID, spaceID, eventID)
+	return s.editLocalEvent(ctx, actorID, spaceID, eventID, func(e *SpaceEvent) error {
+		return in.apply(e, s.nowUTC().Truncate(time.Millisecond))
+	})
+}
+
+// SetEventCover sets or (url "") removes the picture.
+func (s *Service) SetEventCover(ctx context.Context, actorID, spaceID, eventID int64, url string) (*SpaceEvent, error) {
+	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
+		return nil, err
+	} else if origin != "" {
+		return s.fed.RemoteSetEventCover(ctx, origin, spaceID, actor, eventID, url)
+	}
+	return s.editLocalEvent(ctx, actorID, spaceID, eventID, func(e *SpaceEvent) error {
+		e.Cover = url
+		return nil
+	})
+}
+
+// Apply each patch to the latest row while holding the space's schedule
+// lease. An edit waiting behind a room move must still be able to see it.
+func (s *Service) editLocalEvent(ctx context.Context, actorID, spaceID, eventID int64, edit func(*SpaceEvent) error) (*SpaceEvent, error) {
+	if err := s.CanManageEvents(ctx, actorID, spaceID); err != nil {
+		return nil, err
+	}
+	if s.events == nil {
+		return nil, ErrEventNotFound
+	}
+	var was *SpaceEvent
+	var e SpaceEvent
+	var changes map[string]change
+	err := s.events.WithEventSchedule(ctx, spaceID, eventID, func(ctx context.Context, list []SpaceEvent, current *SpaceEvent) error {
+		viewer, err := s.eventViewer(ctx, actorID, spaceID)
+		if err != nil {
+			return err
+		}
+		if current == nil || !viewer.sees(current.RoomID) {
+			return ErrEventNotFound
+		}
+		was = current
+		e = *current
+		if err := edit(&e); err != nil {
+			return err
+		}
+		if e.RoomID != was.RoomID {
+			if err := s.checkEventRoom(ctx, actorID, &e); err != nil {
+				return err
+			}
+		}
+		changes = eventChanges(was, &e)
+		if len(changes) == 0 {
+			return nil
+		}
+		e.UpdatedAt = s.nowUTC().Truncate(time.Millisecond)
+		if !e.UpdatedAt.After(was.UpdatedAt) {
+			// A mirror accepts only a strictly newer timestamp.
+			e.UpdatedAt = was.UpdatedAt.Add(time.Millisecond)
+		}
+		return s.writeLocalEvent(ctx, list, &e, false)
+	})
 	if err != nil {
 		return nil, err
 	}
-	now := s.nowUTC().Truncate(time.Millisecond)
-	e := *was
-	if err := in.apply(&e, now); err != nil {
-		return nil, err
+	if len(changes) == 0 {
+		return was, nil
 	}
-	if e.RoomID != was.RoomID {
-		if err := s.checkEventRoom(ctx, actorID, &e); err != nil {
-			return nil, err
-		}
+	moved := e.RoomID != was.RoomID
+	if was.Cover != e.Cover {
+		s.releaseEventCover(ctx, spaceID, was.Cover)
 	}
+	s.audit(ctx, spaceID, actorID, AuditEventUpdate, id.Format(eventID), changes, "")
+	if moved {
+		s.publishEventGone(ctx, &e, s.eventLostTo(ctx, was, &e))
+	}
+	s.publishEvent(ctx, "SPACE_EVENT_UPDATE", &e)
+	s.fedEventChanged(ctx, &e, moved, false)
+	return &e, nil
+}
+
+func eventChanges(was, e *SpaceEvent) map[string]change {
 	changes := map[string]change{}
 	diff(changes, "title", was.Title, e.Title)
 	diff(changes, "start_at", was.StartAt.UTC(), e.StartAt.UTC())
@@ -319,59 +408,15 @@ func (s *Service) UpdateEvent(ctx context.Context, actorID, spaceID, eventID int
 			changes[key] = change{New: "changed"}
 		}
 	}
-	if len(changes) == 0 {
-		return was, nil
+	if was.Cover != e.Cover {
+		changes["cover"] = change{New: "changed"}
 	}
-	if _, titled := changes["title"]; !titled {
-		changes["title"] = change{New: e.Title}
+	if len(changes) > 0 {
+		if _, titled := changes["title"]; !titled {
+			changes["title"] = change{New: e.Title}
+		}
 	}
-	return s.saveEvent(ctx, actorID, was, &e, changes)
-}
-
-// SetEventCover sets or (url "") removes the picture.
-func (s *Service) SetEventCover(ctx context.Context, actorID, spaceID, eventID int64, url string) (*SpaceEvent, error) {
-	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
-		return nil, err
-	} else if origin != "" {
-		return s.fed.RemoteSetEventCover(ctx, origin, spaceID, actor, eventID, url)
-	}
-	was, err := s.managedEvent(ctx, actorID, spaceID, eventID)
-	if err != nil || was.Cover == url {
-		return was, err
-	}
-	e := *was
-	e.Cover = url
-	if e, err := s.saveEvent(ctx, actorID, was, &e, map[string]change{"title": {New: e.Title}, "cover": {New: "changed"}}); err != nil {
-		return nil, err
-	} else {
-		s.releaseEventCover(ctx, spaceID, was.Cover)
-		return e, nil
-	}
-}
-
-func (s *Service) saveEvent(ctx context.Context, actorID int64, was, e *SpaceEvent, changes map[string]change) (*SpaceEvent, error) {
-	now := s.nowUTC().Truncate(time.Millisecond)
-	e.UpdatedAt = now
-	if err := s.queueEvent(ctx, e, now); err != nil {
-		return nil, err
-	}
-	moved := e.RoomID != was.RoomID
-	var lost []int64
-	if moved {
-		lost = s.eventLostTo(ctx, was, e)
-	}
-	ok, err := s.events.UpdateEvent(ctx, e)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, ErrEventNotFound
-	}
-	s.audit(ctx, e.SpaceID, actorID, AuditEventUpdate, id.Format(e.ID), changes, "")
-	s.publishEventGone(ctx, e, lost)
-	s.publishEvent(ctx, "SPACE_EVENT_UPDATE", e)
-	s.fedEventChanged(ctx, e, moved, false)
-	return e, nil
+	return changes
 }
 
 func (s *Service) DeleteEvent(ctx context.Context, actorID, spaceID, eventID int64) error {

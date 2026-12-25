@@ -33,6 +33,10 @@ func (r *noteRepo) ListMemberNotes(_ context.Context, _, userID int64) ([]Member
 }
 
 func (r *noteRepo) InsertMemberNote(_ context.Context, n *MemberNote) error {
+	notes, _ := r.ListMemberNotes(context.Background(), n.SpaceID, n.UserID)
+	if len(notes) >= MaxMemberNotes {
+		return ErrTooManyMemberNotes
+	}
 	r.notes = append(r.notes, *n)
 	return nil
 }

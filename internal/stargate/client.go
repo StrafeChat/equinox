@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/StrafeChat/equinox/internal/logger"
@@ -65,6 +66,10 @@ type Client struct {
 	// slotCounted: the account's connection slot was taken in the node registry, and is
 	// given back when the socket goes.
 	slotCounted bool
+	// hungUp: this side ended the connection (hangUp), not the client or its network.
+	hungUp atomic.Bool
+	// onEnd, when set, is told how the connection ended (End*).
+	onEnd func(how string)
 
 	// token bucket for op 2 sends; only touched from readPump.
 	sendTokens   int
@@ -260,8 +265,20 @@ func (c *Client) listSubs() []string {
 	return out
 }
 
+// hangUp closes the connection from this side.
+func (c *Client) hangUp() {
+	c.hungUp.Store(true)
+	_ = c.conn.Close()
+}
+
+// readPump reads until the connection ends.
 func (c *Client) readPump(ctx context.Context) {
+	var ended error
 	defer func() {
+		// First: a gateway that is stopping does not wait for the rest.
+		if c.onEnd != nil {
+			c.onEnd(c.howEnded(ended))
+		}
 		c.hub.unregister(c)
 		_ = c.conn.Close()
 	}()
@@ -277,13 +294,15 @@ func (c *Client) readPump(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			ended = ctx.Err()
 			return
 		default:
 		}
 
 		_, raw, err := c.conn.ReadMessage()
 		if err != nil {
-			break
+			ended = err
+			return
 		}
 		c.conn.SetReadDeadline(time.Now().Add(readWait))
 

@@ -52,6 +52,9 @@ type ClientOptions struct {
 	// AllowPrivate drops the address check. Development only: instances on one machine
 	// whose services listen on loopback (MEDIA_PROXY_ALLOW_PRIVATE).
 	AllowPrivate bool
+	// KeepAlive reuses connections, for an address that is asked again and again. One that is
+	// reused was checked when it was made.
+	KeepAlive bool
 }
 
 // ErrTooManyRedirects is returned when a fetch is redirected more than MaxRedirects times.
@@ -73,7 +76,7 @@ func NewClient(o ClientOptions) *http.Client {
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   o.Timeout,
 		ExpectContinueTimeout: time.Second,
-		DisableKeepAlives:     true,
+		DisableKeepAlives:     !o.KeepAlive,
 	}
 	return &http.Client{
 		Transport: transport,

@@ -52,8 +52,9 @@ func (h *Handler) List(c fiber.Ctx) error {
 		return fail(c, err)
 	}
 	out := make([]map[string]any, len(items))
+	now := h.svc.now()
 	for i := range items {
-		out[i] = items[i].JSON()
+		out[i] = items[i].JSON(now)
 	}
 	return c.JSON(fiber.Map{"items": out})
 }
@@ -93,7 +94,7 @@ func (h *Handler) Put(c fiber.Ctx) error {
 	case err != nil:
 		return h.refused(c, err)
 	}
-	return c.JSON(it.JSON())
+	return c.JSON(it.JSON(h.svc.now()))
 }
 
 // Delete is DELETE /:message_id.

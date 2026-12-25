@@ -107,6 +107,13 @@ func (it *Item) interrupted(now time.Time) bool {
 	return it.State == stateSending && now.Sub(it.StateAt) > interruptedAfter
 }
 
+// The queue expires independently of the draft. Derive missed sends on
+// read so outages longer than the queue TTL are visible without a scan.
+// Encrypted drafts can still be sent by a device when it reconnects.
+func (it *Item) missed(now time.Time) bool {
+	return it.State == stateScheduled && !it.Encrypted && it.SendAt.Before(now.Add(-catchUp))
+}
+
 // JSON is an item as its author's clients get it.
 func (s *Service) JSON(it *Item) map[string]any {
 	now := s.now()
@@ -122,6 +129,9 @@ func (s *Service) JSON(it *Item) map[string]any {
 		out["attachments"] = []messages.Attachment{}
 	}
 	switch {
+	case it.missed(now):
+		out["status"] = stateFailed
+		out["error"] = map[string]any{"status": 410, "error": "scheduled send missed the seven-day delivery window", "code": "schedule_missed"}
 	case it.interrupted(now):
 		out["status"] = stateFailed
 		out["error"] = map[string]any{"status": 500, "error": "sending was interrupted", "code": "interrupted"}
@@ -191,23 +201,16 @@ func (s *Service) Create(ctx context.Context, userID int64, d Draft) (*Item, err
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.store.List(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if len(all) >= MaxItems {
-		return nil, ErrFull
-	}
 	now := s.now().UTC().Truncate(time.Millisecond)
 	it := &Item{
 		UserID: userID, ID: id.Next(), RoomID: d.RoomID, Encrypted: encrypted, Content: d.Plaintext + d.Ciphertext,
 		ReplyToID: d.ReplyToID, ReplyMention: d.ReplyMention && d.ReplyToID != nil, Attachments: files,
 		SendAt: at, CreatedAt: now, State: stateScheduled, StateAt: now, Rev: 1,
 	}
-	s.messages.HoldUploads(ctx, it.RoomID, files, at.Add(filesKept))
 	if err := s.store.Create(ctx, it); err != nil {
 		return nil, err
 	}
+	s.messages.HoldUploads(ctx, it.RoomID, files, at.Add(filesKept))
 	s.publish(ctx, userID, EventUpdate, s.JSON(it))
 	return it, nil
 }
@@ -510,7 +513,8 @@ func (s *Service) fire(ctx context.Context, d Due) error {
 	if err != nil {
 		return err
 	}
-	if it != nil && it.State == stateScheduled && it.SendAt.Equal(d.SendAt) {
+	// The oldest hourly bucket may also contain entries outside catchUp.
+	if it != nil && it.State == stateScheduled && it.SendAt.Equal(d.SendAt) && !it.missed(s.now()) {
 		if it.Encrypted {
 			// A device that is not online now finds it due in the list when it is.
 			s.publish(ctx, d.UserID, EventDue, s.JSON(it))

@@ -54,9 +54,9 @@ func NewService(repo Repository, users auth.UserRepository) *Service {
 // SetBanChecker makes instance bans apply to bot tokens (see ResolveBotToken).
 func (s *Service) SetBanChecker(b auth.BanChecker) { s.bans = b }
 
-// credentialBanned reports whether a bot token must be refused: the bot account is banned,
-// or the account owning its application is.
-func (s *Service) credentialBanned(ctx context.Context, botUserID, appID int64) (bool, error) {
+// BotBanned reports whether a bot may not act or be reached: its account is banned, or the one
+// owning its application is.
+func (s *Service) BotBanned(ctx context.Context, botUserID, appID int64) (bool, error) {
 	if s.bans == nil {
 		return false, nil
 	}
@@ -106,13 +106,6 @@ func (s *Service) Create(ctx context.Context, ownerID int64, name string) (*Appl
 	name = strings.TrimSpace(name)
 	if name == "" || len([]rune(name)) > MaxName {
 		return nil, "", ErrInvalidName
-	}
-	existing, err := s.repo.ListByOwner(ctx, ownerID)
-	if err != nil {
-		return nil, "", err
-	}
-	if len(existing) >= MaxAppsPerUser {
-		return nil, "", ErrTooMany
 	}
 	secret, secretHash := newToken()
 	now := time.Now().UTC()
@@ -408,7 +401,7 @@ func (s *Service) ResolveBotToken(ctx context.Context, rawToken string) (*auth.U
 	if err != nil || botUserID == 0 {
 		return nil, err
 	}
-	if banned, err := s.credentialBanned(ctx, botUserID, appID); err != nil || banned {
+	if banned, err := s.BotBanned(ctx, botUserID, appID); err != nil || banned {
 		return nil, err
 	}
 	return s.users.GetByID(ctx, botUserID)

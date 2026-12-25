@@ -467,9 +467,14 @@ func (m *memMessages) Update(_ context.Context, _, msgID int64, _, _ string, emb
 
 func (m *memMessages) ListPins(context.Context, int64, int) ([]messages.Pin, error) { return nil, nil }
 
-func (m *memMessages) Pin(_ context.Context, _, msgID, _ int64, _ time.Time) error {
-	m.pins = append(m.pins, msgID)
-	return nil
+func (m *memMessages) ChangePin(_ context.Context, _, msgID, _ int64, at time.Time, remove bool) (time.Time, bool, error) {
+	if m.stored[msgID] == nil {
+		return time.Time{}, false, messages.ErrMessageNotFound
+	}
+	if !remove {
+		m.pins = append(m.pins, msgID)
+	}
+	return at, true, nil
 }
 
 func (m *memMessages) ListReactions(context.Context, int64, int64) ([]messages.Reaction, error) {

@@ -350,6 +350,22 @@ Go identifiers, error strings, docs:
   sent and for whom, signed with a key of the bot's instance (`interaction_keys`), which alone
   opens it. Never put anything in a seal that the person was not shown, and never store what is
   written in a form.
+- **Bot statistics (`internal/modules/botstats`)** are totals per bot, day and kind, for the
+  application's owner (`GET /applications/:id/stats`): never an id of a person, space, room or
+  message, and never text beyond the bot's own command names. A `Recorder` in each process adds
+  up in memory and writes its *totals* under its own `writer` every half minute, so a write can be
+  repeated; reads add the writers up. Rows live 91 days by TTL. A new thing to count is a `Kind*`
+  with a bounded set of names (a name a bot can make up at will is not one: `custom_id`s are not
+  counted apart).
+- **HTTP endpoints (`internal/modules/endpoints`, migration 087, `docs/pages/04d-http-endpoint.md`
+  in the web repo)**: a bot reached by signed requests instead of the gateway. `Service.Of` says
+  whether a bot has one; `commands.postTo` then sends the interaction there and never to the
+  gateway, and tells the person `failed` at once. Events come from `stargate.SetTap`, which hears
+  every scoped publish, so an event is offered to bots by adding it to `endpoints.Events` and
+  `heard`, not by calling this module from elsewhere. They wait in Redis by id: a message is read
+  when it is sent, never queued. The log (`bot_deliveries`) names no person, space or room. The
+  key is derived from the instance's interaction key per bot and stored nowhere, so it never
+  changes. Requests go through `safehttp`; `BOT_ENDPOINTS_ALLOW_PRIVATE` is for development only.
 - **Trusting bots (`applications/about.go`, `spaces/bot_trust.go`, `federation/bot_trust.go`)**: `about`
   is facts from the bot's home plus the developer's `disclosure`, which nothing checks and is always
   marked as theirs. The number of spaces is only ever sent in steps. A bot never gains a permission

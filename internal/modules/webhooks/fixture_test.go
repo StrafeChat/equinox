@@ -45,13 +45,28 @@ const (
 )
 
 type memRepo struct {
-	mu   sync.Mutex
-	rows map[int64]Webhook
+	writeMu sync.Mutex
+	mu      sync.Mutex
+	rows    map[int64]Webhook
 	// beforeUpdate, when set, runs once at the start of the next Update (unlocked): a test's
 	// way to land a concurrent write between a request's read and its write.
 	beforeUpdate func()
 	// afterList, when set, runs once after the next ListByRoom read (unlocked).
 	afterList func()
+}
+
+func (r *memRepo) WithWebhookWrite(ctx context.Context, spaceID int64, write func(context.Context, []webhookSlot) error) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	list, err := r.ListBySpace(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	var slots []webhookSlot
+	for _, wh := range list {
+		slots = append(slots, webhookSlot{wh.ID, wh.RoomID, wh.Type})
+	}
+	return write(ctx, slots)
 }
 
 func (r *memRepo) Create(_ context.Context, w *Webhook) error {
@@ -146,7 +161,10 @@ func (r *memRepo) Update(_ context.Context, w *Webhook, cols ...string) error {
 	return nil
 }
 
-func (r *memRepo) Move(_ context.Context, w *Webhook, _ int64) error {
+func (r *memRepo) Move(ctx context.Context, w *Webhook, _ int64, cols ...string) error {
+	if err := r.Update(ctx, w, cols...); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cur := r.rows[w.ID]

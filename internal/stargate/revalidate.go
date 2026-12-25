@@ -13,7 +13,7 @@ import (
 // Optional room checks reconcile held access too; neither path replays events.
 func (s *Server) revalidateConnection(ctx context.Context, c *Client, scheme, tokenHash string) {
 	// Also fail closed if a dependency panics and safego recovers the worker.
-	defer func() { _ = c.conn.Close() }()
+	defer c.hangUp()
 	// Spread a reconnect burst over the first interval rather than read every session
 	// at once. The next check is never scheduled later than the full interval.
 	delay := s.recheckInterval/2 + time.Duration(rand.Int64N(max(int64(s.recheckInterval/2), 1)))

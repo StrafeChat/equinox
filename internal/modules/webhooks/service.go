@@ -297,16 +297,6 @@ func (s *Service) Create(ctx context.Context, actor *auth.User, roomID int64, in
 	if err != nil {
 		return nil, err
 	}
-	if n, err := s.repo.CountByRoom(ctx, roomID); err != nil {
-		return nil, err
-	} else if n >= s.cfg.PerRoom {
-		return nil, &LimitError{Max: s.cfg.PerRoom, Scope: "room"}
-	}
-	if n, err := s.repo.CountBySpace(ctx, *room.SpaceID); err != nil {
-		return nil, err
-	} else if n >= s.cfg.PerSpace {
-		return nil, &LimitError{Max: s.cfg.PerSpace, Scope: "space"}
-	}
 	now := s.now()
 	wh := &Webhook{
 		ID: id.Next(), Type: TypeIncoming, SpaceID: *room.SpaceID, RoomID: roomID, Name: name,
@@ -317,6 +307,9 @@ func (s *Service) Create(ctx context.Context, actor *auth.User, roomID int64, in
 		wh.ApplicationID = &app
 	}
 	if in.Avatar != nil {
+		if err := s.checkUploadCapacity(ctx, wh.SpaceID, roomID, false); err != nil {
+			return nil, err
+		}
 		if wh.Avatar, err = s.storeAvatar(ctx, wh.ID, in.Avatar); err != nil {
 			return nil, err
 		}
@@ -326,7 +319,7 @@ func (s *Service) Create(ctx context.Context, actor *auth.User, roomID int64, in
 		return nil, err
 	}
 	wh.TokenHash = hash
-	if err := s.repo.Create(ctx, wh); err != nil {
+	if err := s.placeWebhook(ctx, wh, 0); err != nil {
 		if wh.Avatar != "" {
 			s.avatars.Delete(ctx, wh.Avatar)
 		}
@@ -449,10 +442,10 @@ func (s *Service) patch(ctx context.Context, wh *Webhook, room *rooms.Room, acto
 		if err := s.postable(ctx, t.ID); err != nil {
 			return nil, err
 		}
-		if n, err := s.repo.CountByRoom(ctx, t.ID); err != nil {
-			return nil, err
-		} else if n >= s.cfg.PerRoom {
-			return nil, &LimitError{Max: s.cfg.PerRoom, Scope: "room"}
+		if in.Avatar != nil {
+			if err := s.checkUploadCapacity(ctx, wh.SpaceID, t.ID, true); err != nil {
+				return nil, err
+			}
 		}
 		target = t
 	}
@@ -516,18 +509,21 @@ func (s *Service) patch(ctx context.Context, wh *Webhook, room *rooms.Room, acto
 	if _, ok := changes["avatar"]; ok {
 		cols = append(cols, ColAvatar)
 	}
-	if len(cols) > 0 {
+	if target != nil {
+		wh.RoomID = target.ID
+		if err := s.placeWebhook(ctx, wh, before.RoomID, cols...); err != nil {
+			// A storage timeout may have committed the new avatar.
+			var limit *LimitError
+			if in.Avatar != nil && wh.Avatar != before.Avatar && s.avatars != nil && errors.As(err, &limit) {
+				s.avatars.Delete(ctx, wh.Avatar)
+			}
+			return nil, err
+		}
+		changes["room_id"] = spaces.AuditChange{Old: id.Format(before.RoomID), New: id.Format(target.ID)}
+	} else if len(cols) > 0 {
 		if err := s.repo.Update(ctx, wh, cols...); err != nil {
 			return nil, err
 		}
-	}
-	if target != nil {
-		from := wh.RoomID
-		wh.RoomID = target.ID
-		if err := s.repo.Move(ctx, wh, from); err != nil {
-			return nil, err
-		}
-		changes["room_id"] = spaces.AuditChange{Old: id.Format(from), New: id.Format(target.ID)}
 	}
 	if oldAvatar != "" && s.avatars != nil {
 		s.avatars.Delete(ctx, oldAvatar)
@@ -560,7 +556,7 @@ func (s *Service) Delete(ctx context.Context, actor *auth.User, webhookID int64,
 // remove deletes a webhook, logs it (extra adds to the entry's changes: how it went, when
 // that was not a person's own delete) and tells the room's managers.
 func (s *Service) remove(ctx context.Context, wh *Webhook, actorID int64, reason string, extra map[string]spaces.AuditChange) error {
-	if err := s.repo.Delete(ctx, wh); err != nil {
+	if err := s.deleteWebhook(ctx, wh); err != nil {
 		return err
 	}
 	if wh.Avatar != "" && s.avatars != nil {
@@ -959,7 +955,7 @@ func (s *Service) RoomRemoved(ctx context.Context, _, roomID int64) {
 	}
 	for i := range list {
 		wh := &list[i]
-		if err := s.repo.Delete(ctx, wh); err != nil {
+		if err := s.deleteWebhook(ctx, wh); err != nil {
 			logger.Err("webhooks", err, map[string]any{"webhook_id": wh.ID, "step": "room removed"})
 			continue
 		}

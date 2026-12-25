@@ -51,6 +51,7 @@ func SetupApplicationRoutes(d Deps) {
 	// A bot authenticates its REST and gateway calls with `Authorization: Bot <token>`;
 	// this is the one place that resolves such a token to its bot account.
 	middleware.SetBotResolver(svc.ResolveBotToken)
+	middleware.SetBotRequestHook(d.BotStats.Request)
 
 	// Creating an app mints a bot user and secrets; keep a runaway client in check.
 	writeLimiter := limiter.New(limiter.Config{KeyGenerator: clientKey, Max: 20, Expiration: time.Minute})
@@ -62,6 +63,8 @@ func SetupApplicationRoutes(d Deps) {
 	r.Post("", writeLimiter, h.Create)
 	r.Get("/:id", h.Get)
 	r.Get("/:id/public", h.GetPublic)
+	r.Get("/:id/stats", perUserLimiter(30, time.Minute), newBotStats(d, svc, userRepo).Get)
+	registerEndpointRoutes(d, r, svc, inst.Notify)
 	r.Patch("/:id", h.Patch)
 	r.Delete("/:id", h.Delete)
 	r.Post("/:id/secret", writeLimiter, h.ResetSecret)

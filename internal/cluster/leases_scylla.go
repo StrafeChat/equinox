@@ -209,3 +209,41 @@ func ClaimFederationNonce(ctx context.Context, session gocqlx.Session, domain, n
 	).WithContext(ctx).MapScanCAS(map[string]interface{}{})
 	return applied, err
 }
+
+// BeginListWrite serializes a bounded list's capacity check and insert across
+// API replicas. These short claims need no generation history. Expire the
+// entire row so a crash cannot leave a permanent record of an account's lists.
+// Callers use quorum for both the count and the insert, then release before
+// publishing. The work deadline includes time spent waiting for the lease.
+func BeginListWrite(ctx context.Context, session gocqlx.Session, name string) (context.Context, func(), error) {
+	work, cancel := context.WithTimeout(ctx, 10*time.Second)
+	key, owner := "list:"+name, token()
+	for delay := 10 * time.Millisecond; ; delay = min(delay*2, 250*time.Millisecond) {
+		q := session.Session.Query("INSERT INTO cluster_leases (name, owner_token) VALUES (?, ?) IF NOT EXISTS USING TTL 60", key, owner).
+			WithContext(work).SerialConsistency(gocql.Serial)
+		ok, err := q.MapScanCAS(map[string]any{})
+		q.Release()
+		if err != nil {
+			cancel()
+			return nil, nil, err
+		}
+		if ok {
+			break
+		}
+		select {
+		case <-work.Done():
+			cancel()
+			return nil, nil, work.Err()
+		case <-time.After(delay):
+		}
+	}
+	return work, func() {
+		cancel()
+		cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer done()
+		q := session.Session.Query("DELETE FROM cluster_leases WHERE name = ? IF owner_token = ?", key, owner).
+			WithContext(cleanup).SerialConsistency(gocql.Serial)
+		defer q.Release()
+		_, _ = q.MapScanCAS(map[string]any{})
+	}, nil
+}

@@ -4,14 +4,21 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"strconv"
 	"time"
 
 	"github.com/gocql/gocql"
+
+	"github.com/StrafeChat/equinox/internal/cluster"
 )
 
 // EventStore keeps events, the answers to them and what they have coming up (migration 082).
 // The repository is one; a Service whose repository is not has no events.
 type EventStore interface {
+	// WithEventSchedule serializes origin writes in one space. The callback
+	// receives the timing fields for counting upcoming events and, for an
+	// edit (eventID != 0), the current event read after taking the lease.
+	WithEventSchedule(ctx context.Context, spaceID, eventID int64, write func(context.Context, []SpaceEvent, *SpaceEvent) error) error
 	ListEvents(ctx context.Context, spaceID int64) ([]SpaceEvent, error)
 	GetEvent(ctx context.Context, spaceID, eventID int64) (*SpaceEvent, error)
 	// InsertEvent adds an event unless it is there; UpdateEvent rewrites one, counts aside, and
@@ -59,6 +66,31 @@ func (r *repo) cql(ctx context.Context, stmt string, args ...any) *gocql.Query {
 	return r.session.Session.Query(stmt, args...).WithContext(ctx)
 }
 
+func (r *repo) WithEventSchedule(ctx context.Context, spaceID, eventID int64, write func(context.Context, []SpaceEvent, *SpaceEvent) error) error {
+	ctx, release, err := cluster.BeginListWrite(ctx, r.session, "events:"+strconv.FormatInt(spaceID, 10))
+	if err != nil {
+		return err
+	}
+	defer release()
+	iter := r.cql(ctx, "SELECT id, start_at, end_at, timezone, recurrence FROM space_events WHERE space_id = ?", spaceID).Consistency(gocql.Quorum).Iter()
+	var list []SpaceEvent
+	var e SpaceEvent
+	for iter.Scan(&e.ID, &e.StartAt, &e.EndAt, &e.Timezone, &e.Recurrence) {
+		list = append(list, e)
+	}
+	if err := iter.Close(); err != nil {
+		return err
+	}
+	var current *SpaceEvent
+	if eventID != 0 {
+		current, err = scanEvent(r.eventQuery(ctx, spaceID, eventID).Consistency(gocql.Quorum))
+		if err != nil {
+			return err
+		}
+	}
+	return write(ctx, list, current)
+}
+
 func (r *repo) ListEvents(ctx context.Context, spaceID int64) ([]SpaceEvent, error) {
 	iter := r.cql(ctx, "SELECT "+eventColumns+" FROM space_events WHERE space_id = ?", spaceID).Iter()
 	var out []SpaceEvent
@@ -72,8 +104,16 @@ func (r *repo) ListEvents(ctx context.Context, spaceID int64) ([]SpaceEvent, err
 }
 
 func (r *repo) GetEvent(ctx context.Context, spaceID, eventID int64) (*SpaceEvent, error) {
+	return scanEvent(r.eventQuery(ctx, spaceID, eventID))
+}
+
+func (r *repo) eventQuery(ctx context.Context, spaceID, eventID int64) *gocql.Query {
+	return r.cql(ctx, "SELECT "+eventColumns+" FROM space_events WHERE space_id = ? AND id = ?", spaceID, eventID)
+}
+
+func scanEvent(q *gocql.Query) (*SpaceEvent, error) {
 	var e SpaceEvent
-	err := r.cql(ctx, "SELECT "+eventColumns+" FROM space_events WHERE space_id = ? AND id = ?", spaceID, eventID).Scan(e.fields()...)
+	err := q.Scan(e.fields()...)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return nil, nil
 	}
@@ -90,14 +130,14 @@ func (r *repo) InsertEvent(ctx context.Context, e *SpaceEvent) error {
 	_, err := r.cql(ctx, "INSERT INTO space_events ("+eventColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) IF NOT EXISTS",
 		e.SpaceID, e.ID, e.CreatorID, e.Title, e.Description, e.StartAt, e.EndAt, e.Timezone, e.Recurrence, e.RoomID, e.Location,
 		e.Cover, e.Capacity, e.OnDiscover, e.Counts.Going, e.Counts.Interested, e.Counts.Declined, e.Counts.Rev, e.CreatedAt, e.UpdatedAt).
-		MapScanCAS(map[string]any{})
+		Consistency(gocql.Quorum).MapScanCAS(map[string]any{})
 	return err
 }
 
 func (r *repo) UpdateEvent(ctx context.Context, e *SpaceEvent) (bool, error) {
 	return r.cql(ctx, "UPDATE space_events SET title = ?, description = ?, start_at = ?, end_at = ?, timezone = ?, recurrence = ?, room_id = ?, location = ?, cover = ?, capacity = ?, on_discover = ?, updated_at = ? WHERE space_id = ? AND id = ? IF EXISTS",
 		e.Title, e.Description, e.StartAt, e.EndAt, e.Timezone, e.Recurrence, e.RoomID, e.Location, e.Cover, e.Capacity, e.OnDiscover, e.UpdatedAt, e.SpaceID, e.ID).
-		MapScanCAS(map[string]any{})
+		Consistency(gocql.Quorum).MapScanCAS(map[string]any{})
 }
 
 func (r *repo) SetEventCounts(ctx context.Context, spaceID, eventID int64, c RSVPCounts) error {

@@ -61,10 +61,9 @@ type Repository interface {
 	// Pins (repo_pins.go): the flag on the message row and room_pins, the room's newest-first
 	// list, are written together; GetByIDs reads the pinned rows in one query.
 	GetByIDs(ctx context.Context, roomID int64, ids []int64) ([]Message, error)
-	Pin(ctx context.Context, roomID, messageID, userID int64, at time.Time) error
-	Unpin(ctx context.Context, roomID, messageID int64, at time.Time) error
+	// ChangePin returns the pin time and whether this call changed the pin.
+	ChangePin(ctx context.Context, roomID, messageID, userID int64, at time.Time, remove bool) (time.Time, bool, error)
 	ListPins(ctx context.Context, roomID int64, limit int) ([]Pin, error)
-	CountPins(ctx context.Context, roomID int64) (int, error)
 	// SetThreadID points a message at the thread started from it (nil clears it).
 	SetThreadID(ctx context.Context, roomID, messageID int64, threadID *int64) error
 	// SetFlags writes a message's flags (repo_announce.go).
@@ -356,8 +355,8 @@ func (r *repo) ReplaceEmbeds(ctx context.Context, roomID, msgID int64, from, to 
 // non-E2EE rooms) remained fully recoverable from Scylla indefinitely.
 func (r *repo) SoftDelete(ctx context.Context, roomID, msgID int64) (bool, error) {
 	now := time.Now().UTC()
-	cols := []string{"deleted_at", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds", "snapshot", "interaction", "components"}
-	values := []interface{}{now, "", "", nil, false, nil, "", "", "", "", ""}
+	cols := []string{"deleted_at", "pinned_at", "pinned_by", "ciphertext", "plaintext", "mentions", "mention_everyone", "mention_roles", "attachments", "embeds", "snapshot", "interaction", "components"}
+	values := []interface{}{now, nil, nil, "", "", nil, false, nil, "", "", "", "", ""}
 	if r.gatewayRecovery {
 		cols = append(cols, "gateway_dirty")
 		values = append(values, gatewayWriteRevision(ctx))
