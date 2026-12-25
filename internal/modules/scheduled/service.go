@@ -191,23 +191,16 @@ func (s *Service) Create(ctx context.Context, userID int64, d Draft) (*Item, err
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.store.List(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if len(all) >= MaxItems {
-		return nil, ErrFull
-	}
 	now := s.now().UTC().Truncate(time.Millisecond)
 	it := &Item{
 		UserID: userID, ID: id.Next(), RoomID: d.RoomID, Encrypted: encrypted, Content: d.Plaintext + d.Ciphertext,
 		ReplyToID: d.ReplyToID, ReplyMention: d.ReplyMention && d.ReplyToID != nil, Attachments: files,
 		SendAt: at, CreatedAt: now, State: stateScheduled, StateAt: now, Rev: 1,
 	}
-	s.messages.HoldUploads(ctx, it.RoomID, files, at.Add(filesKept))
 	if err := s.store.Create(ctx, it); err != nil {
 		return nil, err
 	}
+	s.messages.HoldUploads(ctx, it.RoomID, files, at.Add(filesKept))
 	s.publish(ctx, userID, EventUpdate, s.JSON(it))
 	return it, nil
 }

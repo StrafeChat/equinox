@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/gocql/gocql"
 	"github.com/scylladb/gocqlx/v3"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
 )
 
@@ -51,7 +53,7 @@ type Due struct {
 type Store interface {
 	List(ctx context.Context, userID int64) ([]Item, error)
 	Get(ctx context.Context, userID, itemID int64) (*Item, error)
-	// Create stores a new item and queues it.
+	// Create checks the account limit before queuing and storing a new item.
 	Create(ctx context.Context, it *Item) error
 	// Update writes the item, and queues it if it is scheduled, unless it changed since it was
 	// read. Exactly one of several callers who read the same item gets true, and its item's
@@ -128,6 +130,19 @@ func (s *scyllaStore) enqueue(ctx context.Context, it *Item) error {
 }
 
 func (s *scyllaStore) Create(ctx context.Context, it *Item) error {
+	ctx, release, err := cluster.BeginListWrite(ctx, s.session, "scheduled:"+strconv.FormatInt(it.UserID, 10))
+	if err != nil {
+		return err
+	}
+	defer release()
+	var count int
+	if err := s.query(ctx, "SELECT count(*) FROM scheduled_messages WHERE user_id = ?", it.UserID).Consistency(gocql.Quorum).Scan(&count); err != nil {
+		return err
+	}
+	if count >= MaxItems {
+		return ErrFull
+	}
+
 	if err := s.enqueue(ctx, it); err != nil {
 		return err
 	}
@@ -136,9 +151,12 @@ func (s *scyllaStore) Create(ctx context.Context, it *Item) error {
 		return err
 	}
 	// Conditional like every later write: the two kinds must not be mixed on one row.
-	_, err = s.query(ctx, "INSERT INTO scheduled_messages ("+itemColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) IF NOT EXISTS",
+	applied, err := s.query(ctx, "INSERT INTO scheduled_messages ("+itemColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) IF NOT EXISTS",
 		it.UserID, it.ID, it.RoomID, it.Encrypted, it.Content, it.ReplyToID, it.ReplyMention, string(files),
-		it.SendAt, it.CreatedAt, it.State, it.StateAt, it.Refusal, it.Rev).MapScanCAS(map[string]any{})
+		it.SendAt, it.CreatedAt, it.State, it.StateAt, it.Refusal, it.Rev).Consistency(gocql.Quorum).MapScanCAS(map[string]any{})
+	if err == nil && !applied {
+		return ErrBusy
+	}
 	return err
 }
 

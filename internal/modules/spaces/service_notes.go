@@ -168,13 +168,6 @@ func (s *Service) AddMemberNote(ctx context.Context, actorID, spaceID, targetID 
 	if target == nil || target.IsDeleted() {
 		return nil, ErrMemberNotFound
 	}
-	existing, err := s.repo.ListMemberNotes(ctx, spaceID, targetID)
-	if err != nil {
-		return nil, err
-	}
-	if len(existing) >= MaxMemberNotes {
-		return nil, ErrTooManyMemberNotes
-	}
 	n := &MemberNote{SpaceID: spaceID, UserID: targetID, ID: id.Next(), AuthorID: actorID, Text: text, CreatedAt: time.Now().UTC(), Deletable: true}
 	if err := s.repo.InsertMemberNote(ctx, n); err != nil {
 		return nil, err

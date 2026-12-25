@@ -122,23 +122,19 @@ func (s *Service) Save(ctx context.Context, userID, roomID, msgID int64, setRemi
 		if err := s.messages.CheckReadable(ctx, userID, roomID, msgID); err != nil {
 			return nil, err
 		}
-		all, err := s.store.List(ctx, userID)
-		if err != nil {
-			return nil, err
-		}
-		if len(all) >= MaxItems {
-			return nil, ErrFull
-		}
 		it = &Item{UserID: userID, MessageID: msgID, RoomID: roomID, SavedAt: now.Truncate(time.Millisecond)}
 	} else if !setReminder {
 		return it, nil
 	}
+	previous := *it
 	if setReminder {
-		s.unqueue(ctx, it)
 		it.RemindAt, it.RemindedAt = remindAt, nil
 	}
 	if err := s.store.Put(ctx, it); err != nil {
 		return nil, err
+	}
+	if setReminder && (remindAt == nil || previous.RemindAt == nil || !previous.RemindAt.Equal(*remindAt)) {
+		s.unqueue(ctx, &previous)
 	}
 	s.publish(ctx, userID, EventUpdate, it.JSON())
 	return it, nil

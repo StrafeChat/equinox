@@ -2,6 +2,10 @@ package spaces
 
 import (
 	"context"
+	"fmt"
+
+	"github.com/StrafeChat/equinox/internal/cluster"
+	"github.com/gocql/gocql"
 
 	"github.com/scylladb/gocqlx/v3/table"
 )
@@ -17,6 +21,7 @@ var spaceMemberNotesTable = table.New(table.Metadata{
 type noteRepository interface {
 	// ListMemberNotes is the notes on one person, oldest first.
 	ListMemberNotes(ctx context.Context, spaceID, userID int64) ([]MemberNote, error)
+	// InsertMemberNote enforces the per-person limit within this space.
 	InsertMemberNote(ctx context.Context, n *MemberNote) error
 	DeleteMemberNote(ctx context.Context, spaceID, userID, noteID int64) error
 	CountMemberNotes(ctx context.Context, spaceID int64) (map[int64]int, error)
@@ -37,12 +42,27 @@ func (r *repo) ListMemberNotes(ctx context.Context, spaceID, userID int64) ([]Me
 }
 
 func (r *repo) InsertMemberNote(ctx context.Context, n *MemberNote) error {
+	ctx, release, err := cluster.BeginListWrite(ctx, r.session, fmt.Sprintf("member-notes:%d:%d", n.SpaceID, n.UserID))
+	if err != nil {
+		return err
+	}
+	defer release()
+	var count int
+	if err := r.session.Session.Query("SELECT count(*) FROM space_member_notes WHERE space_id = ? AND user_id = ?", n.SpaceID, n.UserID).
+		WithContext(ctx).Consistency(gocql.Quorum).Scan(&count); err != nil {
+		return err
+	}
+	if count >= MaxMemberNotes {
+		return ErrTooManyMemberNotes
+	}
 	// The lookup row first: a note it does not name would survive the account's deletion.
 	if err := r.exec(ctx, "INSERT INTO space_member_notes_by_user (user_id, space_id) VALUES (?, ?)", n.UserID, n.SpaceID); err != nil {
 		return err
 	}
 	stmt, names := spaceMemberNotesTable.Insert()
-	return r.session.Query(stmt, names).WithContext(ctx).BindStruct(n).ExecRelease()
+	q := r.session.Query(stmt, names).WithContext(ctx).BindStruct(n)
+	q.SetConsistency(gocql.Quorum)
+	return q.ExecRelease()
 }
 
 func (r *repo) DeleteMemberNote(ctx context.Context, spaceID, userID, noteID int64) error {

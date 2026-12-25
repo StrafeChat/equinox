@@ -49,6 +49,15 @@ func (m *memStore) Get(_ context.Context, u, i int64) (*Item, error) {
 func (m *memStore) Create(_ context.Context, it *Item) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	count := 0
+	for k := range m.items {
+		if k.user == it.UserID {
+			count++
+		}
+	}
+	if count >= MaxItems {
+		return ErrFull
+	}
 	m.items[key{it.UserID, it.ID}], m.due[it.due()] = *it, true
 	return nil
 }

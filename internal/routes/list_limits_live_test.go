@@ -1,0 +1,180 @@
+package routes
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gocql/gocql"
+	"github.com/gofiber/fiber/v3"
+	"github.com/scylladb/gocqlx/v3"
+
+	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/messages"
+	"github.com/StrafeChat/equinox/internal/modules/saved"
+	"github.com/StrafeChat/equinox/internal/modules/scheduled"
+	"github.com/StrafeChat/equinox/internal/modules/spaces"
+)
+
+// The handlers run as the space owner with readable messages. Only the
+// affected tables live in the disposable keyspace.
+type limitMessages struct{ *messages.Service }
+
+func (limitMessages) CheckReadable(context.Context, int64, int64, int64) error { return nil }
+func (limitMessages) CheckSend(context.Context, int64, int64, bool, []string) ([]messages.Attachment, error) {
+	return nil, nil
+}
+func (limitMessages) HoldUploads(context.Context, int64, []messages.Attachment, time.Time) {}
+
+type limitSpace struct{ spaces.Repository }
+
+func (limitSpace) GetByID(context.Context, int64) (*spaces.Space, error) {
+	return &spaces.Space{ID: 7, OwnerID: 1, EveryoneRoleID: 2}, nil
+}
+func (limitSpace) ListSpaceRoles(context.Context, int64) ([]spaces.SpaceRole, error) { return nil, nil }
+func (limitSpace) InsertAuditEntry(context.Context, *spaces.SpaceAuditEntry) error   { return nil }
+
+type limitUsers struct{ auth.UserRepository }
+
+func (limitUsers) GetByID(context.Context, int64) (*auth.User, error) { return &auth.User{ID: 3}, nil }
+
+func TestLiveListLimits(t *testing.T) {
+	addr := os.Getenv("LIMITS_TEST_SCYLLA")
+	if addr == "" {
+		t.Skip("set LIMITS_TEST_SCYLLA=host:port for the concurrent list limit tests")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := gocql.NewCluster(host)
+	cfg.Port, err = strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Timeout = 10 * time.Second
+	admin, err := gocqlx.WrapSession(cfg.CreateSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	cfg.Keyspace = fmt.Sprintf("equinox_limits_test_%d", time.Now().UnixNano())
+	if err := admin.ExecStmt("CREATE KEYSPACE " + cfg.Keyspace + " WITH replication = {'class':'NetworkTopologyStrategy','replication_factor':1}"); err != nil {
+		t.Fatal(err)
+	}
+	defer admin.ExecStmt("DROP KEYSPACE " + cfg.Keyspace)
+	db, err := gocqlx.WrapSession(cfg.CreateSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, stmt := range []string{
+		"CREATE TABLE cluster_leases (name text PRIMARY KEY,owner_token text,generation bigint,lease_expires_at timestamp,updated_at timestamp)",
+		"CREATE TABLE saved_messages (user_id bigint,message_id bigint,room_id bigint,saved_at timestamp,remind_at timestamp,reminded_at timestamp,PRIMARY KEY(user_id,message_id))",
+		"CREATE TABLE saved_message_reminders (bucket text,remind_at timestamp,user_id bigint,message_id bigint,PRIMARY KEY(bucket,remind_at,user_id,message_id))",
+		"CREATE TABLE scheduled_messages (user_id bigint,id bigint,room_id bigint,encrypted boolean,content text,reply_to_id bigint,reply_mention boolean,attachments text,send_at timestamp,created_at timestamp,state text,state_at timestamp,refusal text,rev int,PRIMARY KEY(user_id,id))",
+		"CREATE TABLE scheduled_message_queue (bucket text,send_at timestamp,user_id bigint,id bigint,PRIMARY KEY(bucket,send_at,user_id,id))",
+		"CREATE TABLE space_member_notes (space_id bigint,user_id bigint,id bigint,author_id bigint,note text,created_at timestamp,PRIMARY KEY(space_id,user_id,id))",
+		"CREATE TABLE space_member_notes_by_user (user_id bigint,space_id bigint,PRIMARY KEY(user_id,space_id))",
+	} {
+		if err := db.ExecStmt(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newAPI := func() *fiber.App {
+		app := fiber.New()
+		app.Use(func(c fiber.Ctx) error { c.Locals(auth.LocalsKeyUser, &auth.User{ID: 1}); return c.Next() })
+		app.Put("/saved/:room_id/:message_id", saved.NewHandler(saved.NewService(saved.NewStore(db), limitMessages{}, nil, "", ""), func(c fiber.Ctx, err error) error { return err }).Put)
+		app.Post("/scheduled", scheduled.NewHandler(scheduled.NewService(scheduled.NewStore(db), limitMessages{}, nil, nil, "", "")).Create)
+		app.Post("/spaces/:id/members/:userId/notes", spaces.NewHandler(spaces.NewService(limitSpace{spaces.NewRepository(db)}, nil, limitUsers{}, nil, nil), nil).AddMemberNote)
+		return app
+	}
+	due := time.Now().UTC().Add(time.Hour)
+	body := fmt.Sprintf(`{"room_id":"7","plaintext":"test","send_at":%q}`, due.Format(time.RFC3339))
+	reminder := fmt.Sprintf(`{"remind_at":%q}`, due.Format(time.RFC3339))
+	for _, tc := range []struct {
+		name, insert, where, method, path, body string
+		limit, ok, full                         int
+	}{
+		{"saved", "INSERT INTO saved_messages (user_id,message_id,room_id) VALUES (1,?,7)", "saved_messages WHERE user_id=1", "PUT", "/saved/7/", reminder, saved.MaxItems, 200, 409},
+		{"scheduled", "INSERT INTO scheduled_messages (user_id,id,room_id,rev) VALUES (1,?,7,1)", "scheduled_messages WHERE user_id=1", "POST", "/scheduled", body, scheduled.MaxItems, 201, 409},
+		{"notes", "INSERT INTO space_member_notes (space_id,user_id,id) VALUES (7,3,?)", "space_member_notes WHERE space_id=7 AND user_id=3", "POST", "/spaces/7/members/3/notes", `{"text":"test"}`, spaces.MaxMemberNotes, 201, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := 1; i < tc.limit; i++ {
+				if err := db.Session.Query(tc.insert, i).Exec(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start := make(chan struct{})
+			results := make(chan int, 6)
+			for i := range cap(results) {
+				app := newAPI()
+				path := tc.path
+				if tc.name == "saved" {
+					path += strconv.Itoa(1000 + i)
+				}
+				go func() {
+					<-start
+					res, err := app.Test(httptest.NewRequest(tc.method, path, strings.NewReader(tc.body)), fiber.TestConfig{Timeout: 15 * time.Second})
+					if err != nil {
+						t.Error(err)
+						results <- 0
+						return
+					}
+					res.Body.Close()
+					results <- res.StatusCode
+				}()
+			}
+			close(start)
+			winners := 0
+			for range cap(results) {
+				if status := <-results; status == tc.ok {
+					winners++
+				} else if status != tc.full {
+					t.Errorf("unexpected HTTP %d", status)
+				}
+			}
+			var n int
+			if err := db.Session.Query("SELECT count(*) FROM " + tc.where).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "saved" {
+				// Setting a reminder on an existing item needs no extra slot.
+				res, err := newAPI().Test(httptest.NewRequest("PUT", "/saved/7/1", strings.NewReader(reminder)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				if res.StatusCode != 200 {
+					t.Errorf("edit at capacity: HTTP %d", res.StatusCode)
+				}
+			}
+			// Only accepted requests should have enqueued work.
+			if tc.name != "notes" {
+				table, want := "scheduled_message_queue", 1
+				if tc.name == "saved" {
+					table, want = "saved_message_reminders", 2
+				}
+				var queued int
+				if err := db.Session.Query("SELECT count(*) FROM " + table).Scan(&queued); err != nil || queued != want {
+					t.Errorf("%s: got %d rows, want %d, error %v", table, queued, want, err)
+				}
+			}
+			if winners != 1 || n != tc.limit {
+				t.Errorf("last slot admitted %d requests, total %d, limit %d", winners, n, tc.limit)
+			}
+		})
+	}
+	// Every writer releases its lease, including quota rejections.
+	var leases int
+	if err := db.Session.Query("SELECT count(*) FROM cluster_leases").Scan(&leases); err != nil || leases != 0 {
+		t.Errorf("remaining leases: %d, error %v", leases, err)
+	}
+}

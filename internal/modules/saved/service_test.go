@@ -32,6 +32,12 @@ func (m *memStore) Get(_ context.Context, u, msg int64) (*Item, error) {
 	return &it, nil
 }
 func (m *memStore) Put(_ context.Context, it *Item) error {
+	if _, exists := m.items[key{it.UserID, it.MessageID}]; !exists {
+		items, _ := m.List(context.Background(), it.UserID)
+		if len(items) >= MaxItems {
+			return ErrFull
+		}
+	}
 	m.items[key{it.UserID, it.MessageID}] = *it
 	if it.RemindAt != nil && it.RemindedAt == nil {
 		m.due[Due{*it.RemindAt, it.UserID, it.MessageID}] = true
