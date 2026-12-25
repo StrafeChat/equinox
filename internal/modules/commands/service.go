@@ -18,6 +18,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/botstats"
+	"github.com/StrafeChat/equinox/internal/modules/endpoints"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
@@ -76,6 +77,8 @@ type Service struct {
 	space Spaces
 	fed   Federator // nil without federation
 	stats *botstats.Recorder
+	// endpoints is nil where every bot is reached on the gateway.
+	endpoints *endpoints.Service
 	// origin is the instance a space lives on, "" for this one.
 	origin func(ctx context.Context, spaceID int64) string
 

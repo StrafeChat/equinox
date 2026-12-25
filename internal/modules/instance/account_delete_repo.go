@@ -31,6 +31,8 @@ var accountPartitionDeletes = []string{
 	"DELETE FROM user_recent_activity WHERE user_id = ?",
 	"DELETE FROM user_recent_activity_settings WHERE user_id = ?",
 	"DELETE FROM bot_stats WHERE bot_id = ?",
+	"DELETE FROM bot_endpoints WHERE bot_id = ?",
+	"DELETE FROM bot_deliveries WHERE bot_id = ?",
 }
 
 func (r *accountPartitions) DeleteUserPartitions(ctx context.Context, userID int64) error {

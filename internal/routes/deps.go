@@ -9,6 +9,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/federation"
 	"github.com/StrafeChat/equinox/internal/mail"
 	"github.com/StrafeChat/equinox/internal/modules/botstats"
+	"github.com/StrafeChat/equinox/internal/modules/endpoints"
 	"github.com/StrafeChat/equinox/internal/modules/media"
 )
 
@@ -29,4 +30,6 @@ type Deps struct {
 	Media *media.Service
 	// BotStats counts what bots here do, for their owners.
 	BotStats *botstats.Recorder
+	// Endpoints reaches the bots that are not on the gateway. SetupRoutes makes it.
+	Endpoints *endpoints.Service
 }

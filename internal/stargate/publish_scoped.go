@@ -157,6 +157,11 @@ func publishScoped(ctx context.Context, rdb *redis.Client, ch string, env RedisE
 	if rdb == nil {
 		return errors.New("gateway publisher unavailable")
 	}
+	if f := tap.Load(); f != nil {
+		p := &Published{Type: eventType, Scope: sc, Data: data}
+		p.UserID, _ = id.Parse(env.UserID) // "" on a room's or space's channel
+		(*f)(p)
+	}
 	env.Type = eventType
 	env.From = 0 // server-originated
 	env.Data = data

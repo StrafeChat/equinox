@@ -64,6 +64,7 @@ func SetupApplicationRoutes(d Deps) {
 	r.Get("/:id", h.Get)
 	r.Get("/:id/public", h.GetPublic)
 	r.Get("/:id/stats", perUserLimiter(30, time.Minute), newBotStats(d, svc, userRepo).Get)
+	registerEndpointRoutes(d, r, svc, inst.Notify)
 	r.Patch("/:id", h.Patch)
 	r.Delete("/:id", h.Delete)
 	r.Post("/:id/secret", writeLimiter, h.ResetSecret)

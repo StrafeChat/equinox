@@ -223,7 +223,11 @@ func (c *Command) fullName(options []Given) string {
 
 // deliver gives a use to a bot of this instance.
 func (s *Service) deliver(ctx context.Context, bot *auth.User, u *Use) error {
-	if !bot.Presence.Online {
+	over, err := s.endpoints.Of(ctx, bot.ID)
+	if err != nil {
+		return err
+	}
+	if over == nil && !bot.Presence.Online {
 		if u.Kind == KindCommand {
 			s.stats.Add(bot.ID, botstats.KindMissed, u.FullName())
 		}
@@ -235,6 +239,10 @@ func (s *Service) deliver(ctx context.Context, bot *auth.User, u *Use) error {
 	}
 	if err := s.store.PutInteraction(ctx, u.record(bot.ID)); err != nil {
 		return err
+	}
+	if over != nil {
+		s.postTo(over, bot, u, event)
+		return nil
 	}
 	if err := stargate.PublishToUserIn(ctx, s.redis, bot.ID, stargate.InRoom(u.Room.SpaceID, u.Room.ID), "INTERACTION_CREATE", event, s.region); err != nil {
 		return err
@@ -531,8 +539,9 @@ const (
 	AnswerUpdate   = "update"   // Message replaces the one with its id
 	AnswerDelete   = "delete"   // the message MessageID is gone, or the work is over without one
 	AnswerChoices  = "choices"
-	AnswerDone     = "done" // the bot answered in the room
-	AnswerForm     = "form" // Form is to be filled in
+	AnswerDone     = "done"   // the bot answered in the room
+	AnswerForm     = "form"   // Form is to be filled in
+	AnswerFailed   = "failed" // the bot could not be reached, or what it said was no answer
 )
 
 // Answer is what the person who used a command is told.
@@ -636,7 +645,7 @@ func (s *Service) AnswerFromPeer(ctx context.Context, home string, interactionID
 		return err
 	}
 	switch a.Kind {
-	case AnswerDeferred, AnswerDelete, AnswerDone:
+	case AnswerDeferred, AnswerDelete, AnswerDone, AnswerFailed:
 	case AnswerMessage, AnswerUpdate:
 		if a.Message == nil || a.Message.SenderID != i.BotID || a.Message.RoomID != i.RoomID {
 			return ErrInvalidAnswer

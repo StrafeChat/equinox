@@ -42,6 +42,9 @@ type Config struct {
 	Webhooks   WebhooksConfig
 	// Connections is the profile connections (internal/modules/connections).
 	Connections ConnectionsConfig
+	// BotEndpointsAllowPrivate lets a bot be reached at http and non-public addresses
+	// (internal/modules/endpoints): development only.
+	BotEndpointsAllowPrivate bool
 	// SSO is sign-in through the operator's own OpenID Connect provider
 	// (internal/modules/sso). Off unless SSO_MODE says otherwise.
 	SSO SSOConfig
@@ -789,6 +792,7 @@ func Load() (*Config, error) {
 	cfg.Media = loadMediaProxyConfig()
 	cfg.Webhooks = loadWebhooksConfig(cfg.Mail.InstanceName)
 	cfg.Connections = loadConnectionsConfig(cfg.App.WebURL, cfg.Federation.PublicURL)
+	cfg.BotEndpointsAllowPrivate = getEnvBool("BOT_ENDPOINTS_ALLOW_PRIVATE", false)
 	cfg.SSO = loadSSOConfig()
 
 	// The body limit has to fit the largest attachment plus multipart overhead, or uploads
