@@ -164,6 +164,9 @@ func (s *Service) check(ctx context.Context, u *Use, roomID, botID int64, comman
 		return nil, ErrUnknownCommand
 	}
 	u.Command = &list[i]
+	if !u.Command.fits(room) {
+		return nil, ErrEncrypted
+	}
 	if id.Format(u.Command.Version) != version {
 		s.forgetRemote(ctx, botID)
 		return nil, ErrChanged
@@ -288,6 +291,7 @@ func (s *Service) event(ctx context.Context, bot *auth.User, u *Use) (map[string
 		out, err := s.envelope(ctx, bot, u, app.ID, data)
 		if err == nil && message != nil {
 			out["message"] = message
+			err = s.msgs.HideFromBot(ctx, bot, u.Room.ID, message)
 		}
 		return out, err
 	}
@@ -682,11 +686,9 @@ func choiceType(text bool) int {
 
 func (i *Interaction) over() bool { return time.Since(i.CreatedAt) > Lifetime }
 
-// metadata is the command an answer says was used, nil for an answer to a press.
+// metadata is what an answer is to: the command used, which the message then names, or a press
+// (type 0), which it does not.
 func (i *Interaction) metadata() *messages.Interaction {
-	if i.CommandType == 0 {
-		return nil
-	}
 	return &messages.Interaction{ID: i.ID, Type: i.CommandType, Name: i.CommandName, UserID: i.UserID, Ticket: i.Ticket}
 }
 
@@ -858,6 +860,9 @@ func (s *Service) first(ctx context.Context, i *Interaction, from int, ephemeral
 
 func (s *Service) answerJSON(ctx context.Context, m *messages.Message, ephemeral bool) map[string]any {
 	out := s.msgs.MessageJSON(ctx, m, nil)
+	if err := s.msgs.HideFromBot(ctx, &auth.User{ID: m.SenderID, Bot: true}, m.RoomID, out); err != nil {
+		delete(out, "referenced_message") // the rest is the bot's own
+	}
 	if ephemeral {
 		out["ephemeral"] = true
 	}

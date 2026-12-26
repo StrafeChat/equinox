@@ -36,8 +36,11 @@ const (
 	// FlagWithheld: written by a bot of another instance that this one's administrators
 	// blocked, and shown without its content. Never stored and never taken from a peer.
 	FlagWithheld = 1 << 20
+	// FlagAnswer: a bot's answer to an interaction, the one message an end-to-end encrypted
+	// room keeps in the clear (answer.go). Set by the server only, and not shown to clients.
+	FlagAnswer = 1 << 21
 	// storedFlags are the flags a message may carry; anything else on the wire is dropped.
-	storedFlags = FlagPublished | FlagIsCrosspost | FlagHasSnapshot
+	storedFlags = FlagPublished | FlagIsCrosspost | FlagHasSnapshot | FlagAnswer
 )
 
 // Reference types (Discord's message_reference.type).
@@ -288,7 +291,8 @@ func (s *Service) buildForward(ctx context.Context, userID int64, ref *Reference
 	if err != nil {
 		return nil, nil, err
 	}
-	if !roomE2EEOff(src) {
+	// A bot's answer there is in the clear, for people (answer.go).
+	if !inClear(src, m) || (!roomE2EEOff(src) && s.requireBot(ctx, userID) == nil) {
 		return nil, nil, ErrForwardFromEncrypted
 	}
 	if m.SystemType != "" || m.Ciphertext != "" {
@@ -378,7 +382,7 @@ func referenceJSON(r *Reference) map[string]interface{} {
 // addReferenceFields puts flags, message_reference and message_snapshots on a serialized
 // message. A snapshot's embed images go through this instance's proxy, as a message's do.
 func (s *Service) addReferenceFields(out map[string]interface{}, m *Message) {
-	if f := m.Flags & (storedFlags | FlagWithheld); f != 0 {
+	if f := m.Flags & (storedFlags&^FlagAnswer | FlagWithheld); f != 0 {
 		out["flags"] = f
 	}
 	if r := m.Reference(); r != nil {
@@ -400,7 +404,7 @@ func (s *Service) addReferenceFields(out map[string]interface{}, m *Message) {
 		"embeds":           embeds,
 		"timestamp":        snap.CreatedAt,
 		"edited_timestamp": snap.EditedAt,
-		"flags":            CleanFlags(snap.Flags),
+		"flags":            CleanFlags(snap.Flags) &^ FlagAnswer,
 	}
 	if snap.Attachments == nil {
 		msg["attachments"] = []Attachment{}

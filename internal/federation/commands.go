@@ -125,7 +125,8 @@ func commandTicketPayload(room RoomRef, bot, user, name string, kind int, expire
 	return []byte(strings.Join([]string{commandTicketPrefix, room.OriginDomain, room.OriginRoomID, bot, user, strconv.Itoa(kind), name, strconv.FormatInt(expires, 10)}, "\n"))
 }
 
-// commandTicket is this instance's word that its user used a command of the bot in the room.
+// commandTicket is this instance's word that its user used a command of the bot in the room; kind
+// 0, without a name, that they pressed something of it.
 func (s *Signer) commandTicket(room RoomRef, bot, user, name string, kind int, now time.Time) string {
 	exp := now.Add(commands.Lifetime + time.Minute).Unix()
 	return strconv.FormatInt(exp, 10) + "." + s.Sign(commandTicketPayload(room, bot, user, name, kind, exp))
@@ -291,9 +292,11 @@ func (s *Service) remotePress(ctx context.Context, bot *auth.User, u *commands.U
 	if p.MessageID != 0 {
 		w.Message = s.usedOn(ctx, u, req.Room, p.MessageID)
 	}
+	name, kind := "", 0
 	if o := u.Opened; o != nil && o.CommandType != 0 {
-		req.Ticket = s.signer.commandTicket(req.Room, req.Bot, req.User, o.CommandName, o.CommandType, time.Now())
+		name, kind = o.CommandName, o.CommandType
 	}
+	req.Ticket = s.signer.commandTicket(req.Room, req.Bot, req.User, name, kind, time.Now())
 	req.Press = w
 	return s.sendInteraction(ctx, bot, req)
 }
@@ -595,7 +598,7 @@ func (h *Handler) InteractionReply(c fiber.Ctx) error {
 		if err != nil {
 			return nil, err
 		}
-		if a.Message, err = s.messageFromEvent(ctx, requester, sc, *body.Message); err != nil {
+		if a.Message, err = s.readMessage(ctx, requester, sc, *body.Message, true); err != nil {
 			return nil, err
 		}
 		if a.Message.Flags&messages.FlagWithheld != 0 {
@@ -625,7 +628,7 @@ func (s *Service) interactionWire(ctx context.Context, in *messages.Interaction)
 
 // interactionFromWire reads what a message answers; whether to believe it is the caller's.
 func (s *Service) interactionFromWire(ctx context.Context, w *InteractionWire) *messages.Interaction {
-	if w == nil || !commands.NameLen(w.Name) || w.Type < commands.TypeSlash || w.Type > commands.TypeMessage {
+	if w == nil || w.Type < 0 || w.Type > commands.TypeMessage || (w.Type == 0) != (w.Name == "") || (w.Type != 0 && !commands.NameLen(w.Name)) {
 		return nil
 	}
 	iid, err := id.Parse(w.ID)
@@ -653,8 +656,8 @@ func (s *Service) relayedInteraction(ctx context.Context, from string, sc *roomS
 }
 
 // vouchedInteraction is the command a bot of requester answers in a room hosted here, when the
-// person's instance vouches that they used it: by being requester, or by its ticket. Otherwise
-// the message goes without.
+// person's instance vouches that they used it: by being requester, or by its ticket. A ticket for
+// a press alone leaves the command out; without a good one the message answers nothing.
 func (s *Service) vouchedInteraction(ctx context.Context, requester string, room RoomRef, bot *auth.User, w *InteractionWire) *messages.Interaction {
 	if w == nil || !bot.Bot {
 		return nil
@@ -672,7 +675,14 @@ func (s *Service) vouchedInteraction(ctx context.Context, requester string, room
 			}
 			key = info.PublicKey
 		}
-		if !validCommandTicket(w.Ticket, key, room, s.FIDOf(bot), w.User, w.Name, w.Type, time.Now()) {
+		valid := func(name string, kind int) bool {
+			return validCommandTicket(w.Ticket, key, room, s.FIDOf(bot), w.User, name, kind, time.Now())
+		}
+		if !valid(w.Name, w.Type) && valid("", 0) {
+			press := *w
+			press.Name, press.Type = "", 0
+			w = &press
+		} else if !valid(w.Name, w.Type) {
 			logger.Warn("federation", "%s sent an answer to a command its user's instance did not vouch for", requester)
 			return nil
 		}

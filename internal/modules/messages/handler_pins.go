@@ -57,12 +57,19 @@ func (h *Handler) ListPins(c fiber.Ctx) error {
 		return pinError(c, err, roomID, "missing permission to read this channel")
 	}
 	items := make([]fiber.Map, 0, len(pins))
+	rows := make([]map[string]interface{}, len(pins))
+	for i := range pins {
+		rows[i] = h.svc.MessageJSON(c.Context(), &pins[i].Message, pins[i].Reactions)
+	}
+	if err := h.svc.HideFromBot(c.Context(), user, roomID, rows...); err != nil {
+		return pinError(c, err, roomID, "")
+	}
 	for i := range pins {
 		p := &pins[i]
 		items = append(items, fiber.Map{
 			"pinned_at": p.PinnedAt.UTC(),
 			"pinned_by": id.Format(p.PinnedBy),
-			"message":   h.svc.MessageJSON(c.Context(), &p.Message, p.Reactions),
+			"message":   rows[i],
 		})
 	}
 	return c.JSON(fiber.Map{"items": items, "has_more": false})

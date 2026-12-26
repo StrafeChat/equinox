@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/StrafeChat/equinox/internal/modules/rooms"
 )
 
 // Components are what a bot lets people press on its messages (Discord's model): rows of
@@ -58,7 +56,6 @@ var (
 	// ErrInvalidComponent is what a *ComponentError matches with errors.Is.
 	ErrInvalidComponent     = errors.New("invalid component")
 	ErrComponentsForBots    = errors.New("components are for bots")
-	ErrComponentsEncrypted  = errors.New("components cannot be sent in an end-to-end encrypted room")
 	errComponentsWrongShape = &ComponentError{Path: "components", Reason: "must be an array of rows"}
 )
 
@@ -414,9 +411,6 @@ func encodeComponents(list []Component) string {
 	}
 	return string(b)
 }
-
-// ComponentsAllowedIn says whether a room can carry components: only one the server can read.
-func ComponentsAllowedIn(room *rooms.Room) bool { return EmbedsAllowedIn(room) }
 
 // ComponentEmojis is every emoji the components use, in a reaction's form.
 func ComponentEmojis(list []Component) []string {

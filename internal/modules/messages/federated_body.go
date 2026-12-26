@@ -8,12 +8,19 @@ import (
 )
 
 // ValidateFederatedBody runs before translating a peer's text and again against the
-// local room before writing. History reads can serve a message without writing it.
-func ValidateFederatedBody(room *rooms.Room, plaintext, ciphertext, systemType string) error {
+// local room before writing. History reads can serve a message without writing it. clear says it
+// is a bot's, of the kind an encrypted room keeps as plaintext (answer.go).
+func ValidateFederatedBody(room *rooms.Room, plaintext, ciphertext, systemType string, clear bool) error {
 	if room == nil {
 		return ErrRoomNotFound
 	}
-	if strayBody(room, plaintext, ciphertext) {
+	if clear && room.SpaceID != nil && systemType == "" {
+		if ciphertext != "" {
+			return ErrInvalidInput
+		}
+		return nil
+	}
+	if strayBody(roomE2EEOff(room), plaintext, ciphertext) {
 		return ErrInvalidInput
 	}
 	if roomE2EEOff(room) {
@@ -51,13 +58,19 @@ func ValidateFederatedBody(room *rooms.Room, plaintext, ciphertext, systemType s
 
 // ValidateFederatedMessage also checks the metadata that travels outside the body.
 func ValidateFederatedMessage(room *rooms.Room, m *Message) error {
-	if err := ValidateFederatedBody(room, m.Plaintext, m.Ciphertext, m.SystemType); err != nil {
+	if err := ValidateFederatedBody(room, m.Plaintext, m.Ciphertext, m.SystemType, m.IsAnswer()); err != nil {
 		return err
 	}
 	if roomE2EEOff(room) {
 		return nil
 	}
 	files := m.Attachments()
+	if m.IsAnswer() {
+		if m.SenderID == 0 || len(files) != 0 || m.SystemPayload != "" || m.SnapshotJSON != "" || m.MasqueradeJSON != "" {
+			return ErrInvalidInput
+		}
+		return nil
+	}
 	if m.SystemType != "" {
 		if m.SenderID != 0 || len(files) != 0 || m.MentionEveryone || len(m.Mentions)+len(m.MentionRoles) != 0 {
 			return ErrInvalidInput

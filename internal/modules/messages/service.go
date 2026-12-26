@@ -346,9 +346,9 @@ func (s *Service) roomScope(ctx context.Context, room *rooms.Room, roomID int64)
 		}
 	}
 	if room == nil {
-		return stargate.InRoom(nil, roomID)
+		return stargate.InRoom(nil, roomID).HidingText(true)
 	}
-	return stargate.InRoom(room.SpaceID, roomID)
+	return stargate.InRoom(room.SpaceID, roomID).HidingText(!roomE2EEOff(room))
 }
 
 // CreateFederated stores a message relayed by another instance. `m` arrives with a local
@@ -445,12 +445,22 @@ func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, cipher
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateFederatedBody(room, plaintext, ciphertext, ""); err != nil {
+	flags := 0
+	if !roomE2EEOff(room) && ciphertext == "" {
+		if m, err := s.repo.GetByID(ctx, roomID, msgID); err != nil {
+			return nil, err
+		} else if m == nil {
+			return nil, ErrMessageNotFound
+		} else if s.ClearEdit(ctx, room, m) {
+			flags = FlagAnswer
+		}
+	}
+	if err := ValidateFederatedBody(room, plaintext, ciphertext, "", flags != 0); err != nil {
 		return nil, err
 	}
 	var stored *string
 	if embeds != nil {
-		m := &Message{}
+		m := &Message{Flags: flags}
 		m.SetEmbeds(*embeds)
 		if err := relayedEmbeds(room, m); err != nil {
 			return nil, err
@@ -459,7 +469,7 @@ func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, cipher
 	}
 	var storedComponents *string
 	if components != nil {
-		m := &Message{RoomID: roomID, Ciphertext: ciphertext}
+		m := &Message{RoomID: roomID, Ciphertext: ciphertext, Flags: flags}
 		m.SetComponents(*components)
 		if err := relayedComponents(room, m); err != nil {
 			return nil, err
@@ -492,7 +502,7 @@ func relayedEmbeds(room *rooms.Room, m *Message) error {
 	if err != nil {
 		return err
 	}
-	if !EmbedsAllowedIn(room) || m.Ciphertext != "" {
+	if m.Ciphertext != "" || !inClear(room, m) {
 		list = nil
 	}
 	m.SetEmbeds(list)
@@ -505,7 +515,7 @@ func relayedComponents(room *rooms.Room, m *Message) error {
 	if err != nil {
 		return err
 	}
-	if !ComponentsAllowedIn(room) {
+	if !inClear(room, m) {
 		list = nil
 	}
 	m.SetComponents(list)
@@ -755,17 +765,18 @@ func roomE2EEOff(room *rooms.Room) bool {
 // roomBody is the one body a room keeps: the ciphertext in an end-to-end encrypted room,
 // the plaintext otherwise. A write to a room hosted elsewhere forwards only that, as a local
 // write stores only that: a client that also sent the plaintext into an encrypted room must
-// not have it carried to another operator's server, which would never store it anyway.
-func roomBody(room *rooms.Room, plaintext, ciphertext string) (string, string) {
-	if roomE2EEOff(room) {
+// not have it carried to another operator's server, which would never store it anyway. clear is
+// whether the message is plaintext: the room's are, or it is a bot's answer (answer.go).
+func roomBody(clear bool, plaintext, ciphertext string) (string, string) {
+	if clear {
 		return plaintext, ""
 	}
 	return "", ciphertext
 }
 
 // strayBody reports whether a write carries a body its room does not keep (roomBody).
-func strayBody(room *rooms.Room, plaintext, ciphertext string) bool {
-	p, c := roomBody(room, plaintext, ciphertext)
+func strayBody(clear bool, plaintext, ciphertext string) bool {
+	p, c := roomBody(clear, plaintext, ciphertext)
 	return p != plaintext || c != ciphertext
 }
 
@@ -988,12 +999,20 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	if err != nil {
 		return nil, err
 	}
-	// The server would be writing plaintext into a room whose content it must not see.
-	if hasEmbeds && !roomE2EEOff(room) {
-		return nil, ErrEmbedsEncrypted
-	}
-	if hasComponents && !roomE2EEOff(room) {
-		return nil, ErrComponentsEncrypted
+	// clear: the message is plaintext. In an end-to-end encrypted room only a bot's answer to an
+	// interaction is (answer.go), and a bot, which has no keys, sends nothing else there.
+	clear := roomE2EEOff(room)
+	if !clear {
+		if in.Interaction != nil && room.SpaceID != nil {
+			if len(in.Attachments) > 0 || len(given) > 0 {
+				return nil, ErrAnswerFiles
+			}
+			clear = true
+		} else if err := s.requireBot(ctx, userID); err == nil {
+			return nil, ErrBotEncrypted
+		} else if !errors.Is(err, ErrEmbedsForBots) {
+			return nil, err
+		}
 	}
 	if snap != nil {
 		if err := forwardRoomOK(room); err != nil {
@@ -1008,13 +1027,13 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// the attachment metadata itself lives inside it.
 	timing.Mark(ctx, "msg_pm_checks")
 	attachments := given
-	if given != nil && !roomE2EEOff(room) {
+	if given != nil && !clear {
 		if err := validateEncryptedFiles(given); err != nil {
 			return nil, err
 		}
 	}
 	if attachments == nil {
-		attachments, err = s.claimAttachments(ctx, userID, roomID, in.Attachments, !roomE2EEOff(room))
+		attachments, err = s.claimAttachments(ctx, userID, roomID, in.Attachments, !clear)
 		if err != nil {
 			return nil, err
 		}
@@ -1037,14 +1056,14 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		// checks (slowmode, @everyone, bans) and tells every instance, this one included. It
 		// gets the embeds in their stored form: an attachment:// means nothing over there.
 		fwd := in
-		if hasEmbeds || hasComponents || snap != nil || strayBody(room, in.Plaintext, in.Ciphertext) {
+		if hasEmbeds || hasComponents || snap != nil || strayBody(clear, in.Plaintext, in.Ciphertext) {
 			cp := *in
 			if hasEmbeds {
 				cp.Embeds = EmbedList{Set: true, List: embeds}
 			}
 			cp.Components = ComponentList{Set: hasComponents, List: components}
 			cp.Snapshot, cp.Reference = snap, fref
-			cp.Plaintext, cp.Ciphertext = roomBody(room, in.Plaintext, in.Ciphertext)
+			cp.Plaintext, cp.Ciphertext = roomBody(clear, in.Plaintext, in.Ciphertext)
 			fwd = &cp
 		}
 		m, err := s.federator.CreateRemote(ctx, origin, room, userID, fwd, attachments)
@@ -1067,9 +1086,8 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		return nil, err
 	}
 	participants = s.spaceParticipants(ctx, room, participants)
-	e2eeOff := roomE2EEOff(room)
 	var ciphertext, plaintext string
-	if e2eeOff {
+	if clear {
 		plaintext = in.Plaintext
 		if plaintext == "" && len(attachments) == 0 && len(embeds) == 0 && snap == nil {
 			return nil, ErrInvalidInput
@@ -1086,7 +1104,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// plaintext, so the client's declaration is the only signal - trusted as-is.
 	var mentionUserIDs, mentionRoleIDs []int64
 	var mentionEveryone bool
-	if e2eeOff {
+	if clear {
 		mentionUserIDs, mentionRoleIDs, mentionEveryone = parseMentions(plaintext)
 	} else {
 		mentionUserIDs = parseIDStrings(in.Mentions)
@@ -1112,7 +1130,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		// A forward's words are held to the room's rules as if the sender had written them.
 		content = withEmbedsText(snap.Content, snap.Embeds)
 	}
-	if err := s.enforceAutomod(ctx, userID, room, policy, content, e2eeOff, mentionUserIDs, mentionRoleIDs); err != nil {
+	if err := s.enforceAutomod(ctx, userID, room, policy, content, clear, mentionUserIDs, mentionRoleIDs); err != nil {
 		return nil, err
 	}
 
@@ -1464,19 +1482,25 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	if err != nil {
 		return nil, err
 	}
-	if hasEmbeds && !roomE2EEOff(room) {
-		return nil, ErrEmbedsEncrypted
-	}
-	if len(components) > 0 && !roomE2EEOff(room) {
-		return nil, ErrComponentsEncrypted
+	// What a bot edits is in the clear, in an encrypted room of a space too (answer.go).
+	clear := roomE2EEOff(room)
+	if !clear {
+		if err := s.requireBot(ctx, userID); err == nil {
+			if room.SpaceID == nil {
+				return nil, ErrBotEncrypted
+			}
+			clear = true
+		} else if !errors.Is(err, ErrEmbedsForBots) {
+			return nil, err
+		}
 	}
 	if origin := s.remoteOrigin(ctx, room); origin != "" {
 		// The origin gets the embeds in their stored form. An attachment:// names one of the
 		// message's files, which the copy relayed here lists as the origin does.
 		fwd := in
-		if strayBody(room, in.Plaintext, in.Ciphertext) {
+		if strayBody(clear, in.Plaintext, in.Ciphertext) {
 			cp := *in
-			cp.Plaintext, cp.Ciphertext = roomBody(room, in.Plaintext, in.Ciphertext)
+			cp.Plaintext, cp.Ciphertext = roomBody(clear, in.Plaintext, in.Ciphertext)
 			fwd = &cp
 		}
 		if hasEmbeds {
@@ -1529,7 +1553,10 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	// message was effectively broken in any plaintext (non-E2EE) room.
 	var ciphertext, plaintext string
 	var stored, storedComponents *string
-	if roomE2EEOff(room) {
+	if clear && !s.ClearEdit(ctx, room, msg) {
+		return nil, ErrBotEncrypted
+	}
+	if clear {
 		plaintext = in.Plaintext
 		embeds := msg.Embeds()
 		if in.Embeds.Set {

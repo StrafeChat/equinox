@@ -518,7 +518,7 @@ func TestEmbedSendRefusals(t *testing.T) {
 	w = newEmbedWorld()
 	on := true
 	w.rooms.room.E2EEEnabled = &on
-	if err := send(w, embedBot, ok); !errors.Is(err, ErrEmbedsEncrypted) {
+	if err := send(w, embedBot, ok); !errors.Is(err, ErrBotEncrypted) {
 		t.Errorf("into an encrypted room: %v", err)
 	}
 	if err := send(newEmbedWorld(), embedBot, ok, Embed{Fields: []EmbedField{{Name: "n"}}}); embedPath(t, err) != "embeds[1].fields[0].value" {
@@ -790,7 +790,7 @@ func TestEmbedRefusalsReachTheClient(t *testing.T) {
 	if status, body, _ := HTTPError(ErrEmbedsForBots); status != http.StatusBadRequest || body["error"] != "embeds are for bots" {
 		t.Errorf("not a bot: %d %v", status, body)
 	}
-	if status, _, _ := HTTPError(ErrEmbedsEncrypted); status != http.StatusBadRequest {
+	if status, _, _ := HTTPError(ErrBotEncrypted); status != http.StatusConflict {
 		t.Errorf("encrypted room: %d", status)
 	}
 	if status, body, _ := HTTPError(ErrEmbedForbidden); status != http.StatusForbidden || body["error"] != "missing permission to embed links in this channel" {

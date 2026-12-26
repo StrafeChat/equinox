@@ -76,7 +76,7 @@ var (
 	ErrNotAllowed         = refusal(http.StatusForbidden, "command_not_allowed", "you may not use that command here")
 	ErrChanged            = refusal(http.StatusConflict, "command_changed", "that command was changed - try again")
 	ErrBotOffline         = refusal(http.StatusConflict, "bot_offline", "that bot is offline")
-	ErrEncrypted          = refusal(http.StatusConflict, "room_encrypted", "bots cannot read an end-to-end encrypted room, so commands do not work here")
+	ErrEncrypted          = refusal(http.StatusConflict, "room_encrypted", "this does not work in an end-to-end encrypted room: a bot may not read messages there")
 	ErrBots               = refusal(http.StatusForbidden, "bots_cannot_use_commands", "bots cannot use commands")
 	ErrUnknownInteraction = refusal(http.StatusNotFound, "unknown_interaction", "that interaction does not exist, or it is over")
 	ErrAlreadyAnswered    = refusal(http.StatusConflict, "already_answered", "that interaction was answered already")

@@ -20,7 +20,7 @@ type Reader interface {
 	IsMember(ctx context.Context, spaceID, userID int64) (bool, error)
 	Participants(ctx context.Context, roomID int64) ([]int64, error)
 	// Message is a message as the bot may read it, nil when it may not, when it is gone or when
-	// it is encrypted.
+	// its room is end-to-end encrypted by now.
 	Message(ctx context.Context, botID, roomID, messageID int64) (map[string]any, error)
 }
 
@@ -112,7 +112,7 @@ func concerns(p *stargate.Published, data map[string]any, botID int64) bool {
 	}
 	// A message sent on someone's own channel is one only they get to see.
 	secret, _ := data["ciphertext"].(string)
-	if p.UserID != 0 || data["sender_id"] == me || secret != "" || data["system_type"] != nil {
+	if p.UserID != 0 || p.Scope.BotsBlind || data["sender_id"] == me || secret != "" || data["system_type"] != nil {
 		return false
 	}
 	if p.Scope.SpaceID == 0 {

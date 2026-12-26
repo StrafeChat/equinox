@@ -142,4 +142,6 @@ type RedisEnvelope struct {
 	// Subscribe lists the "space" channels a server-originated event gives its recipients
 	// access to. The gateway's own business; never forwarded to clients.
 	Subscribe []string `json:"subscribe,omitempty"`
+	// BotsBlind: Data is a message, and a bot gets it without its text (Scope.BotsBlind).
+	BotsBlind bool `json:"bots_blind,omitempty"`
 }

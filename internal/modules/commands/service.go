@@ -36,6 +36,7 @@ type Messages interface {
 	Delete(ctx context.Context, userID, roomID, msgID int64) error
 	MessageJSON(ctx context.Context, m *messages.Message, reactions []messages.ReactionSummary) map[string]interface{}
 	UserObjects(ctx context.Context, ids []int64) map[int64]map[string]interface{}
+	HideFromBot(ctx context.Context, reader *auth.User, roomID int64, rows ...map[string]interface{}) error
 }
 
 // Spaces is what this module needs of the spaces service.
@@ -392,6 +393,11 @@ type BotCommands struct {
 	Commands []Command
 }
 
+// fits: a bot reads no message of an end-to-end encrypted room, so none is handed to it either.
+func (c *Command) fits(room *rooms.Room) bool {
+	return c.Type != TypeMessage || !messages.Encrypted(room)
+}
+
 // room is where a person wants to use a command, or what a bot's message offers (press).
 func (s *Service) room(ctx context.Context, userID, roomID int64, press bool) (*rooms.Room, []int64, error) {
 	room, participants, err := s.msgs.CheckCommandRoom(ctx, userID, roomID, press)
@@ -439,7 +445,7 @@ func (s *Service) Usable(ctx context.Context, user *auth.User, roomID int64) ([]
 			if err != nil {
 				return // unreachable: its commands come back with it
 			}
-			list = slices.DeleteFunc(list, func(c Command) bool { return !usable(&c, set, scope) })
+			list = slices.DeleteFunc(list, func(c Command) bool { return !c.fits(room) || !usable(&c, set, scope) })
 			sortCommands(list)
 			found[i] = BotCommands{Bot: bot, Commands: list}
 		})

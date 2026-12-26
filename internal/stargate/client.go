@@ -46,6 +46,7 @@ type Client struct {
 	conn      Conn
 	userID    int64
 	sessionID int64
+	bot       bool // set before the socket joins any channel
 	send      chan []byte
 	subs      map[string]struct{} // "space:123" or "user:456"
 	// scopes says what a subscribed "space" channel is (by channel id), for op 2 sends;

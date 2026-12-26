@@ -1446,9 +1446,10 @@ func (s *Service) EditRemote(ctx context.Context, origin string, room *rooms.Roo
 	var embeds *[]messages.Embed
 	var components *[]messages.Component
 	if reply.Ciphertext == "" {
-		rows := s.acceptComponents(room, user, reply.Ciphertext, reply.Components)
+		clear := user.Bot || !messages.Encrypted(room)
+		rows := s.acceptComponents(room, clear, user, reply.Ciphertext, reply.Components)
 		components = &rows
-		list := s.acceptEmbeds(ctx, room, user, false, reply.Ciphertext, reply.Embeds)
+		list := s.acceptEmbeds(ctx, room, clear, user, false, reply.Ciphertext, reply.Embeds)
 		embeds = &list
 	}
 	updated, err := s.msgSvc.EditFederated(ctx, room.ID, msgID, reply.Ciphertext, s.textFromWire(ctx, reply.Plaintext), embeds, components)

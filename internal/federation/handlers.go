@@ -379,6 +379,13 @@ func (h *Handler) senderAllowed(c fiber.Ctx, sc *roomScope, fid string) bool {
 // may be its sender is applyMessageEvent's question: a history page, a pin list or a search
 // hit keeps the messages of people who have since left.
 func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomScope, ev MessageEvent) (*messages.Message, error) {
+	return s.readMessage(ctx, from, sc, ev, ev.Flags&messages.FlagAnswer != 0 && sc.spaceID != 0 && sc.mapping != nil && from == sc.mapping.OriginDomain)
+}
+
+// readMessage is messageFromEvent. answer: from may say that it is a bot's answer to an
+// interaction, which an end-to-end encrypted room keeps in the clear (messages/answer.go).
+func (s *Service) readMessage(ctx context.Context, from string, sc *roomScope, ev MessageEvent, answer bool) (*messages.Message, error) {
+	answer = answer && ev.Sender != nil && ev.Webhook == nil && ev.Masquerade == nil && ev.SystemType == ""
 	originMsgID, err := id.Parse(ev.Message.OriginMessageID)
 	if err != nil {
 		return nil, ErrInvalidFID
@@ -388,7 +395,7 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 	if utf8.RuneCountInString(ev.Plaintext) > messages.MaxPlaintextRunes || len(ev.Ciphertext) > messages.MaxCiphertextBytes {
 		return nil, messages.ErrContentTooLong
 	}
-	if err := messages.ValidateFederatedBody(sc.room, ev.Plaintext, ev.Ciphertext, ev.SystemType); err != nil {
+	if err := messages.ValidateFederatedBody(sc.room, ev.Plaintext, ev.Ciphertext, ev.SystemType, answer); err != nil {
 		return nil, err
 	}
 	// The emoji the text uses are recorded before the text is read anywhere, so the first
@@ -434,6 +441,7 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 			return nil, err
 		}
 		msg.SenderID = sender.ID
+		answer = answer && sender.Bot
 		if ev.Masquerade != nil && ev.Masquerade.Kind == messages.MasqueradeBridge && ev.SystemType == "" {
 			// A bot relaying a bridged person: kept as the person only when the origin says so.
 			s.bridgeFromEvent(ctx, from, sc, ev, msg)
@@ -482,7 +490,7 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 	msg.SetAttachments(sanitizeAttachments(ev.Attachments))
 	// Flags, the reference and a forward's snapshot. A published copy's mark is the origin's
 	// to give (its follower webhook posted it); a forward needs a snapshot to be one.
-	msg.Flags = messages.CleanFlags(ev.Flags) &^ messages.FlagHasSnapshot
+	msg.Flags = messages.CleanFlags(ev.Flags) &^ (messages.FlagHasSnapshot | messages.FlagAnswer)
 	if ev.SystemType == "" {
 		msg.SetReference(s.referenceFromWire(ctx, ev.Reference))
 		if snap := s.snapshotFromWire(ctx, ev.Snapshot); snap != nil && ev.Ciphertext == "" {
@@ -492,10 +500,14 @@ func (s *Service) messageFromEvent(ctx context.Context, from string, sc *roomSco
 	}
 	// History is held to this as news is: a page is served, and kept, as it comes out of here.
 	if ev.SystemType == "" {
-		msg.SetEmbeds(s.acceptEmbeds(ctx, sc.room, sender, msg.IsWebhookMessage(), ev.Ciphertext, ev.Embeds))
 		msg.SetInteraction(s.relayedInteraction(ctx, from, sc, sender, ev.Interaction))
+		if msg.Flags &^= messages.FlagAnswer; answer {
+			msg.Flags |= messages.FlagAnswer
+		}
+		clear := answer || !messages.Encrypted(sc.room)
+		msg.SetEmbeds(s.acceptEmbeds(ctx, sc.room, clear, sender, msg.IsWebhookMessage(), ev.Ciphertext, ev.Embeds))
 		if !msg.IsWebhookMessage() {
-			msg.SetComponents(s.acceptComponents(sc.room, sender, ev.Ciphertext, ev.Components))
+			msg.SetComponents(s.acceptComponents(sc.room, clear, sender, ev.Ciphertext, ev.Components))
 		}
 	}
 	if err := messages.ValidateFederatedMessage(sc.room, msg); err != nil {
@@ -862,9 +874,17 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 	if msgID == 0 {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
 	}
+	clear := !messages.Encrypted(sc.room)
+	if !clear && body.Ciphertext == "" {
+		m, err := h.svc.msgRepo.GetByID(c.Context(), sc.room.ID, msgID)
+		if err != nil {
+			return fail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
+		}
+		clear = h.svc.msgSvc.ClearEdit(c.Context(), sc.room, m)
+	}
 	// Flag-only relays carry no edit to the body.
 	if body.Ciphertext != "" || body.Plaintext != "" || body.Embeds != nil || body.Components != nil {
-		if err := messages.ValidateFederatedBody(sc.room, body.Plaintext, body.Ciphertext, ""); err != nil {
+		if err := messages.ValidateFederatedBody(sc.room, body.Plaintext, body.Ciphertext, "", clear); err != nil {
 			return fail(c, err, nil)
 		}
 	}
@@ -889,7 +909,7 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 				}
 			}
 		}
-		list := h.svc.acceptEmbeds(c.Context(), sc.room, sender, webhook, body.Ciphertext, *body.Embeds)
+		list := h.svc.acceptEmbeds(c.Context(), sc.room, clear, sender, webhook, body.Ciphertext, *body.Embeds)
 		embeds = &list
 	}
 	var components *[]messages.Component
@@ -900,7 +920,7 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 				sender, _ = h.svc.users.GetByID(c.Context(), m.SenderID)
 			}
 		}
-		list := h.svc.acceptComponents(sc.room, sender, body.Ciphertext, *body.Components)
+		list := h.svc.acceptComponents(sc.room, clear, sender, body.Ciphertext, *body.Components)
 		components = &list
 	}
 	if body.Ciphertext != "" || body.Plaintext != "" || embeds != nil || components != nil {
