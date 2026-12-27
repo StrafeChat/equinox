@@ -2,9 +2,9 @@ package routes
 
 import (
 	"context"
-	"github.com/StrafeChat/equinox/internal/logger"
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/middleware"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
@@ -83,11 +83,12 @@ func SetupSpacesRoutes(d Deps) {
 	spaceSvc.StartEventWorker(context.Background(), inst.Notify)
 	spaceHandler := spaces.NewHandler(spaceSvc, d.Config)
 
-	// Public: invite preview and the server widget (no auth)
-	d.App.Get("/spaces/invites/:code", spaceHandler.InvitePreview)
+	// Both public invite formats do the same lookup. Share one address limit.
+	preview := sharedLimiter("invite_preview", 60, time.Minute, clientKey)
+	d.App.Get("/spaces/invites/:code", preview, spaceHandler.InvitePreview)
 	// The same, as <meta> tags the web client's nginx puts in the /invite/:code page.
-	d.App.Get("/link-preview/invite/:code", spaceHandler.InviteLinkPreview)
-	d.App.Get("/spaces/:id/widget.json", spaceHandler.Widget)
+	d.App.Get("/link-preview/invite/:code", preview, spaceHandler.InviteLinkPreview)
+	d.App.Get("/spaces/:id/widget.json", ipLimiter(60, time.Minute), spaceHandler.Widget)
 
 	r := d.App.Group("/spaces", requireAuth)
 	// Previewing a Discord template makes the instance ask discord.com for it. Registered

@@ -578,3 +578,11 @@ func (w *visWorld) sentTo(eventType string, roomID int64) (users []int64, spaceW
 func i64s(v ...int64) []int64 { return v }
 
 func boolp(v bool) *bool { return &v }
+
+func (r *visRepo) ListMembersPage(ctx context.Context, spaceID, after int64, limit int) ([]SpaceMember, error) {
+	rows, err := r.ListMembers(ctx, spaceID)
+	for len(rows) > 0 && rows[0].UserID <= after {
+		rows = rows[1:]
+	}
+	return rows[:min(limit, len(rows))], err
+}
