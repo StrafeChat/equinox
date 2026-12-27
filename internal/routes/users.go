@@ -113,18 +113,19 @@ func SetupUsersRoutes(d Deps) {
 
 	// /users/@me/2fa - TOTP, passkeys, recovery codes.
 	//
-	// The endpoints that take the account password (disable, remove a passkey, regenerate
-	// codes) re-verify it with bcrypt, which makes them an online password-guessing
-	// surface for anyone holding a stolen session - requireAuth alone put no ceiling on
-	// that. Same budget as the login-time MFA routes; enable gets it too, since it accepts
-	// a six-digit code.
+	// Every endpoint that starts a change takes the account password (set up an app, add or
+	// remove a passkey, disable, regenerate codes) and re-verifies it with bcrypt, which makes
+	// them an online password-guessing surface for anyone holding a stolen session -
+	// requireAuth alone put no ceiling on that. Same budget as the login-time MFA routes;
+	// enable gets it too, since it accepts a six-digit code. Wrong passwords also count
+	// against the account itself (confirmPassword).
 	twoFactorLimiter := limiter.New(limiter.Config{
 		KeyGenerator: clientKey,
 		Max:          10,
 		Expiration:   time.Minute,
 	})
 	me.Get("/2fa", authHandler.TwoFactorStatus)
-	me.Post("/2fa/totp/setup", authHandler.SetupTOTP)
+	me.Post("/2fa/totp/setup", twoFactorLimiter, authHandler.SetupTOTP)
 	me.Post("/2fa/totp/enable", twoFactorLimiter, authHandler.EnableTOTP)
 	me.Post("/2fa/totp/disable", twoFactorLimiter, authHandler.DisableTOTP)
 	me.Post("/2fa/webauthn/register/begin", passkeyRegistrationLimiter("begin"), authHandler.BeginWebAuthnRegistration)

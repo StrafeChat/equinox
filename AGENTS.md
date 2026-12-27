@@ -159,6 +159,14 @@ Go identifiers, error strings, docs:
   (`/users/@me/email*`, `auth/service_email_change.go`) needs a person's session, the
   password and the second factor (TOTP or a recovery code), waits for a link opened from
   that same session when mail is on, and revokes no sessions.
+- **Every change to a second factor starts with the password, adding one included.** A session
+  alone must not be able to put a lock on an account its owner has no key to. `SetupTOTP`,
+  `BeginWebAuthnRegistration`, `DisableTOTP`, `DeleteWebAuthnCredential` and
+  `RegenerateRecoveryCodes` all go through `confirmPassword` (`auth/service_2fa.go`), whose wrong
+  guesses count against the account's hourly step-up budget and which a right password does not
+  refill. What finishes an enrollment accepts only one that was started that way: the passkey
+  ceremony, or the 15-minute mark `startTOTPSetup` leaves for the exact pending secret. A new way
+  to add a factor goes through the same check.
 - **Account deletion (`instance/account_delete.go`) and identity by id.** An instance
   administrator deletes a local account or bot (`GET /instance/users/:id/deletion-preview`,
   then `DELETE /instance/users/:id` with the exact username): access is cut first (sessions,

@@ -16,7 +16,7 @@ func TestPasskeyRegistration(t *testing.T) {
 			ctx := context.Background()
 			s, users := ssoTestService(t, "off")
 			const uid = 101
-			users.add(&User{ID: uid, Username: "tester", DisplayName: "Tester"})
+			addPasswordUser(t, users, uid, "tester@example.org", "test password")
 			if backend == "Redis" {
 				s.redis, _ = redistest.New()
 				defer s.redis.Close()
@@ -29,7 +29,7 @@ func TestPasskeyRegistration(t *testing.T) {
 				t.Fatal(err)
 			}
 			begin := func() error {
-				_, err := s.BeginWebAuthnRegistration(ctx, uid)
+				_, err := s.BeginWebAuthnRegistration(ctx, uid, "test password")
 				return err
 			}
 			finish := func() error {

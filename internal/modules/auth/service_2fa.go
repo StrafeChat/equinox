@@ -29,12 +29,14 @@ var (
 	ErrInvalidWebAuthnResponse = errors.New("passkey verification failed")
 
 	// Settings-time errors.
-	ErrPasskeyLimit               = errors.New("passkey limit reached")
-	ErrFactorChangeBusy           = errors.New("another two-factor settings change is in progress")
+	ErrPasskeyLimit     = errors.New("passkey limit reached")
+	ErrFactorChangeBusy = errors.New("another two-factor settings change is in progress")
+	// Worded for the person: an app from before this check shows it as it is.
+	ErrFactorPasswordRequired     = errors.New("your password is needed to change two-factor authentication - update the app if it does not ask for it")
 	ErrNoSecondFactor             = errors.New("enable a second factor before generating recovery codes")
 	ErrTOTPAlreadyEnabled         = errors.New("authenticator app is already enabled")
 	ErrTOTPNotEnabled             = errors.New("authenticator app is not enabled")
-	ErrTOTPNotSetUp               = errors.New("call totp/setup before totp/enable")
+	ErrTOTPNotSetUp               = errors.New("this setup was not started or has expired - start it again")
 	ErrWebAuthnNotConfigured      = errors.New("passkeys are not configured on this instance")
 	ErrWebAuthnCredentialNotFound = errors.New("passkey not found")
 )
@@ -43,6 +45,10 @@ const (
 	mfaPendingTTL  = 5 * time.Minute
 	mfaCeremonyTTL = 2 * time.Minute
 	mfaMaxAttempts = 5
+
+	// How long a started authenticator setup can still be finished: long enough to install an
+	// app and scan the code.
+	totpSetupTTL = 15 * time.Minute
 
 	// totpStepSeconds mirrors totpValidateOpts().Period.
 	totpStepSeconds = 30
@@ -71,10 +77,14 @@ type TwoFactorService interface {
 	FinishWebAuthnLogin(ctx context.Context, mfaToken string, body []byte, ip, userAgent string) (*User, string, error)
 
 	TwoFactorStatus(ctx context.Context, userID int64) (*TwoFactorStatus, error)
-	SetupTOTP(ctx context.Context, userID int64) (secret string, otpauthURL string, err error)
+	// Adding a factor needs the account password, like removing one: a session alone must not
+	// be able to put a lock on the account that its owner has no key to. It is asked for where
+	// an enrollment starts (SetupTOTP, BeginWebAuthnRegistration); what finishes one only
+	// accepts an enrollment that was started that way, a few minutes ago.
+	SetupTOTP(ctx context.Context, userID int64, password string) (secret string, otpauthURL string, err error)
 	EnableTOTP(ctx context.Context, userID int64, code string) (recoveryCodes []string, err error)
 	DisableTOTP(ctx context.Context, userID int64, password string) error
-	BeginWebAuthnRegistration(ctx context.Context, userID int64) (*protocol.CredentialCreation, error)
+	BeginWebAuthnRegistration(ctx context.Context, userID int64, password string) (*protocol.CredentialCreation, error)
 	FinishWebAuthnRegistration(ctx context.Context, userID int64, name string, body []byte) (recoveryCodes []string, err error)
 	DeleteWebAuthnCredential(ctx context.Context, userID int64, credentialID, password string) error
 	RegenerateRecoveryCodes(ctx context.Context, userID int64, password string) ([]string, error)
@@ -92,6 +102,9 @@ func (s *service) mfaAttemptsKey(token string) string {
 }
 func (s *service) mfaCeremonyKey(token string) string {
 	return s.redisPrefix + "mfa:ceremony:" + mfaTokenHash(token)
+}
+func (s *service) totpSetupKey(userID int64) string {
+	return s.redisPrefix + "mfa:totp:setup:" + fmt.Sprint(userID)
 }
 func (s *service) webauthnRegKey(userID int64) string {
 	return s.redisPrefix + "webauthn:reg:" + fmt.Sprint(userID)
@@ -455,7 +468,52 @@ func (s *service) TwoFactorStatus(ctx context.Context, userID int64) (*TwoFactor
 	return &TwoFactorStatus{TOTPEnabled: enabled, WebAuthnCredentials: views, RecoveryCodesRemaining: remaining}, nil
 }
 
-func (s *service) SetupTOTP(ctx context.Context, userID int64) (string, string, error) {
+// startTOTPSetup remembers that secretCipher is what the password was just given for, and
+// totpSetupStarted asks whether it still is. The pending secret in the users row says neither
+// who asked for it nor when, so on its own it would let a secret planted before the password
+// was required - or one left lying for months - be switched on by a session alone.
+func (s *service) startTOTPSetup(ctx context.Context, userID int64, secretCipher string) error {
+	mark := mfaTokenHash(secretCipher)
+	if st := s.ephemeral(); st != nil {
+		return st.Put(ctx, authNSMTOTPSetup, fmt.Sprint(userID), []byte(mark), totpSetupTTL)
+	}
+	return s.redis.Set(ctx, s.totpSetupKey(userID), mark, totpSetupTTL).Err()
+}
+
+func (s *service) totpSetupStarted(ctx context.Context, userID int64, secretCipher string) (bool, error) {
+	var mark []byte
+	if st := s.ephemeral(); st != nil {
+		b, ok, err := st.Get(ctx, authNSMTOTPSetup, fmt.Sprint(userID))
+		if err != nil || !ok {
+			return false, err
+		}
+		mark = b
+	} else {
+		b, err := s.redis.Get(ctx, s.totpSetupKey(userID)).Bytes()
+		if errors.Is(err, redis.Nil) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		mark = b
+	}
+	return string(mark) == mfaTokenHash(secretCipher), nil
+}
+
+func (s *service) endTOTPSetup(ctx context.Context, userID int64) {
+	if st := s.ephemeral(); st != nil {
+		_ = st.Del(ctx, authNSMTOTPSetup, fmt.Sprint(userID))
+		return
+	}
+	_ = s.redis.Del(ctx, s.totpSetupKey(userID)).Err()
+}
+
+func (s *service) SetupTOTP(ctx context.Context, userID int64, password string) (string, string, error) {
+	u, err := s.confirmPassword(ctx, userID, password)
+	if err != nil {
+		return "", "", err
+	}
 	ctx, release, err := s.tfrepo.BeginFactorChange(ctx, userID)
 	if err != nil {
 		return "", "", err
@@ -467,13 +525,6 @@ func (s *service) SetupTOTP(ctx context.Context, userID int64) (string, string, 
 	}
 	if enabled {
 		return "", "", ErrTOTPAlreadyEnabled
-	}
-	u, err := s.repo.GetByID(ctx, userID)
-	if err != nil {
-		return "", "", err
-	}
-	if u == nil {
-		return "", "", ErrInvalidCredentials
 	}
 	key, err := totp.Generate(totp.GenerateOpts{
 		Issuer:      "StrafeChat",
@@ -489,6 +540,9 @@ func (s *service) SetupTOTP(ctx context.Context, userID int64) (string, string, 
 	// Not enabled yet - EnableTOTP flips the flag once the user proves they can generate a
 	// matching code. Calling setup again before that simply replaces this pending secret.
 	if err := s.repo.SetTOTP(ctx, userID, enc, false); err != nil {
+		return "", "", err
+	}
+	if err := s.startTOTPSetup(ctx, userID, enc); err != nil {
 		return "", "", err
 	}
 	return key.Secret(), key.URL(), nil
@@ -510,6 +564,11 @@ func (s *service) EnableTOTP(ctx context.Context, userID int64, code string) ([]
 	if secretCipher == "" {
 		return nil, ErrTOTPNotSetUp
 	}
+	if started, err := s.totpSetupStarted(ctx, userID, secretCipher); err != nil {
+		return nil, err
+	} else if !started {
+		return nil, ErrTOTPNotSetUp
+	}
 	secret, err := decryptTOTPSecret(s.cfg.TwoFactor.TOTPEncryptionKey, secretCipher)
 	if err != nil {
 		return nil, err
@@ -524,18 +583,12 @@ func (s *service) EnableTOTP(ctx context.Context, userID int64, code string) ([]
 	if err := s.repo.SetTOTP(ctx, userID, secretCipher, true); err != nil {
 		return nil, err
 	}
+	s.endTOTPSetup(ctx, userID)
 	return codes, nil
 }
 
 func (s *service) DisableTOTP(ctx context.Context, userID int64, password string) error {
-	u, err := s.repo.GetByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if u == nil {
-		return ErrInvalidCredentials
-	}
-	if err := s.verifyPassword(ctx, u, password); err != nil {
+	if _, err := s.confirmPassword(ctx, userID, password); err != nil {
 		return err
 	}
 	ctx, release, err := s.tfrepo.BeginFactorChange(ctx, userID)
@@ -573,16 +626,13 @@ func (s *service) registrationRows(ctx context.Context, userID int64) ([]WebAuth
 	return rows, nil
 }
 
-func (s *service) BeginWebAuthnRegistration(ctx context.Context, userID int64) (*protocol.CredentialCreation, error) {
+func (s *service) BeginWebAuthnRegistration(ctx context.Context, userID int64, password string) (*protocol.CredentialCreation, error) {
 	if s.webauthn == nil {
 		return nil, ErrWebAuthnNotConfigured
 	}
-	u, err := s.repo.GetByID(ctx, userID)
+	u, err := s.confirmPassword(ctx, userID, password)
 	if err != nil {
 		return nil, err
-	}
-	if u == nil {
-		return nil, ErrInvalidCredentials
 	}
 	rows, err := s.registrationRows(ctx, userID)
 	if err != nil {
@@ -678,14 +728,7 @@ func (s *service) FinishWebAuthnRegistration(ctx context.Context, userID int64, 
 }
 
 func (s *service) DeleteWebAuthnCredential(ctx context.Context, userID int64, credentialID, password string) error {
-	u, err := s.repo.GetByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if u == nil {
-		return ErrInvalidCredentials
-	}
-	if err := s.verifyPassword(ctx, u, password); err != nil {
+	if _, err := s.confirmPassword(ctx, userID, password); err != nil {
 		return err
 	}
 	ctx, release, err := s.tfrepo.BeginFactorChange(ctx, userID)
@@ -729,14 +772,7 @@ func AdminRegenerateRecoveryCodes(ctx context.Context, tfrepo TwoFactorRepositor
 }
 
 func (s *service) RegenerateRecoveryCodes(ctx context.Context, userID int64, password string) ([]string, error) {
-	u, err := s.repo.GetByID(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if u == nil {
-		return nil, ErrInvalidCredentials
-	}
-	if err := s.verifyPassword(ctx, u, password); err != nil {
+	if _, err := s.confirmPassword(ctx, userID, password); err != nil {
 		return nil, err
 	}
 	return regenerateRecoveryCodes(ctx, s.tfrepo, userID)
@@ -799,10 +835,37 @@ func issueRecoveryCodes(ctx context.Context, tfrepo TwoFactorRepository, userID 
 	return codes, nil
 }
 
-// verifyPassword re-checks the account password for a security-sensitive settings change.
-// See verifyPasswordFor (password.go) for why it goes back to the database by email.
-func (s *service) verifyPassword(ctx context.Context, u *User, password string) error {
-	return verifyPasswordFor(ctx, s.repo, u, password)
+// confirmPassword is the password check in front of every second-factor change, adding one
+// included. Wrong passwords count against the account's hourly budget, the one an email change
+// and an account deletion use (verifyStepUp): the per-address limiter on the routes does not
+// stop somebody who guesses from many addresses. A right one does not reset that budget - the
+// same budget bounds guesses at a six-digit code, which a known password must not refill.
+//
+// It takes an SSO step-up token too (passwordMatches), and returns the uncached account row.
+func (s *service) confirmPassword(ctx context.Context, userID int64, password string) (*User, error) {
+	if password == "" {
+		return nil, ErrFactorPasswordRequired
+	}
+	u, err := s.repo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, ErrInvalidCredentials
+	}
+	if locked, err := s.reauthLocked(ctx, userID); err != nil {
+		return nil, err
+	} else if locked {
+		return nil, ErrReauthLocked
+	}
+	real, err := passwordMatches(ctx, s.repo, u, password)
+	if err != nil {
+		if errors.Is(err, ErrInvalidCredentials) {
+			s.countReauthFailure(ctx, userID)
+		}
+		return nil, err
+	}
+	return real, nil
 }
 
 func (s *service) loadCredentials(ctx context.Context, userID int64) ([]webauthn.Credential, []WebAuthnCredentialRow, error) {
