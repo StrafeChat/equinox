@@ -341,6 +341,9 @@ func TestARelayedWebhookMessageNotifies(t *testing.T) {
 			m := tc.m
 			m.ID, m.RoomID, m.SenderID, m.WebhookID, m.Plaintext, m.CreatedAt = 901, mirrorRoom, hook, &hook, "deployed", time.Now()
 			m.SetMasquerade(&Masquerade{Kind: MasqueradeWebhook, Name: "CI"})
+			for _, uid := range []int64{alice, bob, carol} {
+				w.rooms.totals[uid]++ // an earlier mention, still unread
+			}
 			if err := w.svc.CreateFederated(ctx, mirrorRoom, []int64{alice, bob, carol}, &m); err != nil {
 				t.Fatal(err)
 			}
@@ -355,9 +358,6 @@ func TestARelayedWebhookMessageNotifies(t *testing.T) {
 			}
 			if m.MentionEveryone != tc.m.MentionEveryone {
 				t.Error("the message no longer says whom it mentions")
-			}
-			for _, uid := range []int64{alice, bob, carol} {
-				w.rooms.totals[uid]++ // another mention, still unread
 			}
 			if err := w.svc.DeleteFederated(ctx, mirrorRoom, 901); err != nil {
 				t.Fatal(err)
