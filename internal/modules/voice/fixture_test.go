@@ -51,6 +51,7 @@ type fakeLiveKit struct {
 	mu       sync.Mutex
 	present  map[string][]string // LiveKit room name -> identities
 	removed  []string
+	granted  map[string]*livekit.ParticipantPermission // identity -> what it may do, last word
 	listed   int
 	requests int
 }
@@ -80,6 +81,13 @@ func (f *fakeLiveKit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		raw, _ := proto.Marshal(res)
 		_, _ = w.Write(raw)
+	case strings.HasSuffix(r.URL.Path, "/UpdateParticipant"):
+		var req livekit.UpdateParticipantRequest
+		_ = proto.Unmarshal(body, &req)
+		if f.granted == nil {
+			f.granted = map[string]*livekit.ParticipantPermission{}
+		}
+		f.granted[req.Identity] = req.Permission
 	case strings.HasSuffix(r.URL.Path, "/RemoveParticipant"):
 		var req livekit.RoomParticipantIdentity
 		_ = proto.Unmarshal(body, &req)
@@ -99,7 +107,7 @@ type recordingFed struct {
 	join    func() (*RemoteJoin, error)
 	leaves  []string // "<room>:<user>:<session>"
 	relays  []string // "state:<room>:<user>", "left:<room>:<user>", "moved:<room>:<user>:<dest>"
-	forward []string // "moderate:<target>", "disconnect:<target>"
+	forward []string // "moderate:<target>", "disconnect:<target>", "stage:<room>:<actor>:<target>"
 	reply   error
 }
 
@@ -127,6 +135,11 @@ func (f *recordingFed) ModerateRemoteVoice(_ context.Context, _ string, _ int64,
 
 func (f *recordingFed) DisconnectRemoteVoice(_ context.Context, _ string, _ int64, _ *auth.User, targetID int64) error {
 	f.forward = append(f.forward, "disconnect:"+id.Format(targetID))
+	return f.reply
+}
+
+func (f *recordingFed) StageRemoteVoice(_ context.Context, _ string, room *rooms.RoomWithParticipants, actor *auth.User, targetID int64, _ StageInput) error {
+	f.forward = append(f.forward, "stage:"+id.Format(room.ID)+":"+id.Format(actor.ID)+":"+id.Format(targetID))
 	return f.reply
 }
 

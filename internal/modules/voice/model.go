@@ -76,6 +76,12 @@ type State struct {
 	Priority   bool      `json:"priority_speaker"`
 	Connected  bool      `json:"connected"`
 	JoinedAt   time.Time `json:"joined_at"`
+	// Stage rooms only (stage.go). Speaker is on stage; everyone else there is the audience
+	// and has Suppress set. HandRaisedAt is when they asked to speak, which is the order a
+	// moderator sees them in. Invited: a moderator asked them up and they have not answered.
+	Speaker      bool       `json:"speaker,omitempty"`
+	HandRaisedAt *time.Time `json:"hand_raised_at,omitempty"`
+	Invited      bool       `json:"invited_to_speak,omitempty"`
 	// IssuedAt is when the current token was issued; the reconciler gives a state this
 	// long to show up in LiveKit before treating it as abandoned. On an instance mirroring
 	// the call it is when the origin was last heard on this state, which is how an answer
@@ -188,6 +194,15 @@ type ModerateInput struct {
 	Deaf *bool `json:"deaf,omitempty"`
 	// RoomID moves the member to another voice room in the same space.
 	RoomID *string `json:"room_id,omitempty"`
+}
+
+// StageInput is the body of PATCH /rooms/:id/stage/:userId (or @me). See Service.Stage.
+type StageInput struct {
+	// Hand raises (only one's own) or lowers a hand.
+	Hand *bool `json:"hand_raised,omitempty"`
+	// Speaker brings someone on stage or moves them to the audience. On oneself, true accepts
+	// an invitation and false declines one or steps down.
+	Speaker *bool `json:"speaker,omitempty"`
 }
 
 // JoinResult is what a client needs to connect.

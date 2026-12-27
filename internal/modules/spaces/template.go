@@ -62,6 +62,7 @@ type planRoom struct {
 	topic        string
 	parent       int // index into templatePlan.rooms, -1 for none
 	announcement bool
+	stage        bool
 	slowmode     int
 	userLimit    int
 	bitrate      int
@@ -311,7 +312,7 @@ func buildTemplatePlan(t *discordtemplate.Template) *templatePlan {
 		if name == "" {
 			name = "room"
 		}
-		r := planRoom{key: c.ID.Int(), typ: typ, name: name, parent: parent, announcement: announcement,
+		r := planRoom{key: c.ID.Int(), typ: typ, name: name, parent: parent, announcement: announcement, stage: c.Type == discordtemplate.ChannelStage,
 			overrides: overrideSet(c, known)}
 		switch typ {
 		case rooms.TypeSpaceText:
@@ -323,6 +324,9 @@ func buildTemplatePlan(t *discordtemplate.Template) *templatePlan {
 			r.forum = forumFromTemplate(c)
 		case rooms.TypeSpaceVoice:
 			r.userLimit = clamp(c.UserLimit, 0, rooms.MaxVoiceUserLimit)
+			if r.stage && c.UserLimit > rooms.MaxVoiceUserLimit {
+				r.userLimit = 0 // a Discord stage's limit goes far past ours, and means "a large audience"
+			}
 			if c.Bitrate != 0 && c.Bitrate != rooms.DefaultVoiceBitrate {
 				r.bitrate = clamp(c.Bitrate, rooms.MinVoiceBitrate, rooms.MaxVoiceBitrate)
 			}
@@ -402,6 +406,9 @@ func (s *Service) PreviewTemplate(ctx context.Context, in *TemplateInput) (map[s
 		if r.announcement {
 			m["announcement"] = true
 		}
+		if r.stage {
+			m["stage"] = true
+		}
 		if roomPrivate(p, r) {
 			m["private"] = true
 		}
@@ -477,6 +484,10 @@ func (s *Service) applyTemplate(ctx context.Context, sp *Space, p *templatePlan)
 		if r.announcement {
 			on := true
 			room.Announcement = &on
+		}
+		if r.stage {
+			on := true
+			room.Stage = &on
 		}
 		if err := s.roomRepo.CreateSpaceRoom(ctx, room); err != nil {
 			return err

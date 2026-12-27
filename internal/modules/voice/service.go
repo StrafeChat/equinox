@@ -344,7 +344,6 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 		Ident:     s.identityFor(room, user, session),
 		SelfMute:  in.SelfMute,
 		SelfDeaf:  in.SelfDeaf,
-		Suppress:  !perms.Speak,
 		Priority:  perms.Priority,
 		JoinedAt:  now,
 		IssuedAt:  now,
@@ -393,6 +392,16 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 			st.Mute, st.Deaf = mute, deaf
 		}
 	}
+	if room.IsStage() && perms.Speak {
+		if prev != nil {
+			st.Speaker, st.Invited, st.HandRaisedAt = prev.Speaker, prev.Invited, prev.HandRaisedAt
+		} else if s.store.TakeSeat(ctx, roomID, user.ID) {
+			// Back within moments of losing their connection: still on stage, but muted, as
+			// anyone is who goes on it.
+			st.Speaker, st.SelfMute = true, st.SelfMute || !user.Bot
+		}
+	}
+	st.Suppress = suppressed(&room.Room, st, perms)
 	if err := s.store.PutState(ctx, st); err != nil {
 		return nil, err
 	}
@@ -419,7 +428,7 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 			return nil, err
 		}
 	}
-	token, err := lk.Token(st.Identity(), displayName(user), roomName, !st.Deaf, sourcesFor(perms.Speak, perms.Video, st.Mute))
+	token, err := lk.Token(st.Identity(), displayName(user), roomName, !st.Deaf, grantedSources(&room.Room, st, perms))
 	if err != nil {
 		return nil, err
 	}
@@ -564,34 +573,36 @@ func (s *Service) applyPerms(ctx context.Context, room *rooms.RoomWithParticipan
 		}
 		return
 	}
-	suppress, priority := !perms.Speak, perms.Priority
-	dropVideo := !perms.Video && (st.SelfVideo || st.SelfStream)
-	changed := suppress != st.Suppress || priority != st.Priority || dropVideo
-	if !changed && !force {
+	// next is what the state should say; it reports whether that differs from what it says.
+	next := func(st *State) (out State, stopMic, stopVideo, changed bool) {
+		out = *st
+		if !perms.Speak {
+			out.leaveStage() // the stage is for people who may speak
+		}
+		out.Suppress, out.Priority = suppressed(&room.Room, &out, perms), perms.Priority
+		stopMic = out.Suppress && !st.Suppress
+		stopVideo = (!perms.Video || !onAir(&room.Room, &out)) && (st.SelfVideo || st.SelfStream)
+		if stopVideo {
+			out.SelfVideo, out.SelfStream = false, false
+		}
+		changed = out.Suppress != st.Suppress || out.Priority != st.Priority || stopVideo ||
+			out.Speaker != st.Speaker || out.Invited != st.Invited || (out.HandRaisedAt == nil) != (st.HandRaisedAt == nil)
+		return out, stopMic, stopVideo, changed
+	}
+	if _, _, _, changed := next(st); !changed && !force {
 		return
 	}
-	roomName := RoomName(room.ID)
-	if err := s.lk.SetPermission(ctx, roomName, st.Identity(), !st.Deaf, sourcesFor(perms.Speak, perms.Video, st.Mute)); err != nil {
-		logger.Warn("voice", "set permission for %s: %v", st.Identity(), err)
+	// Read again under the lock: the list this state came from may be moments old.
+	defer s.store.Lock(ctx, room.ID, st.UserID)()
+	cur, err := s.store.GetState(ctx, room.ID, st.UserID)
+	if err != nil || cur == nil || cur.SessionID != st.SessionID {
+		return
 	}
-	if suppress && !st.Suppress {
-		if err := s.lk.MuteSource(ctx, roomName, st.Identity(), livekit.TrackSource_MICROPHONE); err != nil {
-			logger.Warn("voice", "suppress %s: %v", st.Identity(), err)
-		}
-	}
-	if dropVideo {
-		for _, src := range []livekit.TrackSource{livekit.TrackSource_CAMERA, livekit.TrackSource_SCREEN_SHARE, livekit.TrackSource_SCREEN_SHARE_AUDIO} {
-			if err := s.lk.MuteSource(ctx, roomName, st.Identity(), src); err != nil {
-				logger.Warn("voice", "stop video for %s: %v", st.Identity(), err)
-			}
-		}
-	}
+	out, stopMic, stopVideo, changed := next(cur)
+	st = &out
+	s.pushGrant(ctx, room, st, perms, stopMic, stopVideo)
 	if !changed {
 		return
-	}
-	st.Suppress, st.Priority = suppress, priority
-	if dropVideo {
-		st.SelfVideo, st.SelfStream = false, false
 	}
 	if err := s.store.PutState(ctx, st); err != nil {
 		logger.Err("voice", err, map[string]any{"user_id": st.UserID, "room_id": room.ID, "stage": "permissions changed"})
@@ -687,6 +698,12 @@ func (s *Service) leave(ctx context.Context, userID, roomID int64, removeFromLiv
 	if err := s.store.DeleteState(ctx, roomID, userID); err != nil {
 		return err
 	}
+	if st.Speaker && !removeFromLiveKit && origin == "" {
+		// Their connection went, nobody asked for them to.
+		if err := s.store.KeepSeat(ctx, roomID, userID); err != nil {
+			logger.Warn("voice", "keep the place on stage of %d in %d: %v", userID, roomID, err)
+		}
+	}
 	if removeFromLiveKit && origin == "" {
 		if lk, _, lkErr := s.lkForRoom(ctx, roomID); lkErr == nil && lk != nil {
 			if err := lk.RemoveParticipant(ctx, RoomName(roomID), st.Identity()); err != nil {
@@ -725,6 +742,7 @@ func (s *Service) UpdateSelf(ctx context.Context, user *auth.User, in SelfInput)
 	if !ok {
 		return nil, ErrNotInVoice
 	}
+	defer s.store.Lock(ctx, roomID, user.ID)()
 	st, err := s.store.GetState(ctx, roomID, user.ID)
 	if err != nil {
 		return nil, err
@@ -741,7 +759,7 @@ func (s *Service) UpdateSelf(ctx context.Context, user *auth.User, in SelfInput)
 		if err != nil {
 			return nil, err
 		}
-		if !perms.Video {
+		if !perms.Video || !onAir(&room.Room, st) {
 			return nil, ErrMissingPerm
 		}
 	}
@@ -833,6 +851,11 @@ func (s *Service) Moderate(ctx context.Context, actor *auth.User, spaceID, targe
 		}
 	}
 	if mute || deaf {
+		release := s.store.Lock(ctx, room.ID, targetID)
+		defer release()
+		if cur, err := s.store.GetState(ctx, room.ID, targetID); err == nil && cur != nil && cur.SessionID == st.SessionID {
+			st = cur
+		}
 		targetPerms, err := s.PermsFor(ctx, targetID, &room.Room)
 		if err != nil {
 			return err
@@ -849,17 +872,7 @@ func (s *Service) Moderate(ctx context.Context, actor *auth.User, spaceID, targe
 		if err := s.store.SetModFlags(ctx, spaceID, targetID, st.Mute, st.Deaf); err != nil {
 			logger.Warn("voice", "persist moderation flags for %d: %v", targetID, err)
 		}
-		if lk, _, lkErr := s.lkForRoom(ctx, st.RoomID); lkErr == nil && lk != nil {
-			roomName := RoomName(room.ID)
-			if err := lk.SetPermission(ctx, roomName, st.Identity(), !st.Deaf, sourcesFor(targetPerms.Speak, targetPerms.Video, st.Mute)); err != nil {
-				logger.Warn("voice", "set permission for %s: %v", st.Identity(), err)
-			}
-			if mute && st.Mute {
-				if err := lk.MuteSource(ctx, roomName, st.Identity(), livekit.TrackSource_MICROPHONE); err != nil {
-					logger.Warn("voice", "server mute %s: %v", st.Identity(), err)
-				}
-			}
-		}
+		s.pushGrant(ctx, room, st, targetPerms, mute && st.Mute, false)
 		s.publishState(ctx, room, st, false)
 		if mute {
 			s.spaces.RecordAudit(ctx, spaceID, actor.ID, spaces.AuditMemberVoiceMute, id.Format(targetID), map[string]spaces.AuditChange{
@@ -919,7 +932,8 @@ func (s *Service) move(ctx context.Context, st *State, from, dest *rooms.RoomWit
 	st.Connected = false
 	st.SelfVideo, st.SelfStream = false, false
 	st.IssuedAt = time.Now().UTC()
-	st.Suppress = !perms.Speak
+	st.leaveStage() // into a stage as anyone arrives there: in the audience
+	st.Suppress = suppressed(&dest.Room, st, perms)
 	st.Priority = perms.Priority
 	if err := s.store.PutState(ctx, st); err != nil {
 		return err
@@ -1346,6 +1360,7 @@ func (s *Service) HandleWebhook(ctx context.Context, ev *livekit.WebhookEvent) {
 		if !ok {
 			return
 		}
+		defer s.store.Lock(ctx, roomID, uid)()
 		st, err := s.store.GetState(ctx, roomID, uid)
 		if err != nil || st == nil || st.SessionID != session {
 			if err == nil && ev.Event == webhook.EventParticipantJoined {
@@ -1396,6 +1411,13 @@ func (s *Service) HandleWebhook(ctx context.Context, ev *livekit.WebhookEvent) {
 			return
 		}
 		if room, err := s.rooms.LoadRoom(ctx, roomID); err == nil {
+			if ev.Event == webhook.EventParticipantJoined && room.SpaceID != nil {
+				// A token carries what they could do when it was made and stays valid for hours.
+				// What changed since - on stage or off it, a server mute - is applied now.
+				if perms, err := s.PermsFor(ctx, uid, &room.Room); err == nil {
+					s.pushGrant(ctx, room, st, perms, false, false)
+				}
+			}
 			s.publishState(ctx, room, st, false)
 		}
 	}

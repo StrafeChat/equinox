@@ -71,6 +71,10 @@ type Room struct {
 	// audio bitrate clients publish at, in bits per second (0 = DefaultVoiceBitrate).
 	UserLimit int `db:"user_limit" json:"user_limit,omitempty"`
 	Bitrate   int `db:"bitrate" json:"bitrate,omitempty"`
+	// Stage marks a space voice room as a stage room (Discord's stage channel): only the people
+	// a moderator brought on stage may speak or share video, everyone else listens and can
+	// raise a hand. Set when the room is created and never changed. See voice/stage.go.
+	Stage *bool `db:"stage" json:"stage,omitempty"`
 	// Thread state (TypeThread only; see the threads module). A thread is a room inside a
 	// space text channel: ParentID is that channel and CreatorID its owner. A public thread
 	// is visible to whoever can view the channel, a private one to its members
@@ -103,6 +107,11 @@ type Room struct {
 // IsAnnouncement reports whether the room is an announcement room.
 func (r *Room) IsAnnouncement() bool {
 	return r != nil && r.Type == TypeSpaceText && r.Announcement != nil && *r.Announcement
+}
+
+// IsStage reports whether the room is a stage room.
+func (r *Room) IsStage() bool {
+	return r != nil && r.Type == TypeSpaceVoice && r.Stage != nil && *r.Stage
 }
 
 // Voice room setting bounds. Bitrates are Opus-sensible: 8 kbps is barely intelligible,

@@ -28,6 +28,7 @@ Go identifiers, error strings, docs:
 | Channel | **Room** (`rooms` module; a space's rooms are `space_rooms`) |
 | Category | **Section** — not built yet; use this name when it is |
 | DM | **PM** (`RoomType` 1 = PM, 2 = group PM) |
+| Stage channel | **Stage** / stage room (a voice room with `stage` set: speakers and an audience) |
 | AFK channel | AFK room in code is fine; user-facing copy says "inactive voice channel" |
 | Server Widget | New copy says "space widget"; existing `widget_*` fields can stay as-is |
 
@@ -250,7 +251,11 @@ Go identifiers, error strings, docs:
   the client only mirrors them), PM call ringing, and cleanup (LiveKit webhooks plus a
   30 s reconciler). Moderator actions go through `spaces.Service.RecordAudit`. New
   voice behaviour belongs here, gated by a permission bit and enforced at LiveKit where
-  it can be, not in the client. [`docs/VOICE.md`](https://github.com/StrafeChat/deploy/blob/main/docs/VOICE.md) has the map.
+  it can be, not in the client. A **stage** (`stage.go`, a voice room with `stage` set) is
+  the same thing with an audience: `State.Speaker` decides who may publish, everyone else is
+  `Suppress`ed with a token that publishes nothing, and Mute Members in the room is what
+  makes a moderator - there is no separate bit. Going up always starts muted.
+  [`docs/VOICE.md`](https://github.com/StrafeChat/deploy/blob/main/docs/VOICE.md) has the map.
 - **Push notifications (`internal/modules/push`)** are standard Web Push only: RFC 8291
   `aes128gcm` bodies encrypted to the device's own key, RFC 8292 VAPID (the instance's key,
   generated into `push_vapid` when `PUSH_VAPID_PRIVATE_KEY` is unset), POSTed to whatever

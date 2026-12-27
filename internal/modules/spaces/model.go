@@ -404,6 +404,8 @@ type CreateRoomInput struct {
 	// Voice rooms only (see UpdateRoomInput).
 	UserLimit *int
 	Bitrate   *int
+	// Stage makes a voice room a stage room (rooms.Room.Stage). Refused for any other type.
+	Stage bool
 	// Link rooms: the URL (required). Forum rooms: the settings (optional; defaults).
 	LinkURL string
 	Forum   *rooms.ForumSettings

@@ -21,6 +21,8 @@ import (
 //	voice:user:<user>   the room the user is in
 //	voice:rooms         set of rooms that have any state, or a call
 //	voice:call:<room>   Call JSON for a PM / group PM call
+//	voice:seat:<room>:<user>    they were on stage when their connection dropped
+//	voice:lock:<room>:<user>    their state is being changed (see Lock)
 //	voice:modflags:<space>  hash  user id -> server mute/deafen bits a space keeps on a member
 //	voice:sync:lock:<origin>    one API replica is asking that origin (see mirror.go)
 //	voice:sync:retry:<origin>   it failed less than a minute ago
@@ -81,6 +83,57 @@ func (s *Store) SetModFlags(ctx context.Context, spaceID, userID int64, mute, de
 		n |= 2
 	}
 	return s.rdb.HSet(ctx, s.modFlagsKey(spaceID), field, strconv.Itoa(n)).Err()
+}
+
+// seatFor is how long someone who lost their connection keeps their place on stage: a phone
+// changing networks or a page reload in the middle of a talk, not an absence.
+const seatFor = 2 * time.Minute
+
+func (s *Store) seatKey(roomID, userID int64) string {
+	return s.prefix + "voice:seat:" + strconv.FormatInt(roomID, 10) + ":" + strconv.FormatInt(userID, 10)
+}
+
+// KeepSeat holds a speaker's place on stage for a moment.
+func (s *Store) KeepSeat(ctx context.Context, roomID, userID int64) error {
+	return s.rdb.Set(ctx, s.seatKey(roomID, userID), "1", seatFor).Err()
+}
+
+// TakeSeat reports whether a place on stage was being held, and stops holding it.
+func (s *Store) TakeSeat(ctx context.Context, roomID, userID int64) bool {
+	n, err := s.rdb.Del(ctx, s.seatKey(roomID, userID)).Result()
+	return err == nil && n > 0
+}
+
+const (
+	stateLockFor  = 3 * time.Second
+	stateLockWait = time.Second
+)
+
+// Lock holds one person's state in a room while it is read, changed and written back, and
+// returns what releases it. Two changes landing together (a moderator bringing them on stage
+// as their own client reports a mute) would otherwise each write back the whole state, and the
+// second would undo the first. A lock that cannot be had in stateLockWait is gone without:
+// holding up a mute for longer than that is worse than the race.
+func (s *Store) Lock(ctx context.Context, roomID, userID int64) func() {
+	key := s.prefix + "voice:lock:" + strconv.FormatInt(roomID, 10) + ":" + strconv.FormatInt(userID, 10)
+	deadline := time.Now().Add(stateLockWait)
+	for {
+		ok, err := s.rdb.SetNX(ctx, key, "1", stateLockFor).Result()
+		if err != nil {
+			return func() {}
+		}
+		if ok {
+			return func() { _ = s.rdb.Del(context.WithoutCancel(ctx), key).Err() }
+		}
+		if time.Now().After(deadline) {
+			return func() {}
+		}
+		select {
+		case <-time.After(15 * time.Millisecond):
+		case <-ctx.Done():
+			return func() {}
+		}
+	}
 }
 
 // GetState returns the user's state in the room, or nil.

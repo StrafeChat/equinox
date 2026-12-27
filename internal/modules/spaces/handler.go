@@ -1111,6 +1111,7 @@ type postRoomRequest struct {
 	E2EEEnabled *bool                `json:"e2ee_enabled,omitempty"`
 	UserLimit   *int                 `json:"user_limit,omitempty"`
 	Bitrate     *int                 `json:"bitrate,omitempty"`
+	Stage       bool                 `json:"stage,omitempty"`
 	LinkURL     string               `json:"link_url,omitempty"`
 	Forum       *rooms.ForumSettings `json:"forum,omitempty"`
 }
@@ -1129,7 +1130,7 @@ func (h *Handler) PostRoom(c fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &raw); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
 	}
-	body := CreateRoomInput{Name: raw.Name, Type: raw.Type, E2EEEnabled: raw.E2EEEnabled, UserLimit: raw.UserLimit, Bitrate: raw.Bitrate, LinkURL: raw.LinkURL, Forum: raw.Forum}
+	body := CreateRoomInput{Name: raw.Name, Type: raw.Type, E2EEEnabled: raw.E2EEEnabled, UserLimit: raw.UserLimit, Bitrate: raw.Bitrate, Stage: raw.Stage, LinkURL: raw.LinkURL, Forum: raw.Forum}
 	if raw.ParentID != nil && strings.TrimSpace(*raw.ParentID) != "" {
 		pid, err := id.Parse(strings.TrimSpace(*raw.ParentID))
 		if err != nil {

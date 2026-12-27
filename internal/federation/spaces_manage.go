@@ -531,6 +531,12 @@ type manageVoice struct {
 	Room *string `json:"room,omitempty"`
 }
 
+type manageVoiceStage struct {
+	Room string `json:"room"`
+	User string `json:"user"`
+	voice.StageInput
+}
+
 type manageInvite struct {
 	Code string `json:"code"`
 }
@@ -548,6 +554,7 @@ type manageRoomCreate struct {
 	E2EEEnabled *bool  `json:"e2ee_enabled,omitempty"`
 	UserLimit   *int   `json:"user_limit,omitempty"`
 	Bitrate     *int   `json:"bitrate,omitempty"`
+	Stage       bool   `json:"stage,omitempty"`
 }
 
 type manageRoomUpdate struct {
@@ -965,6 +972,29 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			return nil, s.voice.Disconnect(ctx, actor, spaceID, target)
 		}
 		return nil, s.voice.Moderate(ctx, actor, spaceID, target, voice.ModerateInput{Mute: p.Mute, Deaf: p.Deaf, RoomID: p.Room})
+	case "voice.stage":
+		var p manageVoiceStage
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		if s.voice == nil {
+			return nil, voice.ErrDisabled
+		}
+		rid, err := id.Parse(p.Room)
+		if err != nil {
+			return nil, errBadParams
+		}
+		target, err := s.ResolveLocalID(ctx, p.User)
+		if err != nil {
+			return nil, err
+		}
+		// The request was let in for this space, so the room has to be one of its.
+		if room, err := s.roomRepo.GetByID(ctx, rid); err != nil {
+			return nil, err
+		} else if room == nil || room.SpaceID == nil || *room.SpaceID != spaceID {
+			return nil, rooms.ErrRoomNotFound
+		}
+		return nil, s.voice.Stage(ctx, actor, rid, target, p.StageInput)
 	case "bot.install", "member.add":
 		// The subject must be the asking instance's own user, like the actor: no instance
 		// speaks for another's users. Another instance's bot is taken on its home's word, never
@@ -1103,7 +1133,7 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		in := &spaces.CreateRoomInput{Name: p.Name, Type: p.Type, E2EEEnabled: p.E2EEEnabled, UserLimit: p.UserLimit, Bitrate: p.Bitrate}
+		in := &spaces.CreateRoomInput{Name: p.Name, Type: p.Type, E2EEEnabled: p.E2EEEnabled, UserLimit: p.UserLimit, Bitrate: p.Bitrate, Stage: p.Stage}
 		if p.Parent != "" {
 			pid, err := id.Parse(p.Parent)
 			if err != nil {
@@ -1757,7 +1787,7 @@ func (s *Service) RemoteListAuditLog(ctx context.Context, origin string, spaceID
 }
 
 func (s *Service) RemoteCreateRoom(ctx context.Context, origin string, spaceID int64, user *auth.User, in *spaces.CreateRoomInput) (*rooms.Room, error) {
-	p := manageRoomCreate{Name: in.Name, Type: in.Type, E2EEEnabled: in.E2EEEnabled, UserLimit: in.UserLimit, Bitrate: in.Bitrate}
+	p := manageRoomCreate{Name: in.Name, Type: in.Type, E2EEEnabled: in.E2EEEnabled, UserLimit: in.UserLimit, Bitrate: in.Bitrate, Stage: in.Stage}
 	if in.ParentID != nil {
 		oid, err := s.originRoomID(ctx, origin, *in.ParentID)
 		if err != nil {
