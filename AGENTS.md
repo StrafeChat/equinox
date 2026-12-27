@@ -341,7 +341,15 @@ Go identifiers, error strings, docs:
   an ephemeral answer goes only to that person's gateway channel and is never stored. An
   answer's `interaction` is set by the server (`messages/interaction.go`), never read from a
   bot's body, and across instances the origin believes it only with a ticket signed by the
-  person's home (`federation/commands.go`). Never in an encrypted room.
+  person's home (`federation/commands.go`).
+- **Bots in encrypted rooms (`messages/answer.go`)**: a bot never has a room key and reads nothing
+  people write there. In an encrypted *space* room people may use its commands (except those on a
+  message, which would hand it the message), buttons, menus and forms, and an answer to one is the
+  only thing a bot can post. The answer is kept as plaintext with the internal `FlagAnswer`, set only
+  by `SetInteraction`, never from a body; from another instance it is believed only from the space's
+  origin. `inClear(room, m)` is the one test for "is this message plaintext". No bot is shown what
+  another said, or what was written before encryption was turned on: REST through `HideFromBot`, the
+  gateway through `Scope.HidingText`. A new way for a message to reach a bot needs one of the two.
 - **Buttons, menus and forms (`messages/components.go`, `commands/press.go`, `commands/seal.go`)**:
   components are a bot's, travel and are checked like embeds (`NormalizeComponents`, again for one
   a peer relays), and count for automod. Whoever can read the message may press; `usable()` is

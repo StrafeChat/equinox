@@ -20,6 +20,30 @@ type Scope struct {
 	SpaceID   int64 // 0: no space (a PM, a group PM, an account event)
 	RoomID    int64 // 0: the space as a whole
 	Subscribe []int64
+	// BotsBlind: the room is end-to-end encrypted, and a bot is told nothing that anyone else
+	// says there in the clear (HideText).
+	BotsBlind bool
+}
+
+// HidingText sets BotsBlind.
+func (s Scope) HidingText(yes bool) Scope {
+	s.BotsBlind = yes
+	return s
+}
+
+// HideText takes what a message (as JSON) says in the clear out of it, and out of the message it
+// replies to, unless the bot that reads it wrote it. data is changed.
+func HideText(data map[string]interface{}, botID string) {
+	if ref, ok := data["referenced_message"].(map[string]interface{}); ok {
+		HideText(ref, botID)
+	}
+	if by, _ := data["sender_id"].(string); by == botID || data["system_type"] != nil {
+		return
+	}
+	for _, k := range []string{"plaintext", "attachments", "message_snapshots", "message_reference", "interaction", "masquerade"} {
+		delete(data, k)
+	}
+	data["embeds"], data["components"] = []interface{}{}, []interface{}{}
 }
 
 // InRoom scopes an event to a room; spaceID is the room's space, nil for a PM or group PM.
@@ -167,6 +191,7 @@ func publishScoped(ctx context.Context, rdb *redis.Client, ch string, env RedisE
 	env.Data = data
 	env.Region = defaultRegion(region)
 	env.Scoped = true
+	env.BotsBlind = sc.BotsBlind && (eventType == "MESSAGE_CREATE" || eventType == "MESSAGE_UPDATE")
 	if sc.SpaceID != 0 {
 		env.ScopeSpaceID = id.Format(sc.SpaceID)
 	}

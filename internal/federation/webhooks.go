@@ -27,7 +27,7 @@ func (s *Service) webhookFromEvent(_ context.Context, from string, sc *roomScope
 	if sc.spaceID == 0 || sc.hostedHere || sc.mapping == nil || from != sc.mapping.OriginDomain {
 		return messages.ErrInvalidInput
 	}
-	if !messages.EmbedsAllowedIn(sc.room) || ev.Ciphertext != "" {
+	if messages.Encrypted(sc.room) || ev.Ciphertext != "" {
 		return messages.ErrInvalidInput
 	}
 	wid, err := id.Parse(ev.Webhook.ID)
@@ -83,7 +83,7 @@ func (s *Service) bridgeFromEvent(ctx context.Context, from string, sc *roomScop
 	if q == nil || q.Bridge == nil || sc.spaceID == 0 || sc.hostedHere || sc.mapping == nil || from != sc.mapping.OriginDomain {
 		return
 	}
-	if !messages.EmbedsAllowedIn(sc.room) || ev.Ciphertext != "" {
+	if messages.Encrypted(sc.room) || ev.Ciphertext != "" {
 		return
 	}
 	bid, err := id.Parse(q.Bridge.ID)

@@ -11,7 +11,8 @@ import (
 )
 
 // Interaction is the command a bot's message answers (commands module): who used what. It is
-// set by the instance the bot runs on, never by the bot.
+// set by the instance the bot runs on, never by the bot. Type 0 is something else a person did
+// with the bot, a button pressed say, which the message does not mention.
 type Interaction struct {
 	ID     int64  `json:"id,string"`
 	Type   int    `json:"type"` // the command's type
@@ -36,7 +37,11 @@ func (m *Message) Interaction() *Interaction {
 // SetInteraction stores it (nil for none).
 func (m *Message) SetInteraction(in *Interaction) {
 	m.InteractionJSON = ""
+	m.Flags &^= FlagAnswer
 	if in != nil {
+		m.Flags |= FlagAnswer
+	}
+	if in != nil && in.Type != 0 {
 		if b, err := json.Marshal(in); err == nil {
 			m.InteractionJSON = string(b)
 		}
@@ -60,9 +65,8 @@ func messageUserIDs(m *Message) []int64 {
 	return out
 }
 
-// CheckCommandRoom is the room, when the person may send a message there now and the server may
-// read it: what using a bot's command needs. The other limits on sending (slowmode, automod) are
-// about what people write.
+// CheckCommandRoom is the room, when the person may send a message there now: what using a bot's
+// command needs. The other limits on sending (slowmode, automod) are about what people write.
 //
 // press is using what a bot's message offers instead: whoever reads the message may, in an
 // announcement room or before a moderator has vouched for them too - that is where a bot asks
@@ -76,7 +80,8 @@ func (s *Service) CheckCommandRoom(ctx context.Context, userID, roomID int64, pr
 	if err != nil {
 		return nil, nil, err
 	}
-	if !roomE2EEOff(room) {
+	// A PM with a bot is in the clear; one still marked encrypted is from before that.
+	if room.SpaceID == nil && !roomE2EEOff(room) {
 		return nil, nil, ErrEncryptionChanged
 	}
 	if err := s.checkPMRecipient(ctx, userID, room, participants); err != nil {

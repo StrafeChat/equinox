@@ -57,5 +57,10 @@ func (r endpointReader) Message(ctx context.Context, botID, roomID, messageID in
 	if m.Ciphertext != "" {
 		return nil, nil
 	}
+	if room, err := r.rooms.GetByID(ctx, roomID); err != nil {
+		return nil, err
+	} else if messages.Encrypted(room) {
+		return nil, nil
+	}
 	return r.msgs.MessageJSON(ctx, m, reactions), nil
 }

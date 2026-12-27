@@ -586,7 +586,7 @@ func TestTheOriginJudgesAMirrorsEmbeds(t *testing.T) {
 	// An encrypted channel refuses them as it would a local bot's.
 	on := true
 	w.s.roomRepo.(*vsRooms).byID[vsText].E2EEEnabled = &on
-	if status, body := send(bot, messages.Embed{Title: "T"}); status != http.StatusBadRequest || errorOf(body) != messages.ErrEmbedsEncrypted.Error() {
+	if status, body := send(bot, messages.Embed{Title: "T"}); status != http.StatusConflict || errorOf(body) != messages.ErrBotEncrypted.Error() {
 		t.Errorf("an encrypted channel: %d %s", status, body["error"])
 	}
 }

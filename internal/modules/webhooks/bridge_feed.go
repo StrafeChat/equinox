@@ -98,6 +98,9 @@ func (s *Service) feedRoom(ctx context.Context, room *rooms.Room, anyState bool)
 	if anyState {
 		return list
 	}
+	if messages.Encrypted(room) {
+		return nil
+	}
 	out := list[:0:0]
 	for _, b := range list {
 		if b.State == StateActive && b.Driver == DriverBot {

@@ -205,6 +205,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	client := newClient(s.hub, conn, user.ID, sessionID)
 	client.idle.idle = r.URL.Query().Get("idle") == "1"
 	client.slotCounted = counted
+	client.bot = user.Bot
 	client.holdUntilReady()
 	if !s.hub.registerAtEpoch(client, &epoch) {
 		_ = conn.Close()

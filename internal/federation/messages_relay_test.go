@@ -1245,3 +1245,35 @@ func TestEncryptedMirrorRejectsPlaintext(t *testing.T) {
 		t.Errorf("encrypted create: status %d", status)
 	}
 }
+
+// The one message an encrypted room keeps in the clear is a bot's answer, on the word of the
+// space's origin.
+func TestEncryptedMirrorTakesABotsAnswer(t *testing.T) {
+	ctx := context.Background()
+	answer := func(t *testing.T, bot bool) (*mirrorMsgs, MessageEvent) {
+		m := msgMirror(t, fiber.New())
+		m.sc.room.E2EEEnabled = new(true)
+		who := m.s.users.(*profileTestUsers).byID[rpMemberB]
+		who.Bot = bot
+		ev := m.event(901, rpMemberB, "42")
+		ev.Flags = messages.FlagAnswer
+		ev.Embeds = []messages.Embed{{Title: "t"}}
+		return m, ev
+	}
+	m, ev := answer(t, true)
+	got, err := m.s.messageFromEvent(ctx, "a.example", m.sc, ev)
+	if err != nil || got.Plaintext != "42" || !got.IsAnswer() || len(got.Embeds()) != 1 {
+		t.Fatalf("%v, %+v", err, got)
+	}
+	if _, err := m.s.messageFromEvent(ctx, "c.example", m.sc, ev); !errors.Is(err, messages.ErrInvalidInput) {
+		t.Errorf("on another instance's word: %v", err)
+	}
+	ev.Flags = 0
+	if _, err := m.s.messageFromEvent(ctx, "a.example", m.sc, ev); !errors.Is(err, messages.ErrInvalidInput) {
+		t.Errorf("a bot's other message: %v", err)
+	}
+	m, ev = answer(t, false)
+	if _, err := m.s.messageFromEvent(ctx, "a.example", m.sc, ev); !errors.Is(err, messages.ErrInvalidInput) {
+		t.Errorf("a person's: %v", err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -569,7 +570,11 @@ func (h *Hub) handleRedisMessage(msg *redis.Message) {
 	var recipients []*Client
 	h.subMu.RLock()
 	for c := range clients {
-		c.deliver(raw)
+		if c.bot && env.BotsBlind {
+			c.deliver(forBot(event, c.userID))
+		} else {
+			c.deliver(raw)
+		}
 		if granting {
 			recipients = append(recipients, c)
 		}
@@ -600,6 +605,22 @@ func (h *Hub) handleRedisMessage(msg *redis.Message) {
 			h.queueReauthorize(uid)
 		}
 	}
+}
+
+// forBot is the frame of a message a bot gets without its text.
+func forBot(event EventPayload, botID int64) []byte {
+	if data, ok := event.Data.(map[string]interface{}); ok {
+		data = maps.Clone(data)
+		if ref, ok := data["referenced_message"].(map[string]interface{}); ok {
+			data["referenced_message"] = maps.Clone(ref)
+		}
+		HideText(data, strconv.FormatInt(botID, 10))
+		event.Data = data
+	} else {
+		event.Data = nil
+	}
+	raw, _ := json.Marshal(map[string]interface{}{"op": OpEvent, "t": event.Type, "d": event})
+	return raw
 }
 
 // authWork is what arrived for a user while a pass of theirs was running: all asks for every

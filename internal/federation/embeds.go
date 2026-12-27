@@ -116,8 +116,8 @@ func (s *Service) localEmbeds(ctx context.Context, list []messages.Embed) ([]mes
 // from the channel's origin, only into a room this instance holds in plaintext
 // (webhookFromEvent) - so its embeds are kept like a bot's. Before this, every instance but the
 // origin showed a webhook's message without its embeds.
-func (s *Service) acceptEmbeds(ctx context.Context, room *rooms.Room, sender *auth.User, webhook bool, ciphertext string, list []messages.Embed) []messages.Embed {
-	if len(list) == 0 || ciphertext != "" || !messages.EmbedsAllowedIn(room) {
+func (s *Service) acceptEmbeds(ctx context.Context, room *rooms.Room, clear bool, sender *auth.User, webhook bool, ciphertext string, list []messages.Embed) []messages.Embed {
+	if len(list) == 0 || ciphertext != "" || !clear {
 		return nil
 	}
 	if !webhook && (sender == nil || !sender.Bot) {
@@ -142,8 +142,8 @@ func (s *Service) peerEmbeds(ctx context.Context, list []messages.Embed) ([]mess
 
 // acceptComponents is acceptEmbeds for a bot's buttons and menus: nothing in them is translated,
 // and only a bot has any.
-func (s *Service) acceptComponents(room *rooms.Room, sender *auth.User, ciphertext string, list []messages.Component) []messages.Component {
-	if len(list) == 0 || ciphertext != "" || sender == nil || !sender.Bot || !messages.ComponentsAllowedIn(room) {
+func (s *Service) acceptComponents(room *rooms.Room, clear bool, sender *auth.User, ciphertext string, list []messages.Component) []messages.Component {
+	if len(list) == 0 || ciphertext != "" || sender == nil || !sender.Bot || !clear {
 		return nil
 	}
 	norm, err := messages.NormalizeComponents(list)

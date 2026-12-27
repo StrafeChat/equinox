@@ -178,7 +178,7 @@ func (h *Handler) Get(c fiber.Ctx) error {
 	if msg == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
 	}
-	return c.JSON(h.svc.MessageJSON(c.Context(), msg, reactions))
+	return h.show(c, user, roomID, []map[string]interface{}{h.svc.MessageJSON(c.Context(), msg, reactions)}, true)
 }
 
 // HTTPError maps a refused send to the status and body a client gets; ok is false for errors
@@ -203,8 +203,10 @@ func HTTPError(err error) (status int, body fiber.Map, ok bool) {
 		return http.StatusBadRequest, fiber.Map{"error": eerr.Error(), "code": "invalid_embed", "path": eerr.Path}, true
 	case errors.As(err, &cerr):
 		return http.StatusBadRequest, fiber.Map{"error": cerr.Error(), "code": "invalid_component", "path": cerr.Path}, true
-	case errors.Is(err, ErrEmbedsForBots), errors.Is(err, ErrEmbedsEncrypted), errors.Is(err, ErrComponentsForBots), errors.Is(err, ErrComponentsEncrypted):
+	case errors.Is(err, ErrEmbedsForBots), errors.Is(err, ErrComponentsForBots), errors.Is(err, ErrAnswerFiles):
 		return http.StatusBadRequest, fiber.Map{"error": err.Error()}, true
+	case errors.Is(err, ErrBotEncrypted):
+		return http.StatusConflict, fiber.Map{"error": err.Error(), "code": "room_encrypted"}, true
 	case errors.Is(err, ErrForwardWithContent):
 		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "forward_with_content"}, true
 	case errors.Is(err, ErrForwardEncryptedTarget):
@@ -343,7 +345,19 @@ func (h *Handler) List(c fiber.Ctx) error {
 		logger.Err("messages", err, map[string]any{"room_id": roomID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
-	return c.JSON(h.svc.MessagesJSON(c.Context(), msgs, reactionsByMsg))
+	return h.show(c, user, roomID, h.svc.MessagesJSON(c.Context(), msgs, reactionsByMsg), false)
+}
+
+// show answers with messages of a room, as far as whoever asks may read them.
+func (h *Handler) show(c fiber.Ctx, reader *auth.User, roomID int64, rows []map[string]interface{}, one bool) error {
+	if err := h.svc.HideFromBot(c.Context(), reader, roomID, rows...); err != nil {
+		logger.Err("messages", err, map[string]any{"room_id": roomID})
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
+	}
+	if one {
+		return c.JSON(rows[0])
+	}
+	return c.JSON(rows)
 }
 
 // Edit handles PATCH /rooms/:id/messages/:msg_id
@@ -390,8 +404,8 @@ func (h *Handler) Edit(c fiber.Ctx) error {
 		if err == ErrContentTooLong {
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 		}
-		if errors.Is(err, ErrInvalidEmbed) || errors.Is(err, ErrEmbedsForBots) || errors.Is(err, ErrEmbedsEncrypted) || errors.Is(err, ErrEmbedForbidden) ||
-			errors.Is(err, ErrInvalidComponent) || errors.Is(err, ErrComponentsForBots) || errors.Is(err, ErrComponentsEncrypted) ||
+		if errors.Is(err, ErrInvalidEmbed) || errors.Is(err, ErrEmbedsForBots) || errors.Is(err, ErrBotEncrypted) || errors.Is(err, ErrEmbedForbidden) ||
+			errors.Is(err, ErrInvalidComponent) || errors.Is(err, ErrComponentsForBots) ||
 			errors.Is(err, ErrAutomod) {
 			status, body, _ := HTTPError(err)
 			return c.Status(status).JSON(body)
@@ -399,7 +413,7 @@ func (h *Handler) Edit(c fiber.Ctx) error {
 		logger.Err("messages", err, nil)
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
-	return c.JSON(h.svc.MessageJSON(c.Context(), msg, nil))
+	return h.show(c, user, roomID, []map[string]interface{}{h.svc.MessageJSON(c.Context(), msg, nil)}, true)
 }
 
 // BadBody answers a create or edit body that did not decode: a refused embed

@@ -48,7 +48,7 @@ func (s *Service) CheckReadable(ctx context.Context, userID, roomID, msgID int64
 
 // pushEvent is a message as the push queue takes it, without whom it notifies.
 func pushEvent(room *rooms.Room, m *Message) push.Message {
-	e2ee := !roomE2EEOff(room)
+	e2ee := !inClear(room, m)
 	ev := push.Message{
 		RoomID: room.ID, RoomType: room.Type, E2EE: e2ee,
 		ID: m.ID, SenderID: m.SenderID, CreatedAt: m.CreatedAt,

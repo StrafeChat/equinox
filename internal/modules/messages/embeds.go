@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/StrafeChat/equinox/internal/modules/rooms"
 )
 
 // Rich embeds (Discord's model). A bot may put up to ten embed objects on a message in a
@@ -59,8 +57,6 @@ var (
 	ErrInvalidEmbed = errors.New("invalid embed")
 	// ErrEmbedsForBots: a person's account sent embeds.
 	ErrEmbedsForBots = errors.New("embeds are for bots")
-	// ErrEmbedsEncrypted: embeds sent into an end-to-end encrypted room.
-	ErrEmbedsEncrypted = errors.New("embeds cannot be sent in an end-to-end encrypted room")
 	// ErrEmbedForbidden: the sender lacks Embed Links in this space room.
 	ErrEmbedForbidden = errors.New("missing permission to embed links in this channel")
 )
@@ -150,10 +146,6 @@ func (s *Service) requireBot(ctx context.Context, userID int64) error {
 	}
 	return nil
 }
-
-// EmbedsAllowedIn says whether a room can carry embeds at all: only a plaintext one can. What
-// another instance relays is held to it as a local send is.
-func EmbedsAllowedIn(room *rooms.Room) bool { return room != nil && roomE2EEOff(room) }
 
 // SetMediaSigner wires the image proxy in.
 func (s *Service) SetMediaSigner(m MediaSigner) { s.media = m }
