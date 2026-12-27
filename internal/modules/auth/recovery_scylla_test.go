@@ -93,6 +93,9 @@ func TestFactorChangesScylla(t *testing.T) {
 	if err := users.SetTOTP(ctx, uid, encrypted, false); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.startTOTPSetup(ctx, uid, encrypted); err != nil {
+		t.Fatal(err)
+	}
 	code, err := totp.GenerateCode(secret, time.Now())
 	if err != nil {
 		t.Fatal(err)
