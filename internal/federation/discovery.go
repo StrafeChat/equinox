@@ -40,7 +40,12 @@ type SoftwareInfo struct {
 const WellKnownPath = "/.well-known/strafe"
 
 const (
-	discoveryTTL = time.Hour
+	// Keep failed lookups and refresh cooldowns separate so unknown names
+	// cannot push known peers out of the instance document cache.
+	maxDiscoveryPeers    = 512
+	maxDiscoveryAttempts = 1024
+	maxDiscoveryFetches  = 32
+	discoveryTTL         = time.Hour
 	// discoveryNegativeTTL is how long a failed lookup is remembered. The peer domain on
 	// an inbound request is attacker-controlled until its signature verifies, so without
 	// this every unauthenticated request could make us open a fresh outbound connection.
@@ -86,6 +91,31 @@ type cachedInfo struct {
 	fetchedAt time.Time
 }
 
+type discoveryFetch struct {
+	done chan struct{}
+	info *InstanceInfo
+	err  error
+}
+
+// Called under d.mu only on writes. Expiry follows insertion time, so the
+// oldest entry is always the first to expire, regardless of how often it is read.
+func cacheDiscovery[T any](entries map[string]T, domain string, value T, limit int, at func(T) time.Time) {
+	if _, exists := entries[domain]; !exists && len(entries) >= limit {
+		var oldest string
+		for name, entry := range entries {
+			if oldest == "" || at(entry).Before(at(entries[oldest])) {
+				oldest = name
+			}
+		}
+		delete(entries, oldest)
+	}
+	entries[domain] = value
+}
+
+func rememberAttempt(entries map[string]time.Time, domain string) {
+	cacheDiscovery(entries, domain, time.Now(), maxDiscoveryAttempts, func(t time.Time) time.Time { return t })
+}
+
 // Discovery resolves a peer domain to its InstanceInfo, with an in-memory cache.
 type Discovery struct {
 	cfg        config.FederationConfig
@@ -95,7 +125,8 @@ type Discovery struct {
 	c          map[string]cachedInfo
 	failed     map[string]time.Time
 	// forced: when each domain was last re-fetched on demand (a signature failure).
-	forced map[string]time.Time
+	forced  map[string]time.Time
+	pending map[string]*discoveryFetch
 }
 
 func newFederationHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
@@ -127,6 +158,7 @@ func NewDiscovery(cfg config.FederationConfig) *Discovery {
 		c:          map[string]cachedInfo{},
 		failed:     map[string]time.Time{},
 		forced:     map[string]time.Time{},
+		pending:    map[string]*discoveryFetch{},
 	}
 }
 
@@ -161,8 +193,6 @@ func (d *Discovery) Lookup(ctx context.Context, domain string, force bool) (*Ins
 		// key rotation; inside the minute the request is judged on the cached key.
 		if at, ok := d.forced[domain]; ok && time.Since(at) < discoveryNegativeTTL {
 			force = false
-		} else {
-			d.forced[domain] = time.Now()
 		}
 	}
 	if !force {
@@ -175,18 +205,45 @@ func (d *Discovery) Lookup(ctx context.Context, domain string, force bool) (*Ins
 			return nil, fmt.Errorf("%w: %s (recent lookup failed)", ErrRemoteUnavailable, domain)
 		}
 	}
+	if existing := d.pending[domain]; existing != nil {
+		d.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-existing.done:
+			return existing.info, existing.err
+		}
+	}
+	if len(d.pending) >= maxDiscoveryFetches {
+		d.mu.Unlock()
+		return nil, fmt.Errorf("%w: too many peer lookups", ErrRemoteUnavailable)
+	}
+	// A domain may point into Fiber's request buffer. Only retain our own copy.
+	domain = strings.Clone(domain)
+	if force {
+		rememberAttempt(d.forced, domain)
+	}
+	call := &discoveryFetch{done: make(chan struct{})}
+	d.pending[domain] = call
 	d.mu.Unlock()
 
-	info, err := d.fetch(ctx, domain)
+	call.info, call.err = d.fetch(ctx, domain)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if err != nil {
-		d.failed[domain] = time.Now()
-		return nil, err
+	delete(d.pending, domain)
+	defer close(call.done)
+	if call.err != nil {
+		// A caller going away says nothing about the peer.
+		if ctx.Err() == nil {
+			rememberAttempt(d.failed, domain)
+		} else if force {
+			delete(d.forced, domain)
+		}
+		return nil, call.err
 	}
 	delete(d.failed, domain)
-	d.c[domain] = cachedInfo{info: info, fetchedAt: time.Now()}
-	return info, nil
+	cacheDiscovery(d.c, domain, cachedInfo{info: call.info, fetchedAt: time.Now()}, maxDiscoveryPeers, func(c cachedInfo) time.Time { return c.fetchedAt })
+	return call.info, nil
 }
 
 func (d *Discovery) fetch(ctx context.Context, domain string) (*InstanceInfo, error) {

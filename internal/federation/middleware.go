@@ -2,12 +2,14 @@ package federation
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/valyala/fasthttp"
 
 	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/logger"
@@ -19,6 +21,19 @@ const localsKeyDomain = "federation_domain"
 func RequesterDomain(c fiber.Ctx) string {
 	v, _ := c.Locals(localsKeyDomain).(string)
 	return v
+}
+
+// Federation control requests do not need the attachment-sized HTTP limit.
+// Use the registered route so query strings and path parameters cannot change
+// the allowance. Message and device relays retain their own payload limits.
+const maxControlBody = 4 << 20
+
+func isMessageRelay(path string) bool {
+	switch path {
+	case BasePath + "/rooms/messages", BasePath + "/spaces/messages", BasePath + "/announcements/deliver", BasePath + "/to_device":
+		return true
+	}
+	return false
 }
 
 // RequireInstance verifies the request signature (see signing.go), the peer policy, the
@@ -46,7 +61,11 @@ func (s *Service) RequireInstance() fiber.Handler {
 		if eq <= 0 {
 			return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "bad signature header"})
 		}
-		keyID, sig := sigHeader[:eq], sigHeader[eq+1:]
+		// Reject malformed signatures before hashing the body or contacting a peer.
+		keyID, sig := sigHeader[:eq], decodeSignature(sigHeader[eq+1:])
+		if sig == nil {
+			return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "bad signature header"})
+		}
 
 		fedPath := strings.TrimPrefix(c.Path(), BasePath)
 		if fedPath == "" {
@@ -54,6 +73,24 @@ func (s *Service) RequireInstance() fiber.Handler {
 		}
 		if q := c.Request().URI().QueryString(); len(q) > 0 {
 			fedPath += "?" + string(q)
+		}
+		if !isMessageRelay(c.Route().Path) {
+			if len(c.BodyRaw()) > maxControlBody {
+				return c.Status(http.StatusRequestEntityTooLarge).JSON(fiber.Map{"error": "federation request too large"})
+			}
+			if len(c.Request().Header.ContentEncoding()) != 0 {
+				// Cap expansion before hashing. The handler must see the same
+				// bytes we verify, without decompressing the request again.
+				decoded, err := c.Request().BodyUncompressedWithLimit(maxControlBody)
+				if errors.Is(err, fasthttp.ErrBodyTooLarge) {
+					return c.Status(http.StatusRequestEntityTooLarge).JSON(fiber.Map{"error": "federation request too large"})
+				}
+				if err != nil {
+					return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid federation body encoding"})
+				}
+				c.Request().Header.Del(fiber.HeaderContentEncoding)
+				c.Request().SetBodyRaw(decoded)
+			}
 		}
 		payload := signingPayload(c.Method(), fedPath, ts, nonce, c.Body())
 
@@ -64,12 +101,12 @@ func (s *Service) RequireInstance() fiber.Handler {
 			logger.Err("federation", err, map[string]any{"peer": domain, "stage": "discovery"})
 			return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "could not verify requesting instance"})
 		}
-		ok := info.KeyID == keyID && VerifySignature(info.PublicKey, payload, sig)
+		ok := info.KeyID == keyID && verifyDecodedSignature(info.PublicKey, payload, sig)
 		if !ok {
 			// The peer may have rotated its key: refresh once before giving up.
 			if fresh, ferr := s.discovery.Lookup(ctx, domain, true); ferr == nil {
 				info = fresh
-				ok = info.KeyID == keyID && VerifySignature(info.PublicKey, payload, sig)
+				ok = info.KeyID == keyID && verifyDecodedSignature(info.PublicKey, payload, sig)
 			}
 		}
 		if !ok {
