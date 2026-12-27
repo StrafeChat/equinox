@@ -555,6 +555,26 @@ type manageRoomCreate struct {
 	UserLimit   *int   `json:"user_limit,omitempty"`
 	Bitrate     *int   `json:"bitrate,omitempty"`
 	Stage       bool   `json:"stage,omitempty"`
+	// LinkURL and Forum as in spaces.CreateRoomInput. Custom emoji in a forum's tags keep the
+	// origin's ids on every instance.
+	LinkURL string               `json:"link_url,omitempty"`
+	Forum   *rooms.ForumSettings `json:"forum,omitempty"`
+}
+
+// roomCreateParams and input carry a room to be created to the origin and back into what its
+// service takes. Parent is the one field they leave out: its id is translated on the way.
+func roomCreateParams(in *spaces.CreateRoomInput) manageRoomCreate {
+	return manageRoomCreate{
+		Name: in.Name, Type: in.Type, E2EEEnabled: in.E2EEEnabled, UserLimit: in.UserLimit, Bitrate: in.Bitrate,
+		Stage: in.Stage, LinkURL: in.LinkURL, Forum: in.Forum,
+	}
+}
+
+func (p manageRoomCreate) input() *spaces.CreateRoomInput {
+	return &spaces.CreateRoomInput{
+		Name: p.Name, Type: p.Type, E2EEEnabled: p.E2EEEnabled, UserLimit: p.UserLimit, Bitrate: p.Bitrate,
+		Stage: p.Stage, LinkURL: p.LinkURL, Forum: p.Forum,
+	}
 }
 
 type manageRoomUpdate struct {
@@ -1133,7 +1153,7 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		in := &spaces.CreateRoomInput{Name: p.Name, Type: p.Type, E2EEEnabled: p.E2EEEnabled, UserLimit: p.UserLimit, Bitrate: p.Bitrate, Stage: p.Stage}
+		in := p.input()
 		if p.Parent != "" {
 			pid, err := id.Parse(p.Parent)
 			if err != nil {
@@ -1787,7 +1807,7 @@ func (s *Service) RemoteListAuditLog(ctx context.Context, origin string, spaceID
 }
 
 func (s *Service) RemoteCreateRoom(ctx context.Context, origin string, spaceID int64, user *auth.User, in *spaces.CreateRoomInput) (*rooms.Room, error) {
-	p := manageRoomCreate{Name: in.Name, Type: in.Type, E2EEEnabled: in.E2EEEnabled, UserLimit: in.UserLimit, Bitrate: in.Bitrate, Stage: in.Stage}
+	p := roomCreateParams(in)
 	if in.ParentID != nil {
 		oid, err := s.originRoomID(ctx, origin, *in.ParentID)
 		if err != nil {
