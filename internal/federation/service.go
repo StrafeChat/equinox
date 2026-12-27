@@ -1387,6 +1387,16 @@ func (s *Service) requesterFID(ctx context.Context, userID int64) (string, error
 	return s.FIDOf(u), nil
 }
 
+// SendToDeviceRemote hands a user's to-device messages (Olm sessions, room keys, call keys)
+// to the instance of the people they are for. The peer is tried at once, since a call or a
+// message is usually waiting on them. One that cannot be reached gets them through its
+// outbox: a room key is sent once and the sender's client then counts it as shared, so a lost
+// one leaves every message it opens unreadable there for good. A peer that is behind gets
+// them through the outbox too, because the room or membership that lets it accept them may
+// still be waiting there. The content is encrypted to the receiving device, as it is in a
+// device's own queue.
+//
+// An error means the messages were neither delivered nor saved, and the sender must try again.
 func (s *Service) SendToDeviceRemote(ctx context.Context, domain string, senderUserID, senderDeviceID int64, eventType string, msgs map[string]map[string]json.RawMessage) error {
 	sender, err := s.users.GetByID(ctx, senderUserID)
 	if err != nil {
@@ -1400,7 +1410,54 @@ func (s *Service) SendToDeviceRemote(ctx context.Context, domain string, senderU
 		SenderDeviceID: id.Format(senderDeviceID),
 		EventType:      eventType,
 		Messages:       msgs,
+		RelayID:        id.Format(id.Next()),
 	}
-	_, err = s.client.Do(ctx, domain, http.MethodPost, "/to_device", body, nil)
-	return err
+	if !s.peerBehind(ctx, domain) {
+		err := s.deliver(ctx, domain, http.MethodPost, "/to_device", body)
+		if err == nil {
+			return nil
+		}
+		if permanentRelayError(err) {
+			// The peer answered and will not take them; asking again would not change that.
+			logger.Warn("federation", "to-device relay to %s refused: %v", domain, err)
+			return nil
+		}
+		logger.Warn("federation", "to-device relay to %s failed: %v - queued", domain, err)
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return s.queueRelay(domain, http.MethodPost, "/to_device", raw)
+}
+
+// toDeviceSeenTTL is how long a to-device relay is remembered after it was stored. A repeat
+// comes from a sender whose first try was taken but whose answer got lost, so soon after.
+const toDeviceSeenTTL = 24 * time.Hour
+
+func (s *Service) toDeviceSeenKey(domain, relayID string) string {
+	prefix := ""
+	if s.cfg != nil {
+		prefix = s.cfg.Database.Redis.CachePrefix
+	}
+	return prefix + "federation:to_device:" + domain + ":" + relayID
+}
+
+// seenToDevice reports whether this relay was already stored. Unsure counts as no: a second
+// copy of a key is refused by the device, a missing one cannot be made up for.
+func (s *Service) seenToDevice(ctx context.Context, domain, relayID string) bool {
+	if relayID == "" || s.redis == nil {
+		return false
+	}
+	n, err := s.redis.Exists(ctx, s.toDeviceSeenKey(domain, relayID)).Result()
+	return err == nil && n > 0
+}
+
+func (s *Service) noteToDevice(ctx context.Context, domain, relayID string) {
+	if relayID == "" || s.redis == nil {
+		return
+	}
+	if err := s.redis.Set(ctx, s.toDeviceSeenKey(domain, relayID), "1", toDeviceSeenTTL).Err(); err != nil {
+		logger.Err("federation", err, map[string]any{"peer": domain, "stage": "to_device_seen"})
+	}
 }

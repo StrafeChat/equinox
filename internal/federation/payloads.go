@@ -291,4 +291,7 @@ type ToDevice struct {
 	SenderDeviceID string                                `json:"sender_device_id"`
 	EventType      string                                `json:"event_type"`
 	Messages       map[string]map[string]json.RawMessage `json:"messages"`
+	// RelayID is the same each time the sender tries this relay, so one that arrives twice is
+	// stored once. Empty from an older peer.
+	RelayID string `json:"relay_id,omitempty"`
 }

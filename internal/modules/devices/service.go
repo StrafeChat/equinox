@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -386,8 +387,65 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 	return out, nil
 }
 
+// claimAttempts is how often a device's key is asked for before the claim goes on without it.
+const claimAttempts = 3
+
+// claimRetryUntil ends the tries early when the database is slow rather than hiccuping: a
+// message is waiting on the claim.
+const claimRetryUntil = 5 * time.Second
+
+// claimRetryDelay is the pause before the next try, twice as long each time.
+var claimRetryDelay = 100 * time.Millisecond
+
+// takeKeys takes one key for each of n devices. A take that failed is tried again on its own:
+// the keys already taken are gone from the database, so an error for the whole claim would
+// throw them all away, and every retry by the client would throw away as many again until the
+// devices had none left. A device that keeps failing is left without a key, as one that has
+// none is, and gets the room key once a later claim works. Only when nothing could be taken
+// is that an error.
+func takeKeys(ctx context.Context, n int, take func(i int) (*OneTimeKey, error)) ([]*OneTimeKey, error) {
+	taken := make([]*OneTimeKey, n)
+	left := make([]int, n)
+	for i := range left {
+		left[i] = i
+	}
+	start, delay := time.Now(), claimRetryDelay
+	for attempt := 1; ; attempt++ {
+		errs := make([]error, len(left))
+		first := Concurrently(len(left), func(j int) error {
+			errs[j] = errors.New("key claim did not finish") // if take panics
+			taken[left[j]], errs[j] = take(left[j])
+			return errs[j]
+		})
+		if first == nil {
+			return taken, nil
+		}
+		var again []int
+		for j, err := range errs {
+			if err != nil {
+				again = append(again, left[j])
+			}
+		}
+		left = again
+		if attempt == claimAttempts || ctx.Err() != nil || time.Since(start) > claimRetryUntil {
+			if len(left) == n {
+				return nil, first
+			}
+			logger.Err("devices", first, map[string]any{"op": "keys/claim", "devices": n, "without_key": len(left)})
+			return taken, nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(delay):
+		}
+		delay *= 2
+	}
+}
+
 // ClaimKeys atomically consumes one one-time (or fallback) key per requested device,
-// forwarding to other instances for their users.
+// forwarding to other instances for their users. What could not be claimed is left out, and
+// an instance that did not answer is named in failures; the keys that were taken are always
+// returned.
 func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[string]map[string]string) (*ClaimKeysOutput, error) {
 	out := &ClaimKeysOutput{OneTimeKeys: map[string]map[string]json.RawMessage{}}
 	remote := map[string]map[string]map[string]string{}
@@ -419,13 +477,12 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 	// Taking a key is a lightweight transaction, which crosses regions however the rest of the
 	// database is read. One after another, a share to fifty new devices took seven seconds.
 	// Every device's pool is its own partition, so these do not contend with each other.
-	taken := make([]*OneTimeKey, len(local))
-	claimLocal := func() error {
-		return Concurrently(len(local), func(i int) error {
-			key, err := s.repo.TakeOneTimeKey(ctx, local[i].userID, local[i].deviceID)
-			taken[i] = key
-			return err
+	var taken []*OneTimeKey
+	claimLocal := func() (err error) {
+		taken, err = takeKeys(ctx, len(local), func(i int) (*OneTimeKey, error) {
+			return s.repo.TakeOneTimeKey(ctx, local[i].userID, local[i].deviceID)
 		})
+		return err
 	}
 
 	domains := domainsOf(remote)
@@ -455,7 +512,12 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 		return nil, err
 	}
 	if localErr != nil {
-		return nil, localErr
+		claimedElsewhere := slices.ContainsFunc(answers, func(a *ClaimKeysOutput) bool { return a != nil && len(a.OneTimeKeys) > 0 })
+		if !claimedElsewhere {
+			return nil, localErr
+		}
+		logger.Err("devices", localErr, map[string]any{"op": "keys/claim", "devices": len(local), "without_key": len(local)})
+		local = nil
 	}
 
 	for i, c := range local {
@@ -478,6 +540,12 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 
 	for i, res := range answers {
 		if res == nil {
+			// Matrix's convention, as in QueryKeys: the engine then waits before it asks that
+			// instance again, and tells its users' devices they have no key yet.
+			if out.Failures == nil {
+				out.Failures = map[string]json.RawMessage{}
+			}
+			out.Failures[domains[i]] = json.RawMessage(`{"errcode":"M_UNAVAILABLE"}`)
 			continue
 		}
 		for k, v := range res.OneTimeKeys {
@@ -501,7 +569,8 @@ func domainsOf[T any](m map[string]T) []string {
 // SendToDevice fans a set of to-device messages out to storage (for offline delivery)
 // and pushes them live over the gateway to any currently-connected session. "*" as a
 // device ID means every device the recipient currently has registered. Recipients on
-// other instances get theirs relayed there.
+// other instances get theirs relayed there, now or once their instance can be reached. An
+// error means some recipients have not got theirs and will not without another try.
 func (s *Service) SendToDevice(ctx context.Context, senderUserID, senderDeviceID int64, eventType string, messages map[string]map[string]json.RawMessage) error {
 	if err := validateToDevice(eventType, messages); err != nil {
 		return err
@@ -532,13 +601,13 @@ func (s *Service) SendToDevice(ctx context.Context, senderUserID, senderDeviceID
 	timing.Mark(ctx, "to_device_local")
 	defer timing.Mark(ctx, "to_device_remote")
 	domains := domainsOf(remote)
-	_ = Concurrently(len(domains), func(i int) error {
-		if err := s.router.SendToDeviceRemote(ctx, domains[i], senderUserID, senderDeviceID, eventType, remote[domains[i]]); err != nil {
+	return Concurrently(len(domains), func(i int) error {
+		err := s.router.SendToDeviceRemote(ctx, domains[i], senderUserID, senderDeviceID, eventType, remote[domains[i]])
+		if err != nil {
 			logger.Err("devices", err, map[string]any{"federation_peer": domains[i], "op": "to_device"})
 		}
-		return nil
+		return err
 	})
-	return nil
 }
 
 // DeliverFromRemote stores/pushes to-device messages relayed by another instance. Only

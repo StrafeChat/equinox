@@ -90,6 +90,10 @@ Go identifiers, error strings, docs:
   asynchronous replica failover is not supported as an ID authority. Claims and federation
   outbox ownership fail closed when Redis cannot confirm them. New jobs must still tolerate
   retry after interruption and document their idempotence.
+- **A room key is sent once, and claimed keys are gone.** A client counts a key as shared when
+  `send_to_device` succeeds, so that may succeed only when every recipient's instance has it,
+  refused it, or will get it from the outbox (`federation/service.go`, `SendToDeviceRemote`).
+  A claim returns whatever it took: never fail a whole claim for one device (`takeKeys`).
 - **Permission snapshots are operation-local Scylla reads.** Do not add a shared Redis or
   singleflight snapshot cache without a durable revision protocol covering writes, reads,
   publication and failed invalidation. A cache fill after revocation must never resurrect
