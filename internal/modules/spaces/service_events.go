@@ -382,7 +382,7 @@ func (s *Service) editLocalEvent(ctx context.Context, actorID, spaceID, eventID 
 	}
 	moved := e.RoomID != was.RoomID
 	if was.Cover != e.Cover {
-		s.releaseEventCover(ctx, spaceID, was.Cover)
+		s.releaseEventCover(ctx, spaceID, was.Cover, true)
 	}
 	s.audit(ctx, spaceID, actorID, AuditEventUpdate, id.Format(eventID), changes, "")
 	if moved {
@@ -441,7 +441,7 @@ func (s *Service) dropEvent(ctx context.Context, e *SpaceEvent) error {
 	if err := s.events.DeleteEvent(ctx, e.SpaceID, e.ID); err != nil {
 		return err
 	}
-	s.releaseEventCover(ctx, e.SpaceID, e.Cover)
+	s.releaseEventCover(ctx, e.SpaceID, e.Cover, true)
 	s.publishEvent(ctx, "SPACE_EVENT_DELETE", e)
 	if s.mirrorOrigin(ctx, e.SpaceID) == "" {
 		s.fedEventChanged(ctx, e, false, true)
@@ -764,7 +764,7 @@ func (s *Service) deleteEvents(ctx context.Context, spaceID int64) error {
 		if err := s.events.DeleteEvent(ctx, spaceID, list[i].ID); err != nil {
 			return err
 		}
-		s.releaseEventCover(ctx, spaceID, list[i].Cover)
+		s.releaseEventCover(ctx, spaceID, list[i].Cover, false)
 	}
 	return nil
 }
@@ -811,11 +811,16 @@ func (s *Service) ApplyMirrorEvent(ctx context.Context, e *SpaceEvent) error {
 		if err := s.queueEvent(ctx, e, now); err != nil {
 			return err
 		}
+		applied, err := s.events.UpdateEvent(ctx, e)
+		if err != nil || !applied {
+			// A concurrent delete owns the cleanup and notification.
+			return err
+		}
 		if e.RoomID != was.RoomID {
 			s.publishEventGone(ctx, e, s.eventLostTo(ctx, was, e))
 		}
-		if _, err := s.events.UpdateEvent(ctx, e); err != nil {
-			return err
+		if was.Cover != e.Cover {
+			s.releaseEventCover(ctx, e.SpaceID, was.Cover, true)
 		}
 	} else if e.Counts == was.Counts {
 		return nil
