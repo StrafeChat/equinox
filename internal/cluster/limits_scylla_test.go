@@ -129,35 +129,44 @@ func TestLiveScyllaConnCapCrossNodeConcurrentAndExpiry(t *testing.T) {
 		}
 	}
 
+	// Which node won how many of those was up to the race. From here on someone else, with
+	// three connections on Dallas and two on Germany.
+	const settledUser = userID + 100
+	for i := range maxConns {
+		if ok, err := capStore.Acquire(ctx, settledUser, nodes[i%len(nodes)], maxConns, 30*time.Second); err != nil || !ok {
+			t.Fatalf("Acquire(%s) #%d: ok=%v err=%v", nodes[i%len(nodes)], i, ok, err)
+		}
+	}
+
 	// Releasing 1 slot on Dallas frees exactly 1 slot for Germany.
-	if err := capStore.Release(ctx, userID, "dallas-gw-1"); err != nil {
+	if err := capStore.Release(ctx, settledUser, "dallas-gw-1"); err != nil {
 		t.Fatalf("Release dallas: %v", err)
 	}
-	if ok, err := capStore.Acquire(ctx, userID, "germany-gw-1", maxConns, 30*time.Second); err != nil || !ok {
+	if ok, err := capStore.Acquire(ctx, settledUser, "germany-gw-1", maxConns, 30*time.Second); err != nil || !ok {
 		t.Fatalf("post-release Acquire germany: ok=%v err=%v", ok, err)
 	}
-	if ok, err := capStore.Acquire(ctx, userID, "dallas-gw-1", maxConns, 30*time.Second); err != nil || ok {
+	if ok, err := capStore.Acquire(ctx, settledUser, "dallas-gw-1", maxConns, 30*time.Second); err != nil || ok {
 		t.Fatalf("back-at-cap Acquire dallas: ok=%v err=%v", ok, err)
 	}
 
 	// Each region sees the other's connections, never its own.
 	for _, n := range nodes {
-		if held, err := capStore.HeldElsewhere(ctx, userID, n); err != nil || !held {
+		if held, err := capStore.HeldElsewhere(ctx, settledUser, n); err != nil || !held {
 			t.Fatalf("HeldElsewhere(%s) = %v, %v", n, held, err)
 		}
 	}
-	if held, err := capStore.HeldElsewhere(ctx, userID+1, nodes[0]); err != nil || held {
+	if held, err := capStore.HeldElsewhere(ctx, settledUser+1, nodes[0]); err != nil || held {
 		t.Fatalf("HeldElsewhere for a user nobody holds = %v, %v", held, err)
 	}
 
 	// Renew Germany at +20s, let Dallas expire at +31s (simulating Dallas crash):
 	// Dallas's slots are freed while Germany's renewed slots stay counted.
 	capStore.now = func() time.Time { return now.Add(20 * time.Second) }
-	if err := capStore.Renew(ctx, userID, "germany-gw-1", 30*time.Second); err != nil {
+	if err := capStore.Renew(ctx, settledUser, "germany-gw-1", 30*time.Second); err != nil {
 		t.Fatalf("Renew germany: %v", err)
 	}
 	capStore.now = func() time.Time { return now.Add(31 * time.Second) }
-	if ok, err := capStore.Acquire(ctx, userID, "germany-gw-1", maxConns, 30*time.Second); err != nil || !ok {
+	if ok, err := capStore.Acquire(ctx, settledUser, "germany-gw-1", maxConns, 30*time.Second); err != nil || !ok {
 		t.Fatalf("after Dallas lease expiry, Germany should reclaim freed slot: ok=%v err=%v", ok, err)
 	}
 }
