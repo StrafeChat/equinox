@@ -594,6 +594,12 @@ func (h *Hub) handleRedisMessage(msg *redis.Message) {
 			time.AfterFunc(500*time.Millisecond, func() { h.disconnectUser(uid) })
 		}
 	}
+	// The same for one session, that of a device removed from the account.
+	if env.Type == DeviceRevokedEvent && env.UserID != "" {
+		if uid, sid, ok := endedSession(&env); ok {
+			time.AfterFunc(500*time.Millisecond, func() { h.disconnectSession(uid, sid) })
+		}
+	}
 	// A subscription is authorized once, when it is made; membership is what authorized a
 	// space or room, so losing it must end the subscription too, or a kicked or banned
 	// member keeps streaming the room. The API tells the user themselves about every such
@@ -884,6 +890,24 @@ func (h *Hub) disconnectUser(userID int64) {
 	}
 	if len(targets) > 0 {
 		logger.Info("stargate", "closed %d connection(s) for revoked user_id=%d", len(targets), userID)
+	}
+}
+
+// disconnectSession closes the connections of one of a user's sessions.
+func (h *Hub) disconnectSession(userID, sessionID int64) {
+	h.regMu.RLock()
+	var targets []*Client
+	for c := range h.byUser[userID] {
+		if c.sessionID == sessionID {
+			targets = append(targets, c)
+		}
+	}
+	h.regMu.RUnlock()
+	for _, c := range targets {
+		c.hangUp()
+	}
+	if len(targets) > 0 {
+		logger.Info("stargate", "closed %d connection(s) of a removed device of user_id=%d", len(targets), userID)
 	}
 }
 

@@ -342,6 +342,12 @@ Go identifiers, error strings, docs:
   answer's `interaction` is set by the server (`messages/interaction.go`), never read from a
   bot's body, and across instances the origin believes it only with a ticket signed by the
   person's home (`federation/commands.go`).
+- **Revoking an encryption device lasts, and signs it out** (`internal/modules/devices/revoke.go`,
+  migration 088). Deleting its keys is not enough: a client that is still signed in publishes them
+  again (`ensureServerHasDeviceKeys`). The id goes to `revoked_devices` and is refused to sign-ins
+  from before, and the session on the device's row (`session_id`, written on every use) is ended.
+  Anything new that acts as the caller's own device must refuse a revoked one the same way. A device
+  the idle sweep removed is not revoked and may come back.
 - **Bots in encrypted rooms (`messages/answer.go`)**: a bot never has a room key and reads nothing
   people write there. In an encrypted *space* room people may use its commands (except those on a
   message, which would hand it the message), buttons, menus and forms, and an answer to one is the

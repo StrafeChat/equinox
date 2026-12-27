@@ -24,24 +24,28 @@ import (
 //
 // A removed device that does return publishes the same identity again on its next sync (web
 // client: ensureServerHasDeviceKeys). What it missed comes from the key backup, which the
-// account's other devices filled meanwhile.
+// account's other devices filled meanwhile. A device somebody revoked cannot (revoke.go).
 const (
 	idleSweepEvery = 24 * time.Hour
 	idleSweepCheck = time.Hour
 )
 
-// noteDeviceUse records that a device collected its messages today. Days, not times: nothing
-// needs more, and it keeps this to one write per device a day.
-func (s *Service) noteDeviceUse(ctx context.Context, userID, deviceID int64) error {
-	d, err := s.repo.GetDeviceKeys(ctx, userID, deviceID)
-	if err != nil || d == nil {
-		return err
-	}
+// noteDeviceUse records that a device collected its messages today, and with which sign-in. Days,
+// not times: nothing needs more, and it keeps this to one write per device a day (and one per
+// sign-in).
+func (s *Service) noteDeviceUse(ctx context.Context, d *DeviceKeys, in SignIn) error {
 	today := time.Now().UTC().Truncate(24 * time.Hour)
-	if !d.UpdatedAt.Before(today) {
+	at, session := d.UpdatedAt, d.SessionID
+	if at.Before(today) {
+		at = today
+	}
+	if in.SessionID != 0 {
+		session = in.SessionID
+	}
+	if at.Equal(d.UpdatedAt) && session == d.SessionID {
 		return nil
 	}
-	return s.repo.TouchDevice(ctx, userID, deviceID, today)
+	return s.repo.TouchDevice(ctx, d.UserID, d.DeviceID, at, session)
 }
 
 // StartIdleDeviceSweeper removes unused devices once a day for the process lifetime. days is

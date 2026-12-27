@@ -189,6 +189,9 @@ func SetupDevicesRoutes(d Deps) {
 	rel := newRelationshipChecker(d, roomRepo, spaceSvc, userRepo)
 	devSvc.SetRelationshipChecker(rel)
 
+	// Revoking a device signs it out: its session, not only its keys.
+	devSvc.SetSessionEnder(sessionRepo.Revoke)
+
 	devSvc.StartIdleDeviceSweeper(context.Background(), d.Config.Flags.DeviceIdleDays)
 
 	devHandler := devices.NewHandler(devSvc, rel)

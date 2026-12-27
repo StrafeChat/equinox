@@ -97,7 +97,7 @@ func (h *Handler) CreateDevice(c fiber.Ctx) error {
 	if user == nil {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
 	}
-	deviceID, err := h.svc.CreateDevice(c.Context(), user.ID)
+	deviceID, err := h.svc.CreateDevice(c.Context(), user.ID, signInOf(c))
 	if err != nil {
 		logger.Err("devices", err, map[string]any{"user_id": user.ID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
@@ -142,7 +142,26 @@ func (h *Handler) ListDevices(c fiber.Ctx) error {
 	return c.JSON(out)
 }
 
-// RevokeDevice deletes a device's keys. DELETE /devices/:device_id
+// signInOf is the session behind a request (the zero SignIn for a bot).
+func signInOf(c fiber.Ctx) SignIn {
+	s := auth.GetSession(c)
+	if s == nil {
+		return SignIn{}
+	}
+	return SignIn{SessionID: s.SessionID, CreatedAt: s.CreatedAt}
+}
+
+// refusedAsRevoked answers a revoked device. One whose sign-in was ended for it gets the 401 every
+// client takes as "signed out"; the others are told to register as a new device.
+func refusedAsRevoked(c fiber.Ctx, err error) error {
+	if errors.Is(err, errSignedOut) {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "session revoked"})
+	}
+	return c.Status(http.StatusGone).JSON(fiber.Map{"error": ErrDeviceRevoked.Error(), "code": "device_revoked"})
+}
+
+// RevokeDevice removes a device for good and signs it out. DELETE /devices/:device_id
+// session says what became of its sign-in: ended, yours or unknown (see Service.RevokeDevice).
 func (h *Handler) RevokeDevice(c fiber.Ctx) error {
 	user := auth.GetUser(c)
 	if user == nil {
@@ -152,14 +171,15 @@ func (h *Handler) RevokeDevice(c fiber.Ctx) error {
 	if err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid device_id"})
 	}
-	if err := h.svc.RevokeDevice(c.Context(), user.ID, deviceID); err != nil {
+	session, err := h.svc.RevokeDevice(c.Context(), user.ID, deviceID, signInOf(c))
+	if err != nil {
 		if err == ErrDeviceNotFound {
 			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "device not found"})
 		}
 		logger.Err("devices", err, map[string]any{"user_id": user.ID, "device_id": deviceID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
-	return c.Status(http.StatusNoContent).Send(nil)
+	return c.JSON(fiber.Map{"session": session})
 }
 
 // UploadKeys uploads/replenishes a device's key material. POST /devices/:device_id/keys/upload
@@ -176,8 +196,11 @@ func (h *Handler) UploadKeys(c fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &in); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid json"})
 	}
-	out, err := h.svc.UploadKeys(c.Context(), user.ID, deviceID, &in)
+	out, err := h.svc.UploadKeys(c.Context(), user.ID, deviceID, signInOf(c), &in)
 	if err != nil {
+		if errors.Is(err, ErrDeviceRevoked) {
+			return refusedAsRevoked(c, err)
+		}
 		if err == ErrDeviceNotFound {
 			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "device not found - call POST /devices first"})
 		}
@@ -356,8 +379,11 @@ func (h *Handler) PollToDevice(c fiber.Ctx) error {
 	if err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid device_id"})
 	}
-	msgs, err := h.svc.PollToDevice(c.Context(), user.ID, deviceID)
+	msgs, err := h.svc.PollToDevice(c.Context(), user.ID, deviceID, signInOf(c))
 	if err != nil {
+		if errors.Is(err, ErrDeviceRevoked) {
+			return refusedAsRevoked(c, err)
+		}
 		logger.Err("devices", err, map[string]any{"user_id": user.ID, "device_id": deviceID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
