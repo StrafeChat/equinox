@@ -18,8 +18,6 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/spacelayout"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/modules/users"
-	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/limiter"
 )
 
 // relationshipResolver adapts federation's handle lookup to the relationships handler,
@@ -119,11 +117,7 @@ func SetupUsersRoutes(d Deps) {
 	// requireAuth alone put no ceiling on that. Same budget as the login-time MFA routes;
 	// enable gets it too, since it accepts a six-digit code. Wrong passwords also count
 	// against the account itself (confirmPassword).
-	twoFactorLimiter := limiter.New(limiter.Config{
-		KeyGenerator: clientKey,
-		Max:          10,
-		Expiration:   time.Minute,
-	})
+	twoFactorLimiter := securityLimiter("two_factor_settings", 10, time.Minute, clientKey)
 	me.Get("/2fa", authHandler.TwoFactorStatus)
 	me.Post("/2fa/totp/setup", twoFactorLimiter, authHandler.SetupTOTP)
 	me.Post("/2fa/totp/enable", twoFactorLimiter, authHandler.EnableTOTP)
@@ -136,11 +130,7 @@ func SetupUsersRoutes(d Deps) {
 	// Ask for the email verification link again. Each call is a delivery, so the same
 	// budget as the unauthenticated forgot-password route, on top of the per-account
 	// one-a-minute cooldown in the service.
-	emailRequestLimiter := limiter.New(limiter.Config{
-		KeyGenerator: clientKey,
-		Max:          5,
-		Expiration:   15 * time.Minute,
-	})
+	emailRequestLimiter := securityLimiter("email_verification", 5, 15*time.Minute, clientKey)
 	me.Post("/email/verification", emailRequestLimiter, authHandler.SendVerificationEmail)
 
 	// Changing the address (auth/handler_email_change.go). A person's session only: the
@@ -148,14 +138,6 @@ func SetupUsersRoutes(d Deps) {
 	// route has its own limiters - never authLimiter, twoFactorLimiter or the request
 	// limiter above, whose budgets other routes depend on - and the service adds a
 	// per-user cooldown, a per-target cap and a failed-step-up budget in Redis.
-	ipLimiter := func(max int, per time.Duration) fiber.Handler {
-		return limiter.New(limiter.Config{
-			KeyGenerator: clientKey,
-			Max:          max,
-			Expiration:   per,
-			LimitReached: rateLimited,
-		})
-	}
 	me.Get("/email", ipLimiter(60, time.Minute), perUserLimiter(30, time.Minute), authHandler.GetEmail)
 	me.Post("/email", ipLimiter(10, time.Minute), perUserLimiter(5, 15*time.Minute), authHandler.RequestEmailChange)
 	me.Post("/email/confirm", ipLimiter(10, time.Minute), perUserLimiter(10, 15*time.Minute), authHandler.ConfirmEmailChange)

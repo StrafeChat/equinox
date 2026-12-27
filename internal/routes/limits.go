@@ -110,6 +110,10 @@ func securityLimiter(bucket string, max int, per time.Duration, keyGen func(fibe
 	}
 }
 
+func ipLimiter(limit int, per time.Duration) fiber.Handler {
+	return routeLimiter("address", limit, per, clientKey)
+}
+
 // perUserLimiter rate-limits a route per signed-in account (falling back to the client
 // address), so one account cannot flood an endpoint from many addresses and one NAT does not
 // throttle everyone behind it. Mount it after RequireAuth.

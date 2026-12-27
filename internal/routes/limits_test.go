@@ -2,6 +2,8 @@ package routes
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http/httptest"
 	"os"
 	"strconv"
@@ -13,6 +15,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/federation"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 )
 
@@ -102,4 +105,32 @@ func TestRedisLimiterScopes(t *testing.T) {
 	check("/b/2", 204)
 	rdb.Close()
 	check("/b/3", 503)
+}
+
+func TestRedisLimiterFederationGroup(t *testing.T) {
+	useTestLimiterRedis(t)
+	// A distinct test /64 keeps repeated runs independent.
+	n := time.Now().UnixNano()
+	prefix := fmt.Sprintf("2001:db8:%x:%x::", (n>>16)&65535, n&65535)
+	for i, path := range []string{"/users/lookup", "/discover"} {
+		app := fiber.New()
+		app.Use(func(c fiber.Ctx) error {
+			c.RequestCtx().SetRemoteAddr(&net.TCPAddr{IP: net.ParseIP(prefix + strconv.Itoa(i+1))})
+			return c.Next()
+		})
+		group := app.Group(federation.BasePath, federationLimiter())
+		group.Get(path, (&federation.Service{}).RequireInstance())
+		req := httptest.NewRequest("GET", federation.BasePath+path, nil)
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 401 {
+			t.Fatalf("unsigned request: HTTP %d", res.StatusCode)
+		}
+		if got := res.Header.Get("X-RateLimit-Remaining"); got != strconv.Itoa(1199-i) {
+			t.Fatalf("replica %d %s has %s remaining, want %d", i, path, got, 1199-i)
+		}
+	}
 }

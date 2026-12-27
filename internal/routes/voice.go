@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/gofiber/fiber/v3/middleware/limiter"
-
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/middleware"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
@@ -74,7 +72,7 @@ func SetupVoiceRoutes(d Deps) {
 	svc.RunReconciler(context.Background())
 
 	// Joining mints a token and touches LiveKit; keep a runaway client from hammering it.
-	joinLimiter := limiter.New(limiter.Config{KeyGenerator: clientKey, Max: 30, Expiration: time.Minute})
+	joinLimiter := sharedLimiter("voice_join", 30, time.Minute, clientKey)
 
 	r := d.App.Group("/rooms", requireAuth)
 	r.Post("/:id/voice/join", joinLimiter, h.Join)

@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/limiter"
 
 	"github.com/StrafeChat/equinox/internal/federation"
 	"github.com/StrafeChat/equinox/internal/middleware"
@@ -67,9 +66,6 @@ func SetupConnectionsRoutes(d Deps) {
 	svc := newConnectionsService(d, userRepo)
 	svc.StartRecheckWorker(context.Background())
 	h := connectionsHandler(d, svc)
-	ipLimiter := func(max int, per time.Duration) fiber.Handler {
-		return limiter.New(limiter.Config{KeyGenerator: clientKey, Max: max, Expiration: per, LimitReached: rateLimited})
-	}
 
 	d.App.Get("/connections/providers", ipLimiter(60, time.Minute), h.Providers)
 	d.App.Get("/connections/bluesky/client-metadata.json", ipLimiter(120, time.Minute), h.BlueskyClientMetadata)

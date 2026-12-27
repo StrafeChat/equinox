@@ -3,7 +3,6 @@ package routes
 import (
 	"github.com/StrafeChat/equinox/internal/nebula"
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/limiter"
 	"net/http"
 	"strings"
 	"time"
@@ -54,7 +53,7 @@ func SetupApplicationRoutes(d Deps) {
 	middleware.SetBotRequestHook(d.BotStats.Request)
 
 	// Creating an app mints a bot user and secrets; keep a runaway client in check.
-	writeLimiter := limiter.New(limiter.Config{KeyGenerator: clientKey, Max: 20, Expiration: time.Minute})
+	writeLimiter := sharedLimiter("application_write", 20, time.Minute, clientKey)
 
 	registerCommandDeclareRoutes(d, requireAuth, svc, userRepo)
 	// A bot has no other business here: it cannot create applications (and so more bots).
