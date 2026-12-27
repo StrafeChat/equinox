@@ -6,12 +6,15 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
+	"github.com/StrafeChat/equinox/internal/modules/push"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
+	"github.com/StrafeChat/equinox/internal/redistest"
 )
 
 // whRepo is the message store a webhook's messages go through.
@@ -308,5 +311,78 @@ func TestWebhookFilesAreTheWebhooks(t *testing.T) {
 	m := w.send(t, WebhookSend{Attachments: []string{"801"}, Masquerade: Masquerade{Name: "CI"}})
 	if len(w.repo.stored[m.ID].Attachments()) != 1 || mine.MessageID == nil || *mine.MessageID != m.ID {
 		t.Errorf("file not claimed: %+v", mine)
+	}
+}
+
+// A webhook of the space's origin notifies a mirror's members of what the origin let it
+// mention: it is no member here, so there are no permissions of its own to ask for.
+func TestARelayedWebhookMessageNotifies(t *testing.T) {
+	ctx := context.Background()
+	push.SetProducing(true)
+	defer push.SetProducing(false)
+	hook := int64(hookID)
+	for name, tc := range map[string]struct {
+		m    Message
+		want []int64
+		wide bool
+		jobs int
+	}{
+		"everyone":             {m: Message{MentionEveryone: true}, want: []int64{alice, bob, carol}, jobs: 1},
+		"a role":               {m: Message{MentionRoles: []int64{mods}}, want: []int64{bob, carol}, wide: true, jobs: 1},
+		"a silent everyone":    {m: Message{MentionEveryone: true, Flags: FlagSilent}},
+		"silent, by name":      {m: Message{Mentions: []int64{alice}, MentionRoles: []int64{mods}, Flags: FlagSilent}, wide: true},
+		"nobody in particular": {m: Message{}, jobs: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newMirrorWorld()
+			rdb, mem := redistest.New()
+			w.svc.redis = rdb
+			mem.AddToSet("push:users", id.Format(alice), id.Format(bob), id.Format(carol))
+			m := tc.m
+			m.ID, m.RoomID, m.SenderID, m.WebhookID, m.Plaintext, m.CreatedAt = 901, mirrorRoom, hook, &hook, "deployed", time.Now()
+			m.SetMasquerade(&Masquerade{Kind: MasqueradeWebhook, Name: "CI"})
+			for _, uid := range []int64{alice, bob, carol} {
+				w.rooms.totals[uid]++ // an earlier mention, still unread
+			}
+			if err := w.svc.CreateFederated(ctx, mirrorRoom, []int64{alice, bob, carol}, &m); err != nil {
+				t.Fatal(err)
+			}
+			if got := sorted(w.rooms.incremented); !slices.Equal(got, tc.want) {
+				t.Errorf("badges for %v, want %v", got, tc.want)
+			}
+			if len(w.auth.wideRoles) > 0 && w.auth.wideRoles[0] != tc.wide {
+				t.Errorf("roles expanded %v", w.auth.wideRoles)
+			}
+			if n := len(mem.Stream("push:jobs")); n != tc.jobs {
+				t.Errorf("%d push jobs, want %d", n, tc.jobs)
+			}
+			if m.MentionEveryone != tc.m.MentionEveryone {
+				t.Error("the message no longer says whom it mentions")
+			}
+			if err := w.svc.DeleteFederated(ctx, mirrorRoom, 901); err != nil {
+				t.Fatal(err)
+			}
+			if got := sorted(w.rooms.decremented); !slices.Equal(got, tc.want) {
+				t.Errorf("its delete took back %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A silent message never moved a badge, so deleting it where it was posted eats nobody's.
+func TestDeletingASilentWebhookMessage(t *testing.T) {
+	w := newWhWorld(nil)
+	m := w.send(t, WebhookSend{Content: "@everyone <@2>", MassMentions: true, Silent: true, Masquerade: Masquerade{Name: "CI"}})
+	if !m.Silent() || CleanFlags(m.Flags)&FlagSilent == 0 {
+		t.Fatalf("flags %d do not say silent", m.Flags)
+	}
+	w.rooms.totals[alice] = 1
+	w.svc.rollbackDeletedMentionsSync(context.Background(), w.rooms.room, []int64{alice, bob, carol}, m)
+	if len(w.rooms.decremented) != 0 {
+		t.Errorf("took back %v", w.rooms.decremented)
+	}
+	// Only a webhook can be silent.
+	if (&Message{SenderID: alice, Flags: FlagSilent}).Silent() {
+		t.Error("a member's message is silent")
 	}
 }

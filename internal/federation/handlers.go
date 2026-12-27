@@ -1043,6 +1043,12 @@ func (h *Handler) ToDevice(c fiber.Ctx) error {
 	if body.EventType == "" {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "event_type required"})
 	}
+	if len(body.RelayID) > 32 {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid relay_id"})
+	}
+	if h.svc.seenToDevice(c.Context(), requester, body.RelayID) {
+		return c.SendStatus(http.StatusNoContent)
+	}
 	// A peer's user may push to-device traffic (Olm sessions, room keys) only to people
 	// they can exchange keys with - the gate the key endpoints apply.
 	recipients := make([]string, 0, len(body.Messages))
@@ -1060,6 +1066,7 @@ func (h *Handler) ToDevice(c fiber.Ctx) error {
 	if err := h.svc.devSvc.DeliverFromRemote(c.Context(), sender.ID, senderDeviceID, body.Sender.FID, body.EventType, filtered); err != nil {
 		return fail(c, err, map[string]any{"peer": requester})
 	}
+	h.svc.noteToDevice(c.Context(), requester, body.RelayID)
 	return c.SendStatus(http.StatusNoContent)
 }
 

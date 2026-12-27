@@ -374,6 +374,10 @@ func (c *Client) handleUnsubscribe(d interface{}) {
 	}
 }
 
+// OpSend data is copied to every subscriber. Bound its encoded size separately
+// from the socket read limit shared by all operations.
+const maxSendDataBytes = 4 * 1024
+
 func (c *Client) handleSend(d interface{}) {
 	payload, ok := d.(map[string]interface{})
 	if !ok {
@@ -400,7 +404,12 @@ func (c *Client) handleSend(d interface{}) {
 		return
 	}
 
-	c.hub.publish(c, "space", spaceID, payload)
+	data, err := json.Marshal(payload)
+	if err != nil || len(data) > maxSendDataBytes {
+		c.sendError(4003, "send payload exceeds 4096 bytes")
+		return
+	}
+	c.hub.publish(c, "space", spaceID, data)
 }
 
 // deliver queues an event from the hub: after READY, or held until it (see readySent).

@@ -31,6 +31,9 @@ const (
 	FlagPublished = 1 << 0
 	// FlagIsCrosspost: a published copy, posted in a following room.
 	FlagIsCrosspost = 1 << 1
+	// FlagSilent: a webhook posted it without notifying anyone (Discord's
+	// SUPPRESS_NOTIFICATIONS): no mention badges, no push. See Message.Silent.
+	FlagSilent = 1 << 12
 	// FlagHasSnapshot: a forward.
 	FlagHasSnapshot = 1 << 14
 	// FlagWithheld: written by a bot of another instance that this one's administrators
@@ -43,7 +46,7 @@ const (
 	// get it as mention_here.
 	FlagMentionHere = 1 << 22
 	// storedFlags are the flags a message may carry; anything else on the wire is dropped.
-	storedFlags = FlagPublished | FlagIsCrosspost | FlagHasSnapshot | FlagAnswer | FlagMentionHere
+	storedFlags = FlagPublished | FlagIsCrosspost | FlagSilent | FlagHasSnapshot | FlagAnswer | FlagMentionHere
 )
 
 // Reference types (Discord's message_reference.type).
@@ -407,7 +410,7 @@ func (s *Service) addReferenceFields(out map[string]interface{}, m *Message) {
 		"embeds":           embeds,
 		"timestamp":        snap.CreatedAt,
 		"edited_timestamp": snap.EditedAt,
-		"flags":            CleanFlags(snap.Flags) &^ FlagAnswer,
+		"flags":            CleanFlags(snap.Flags) &^ (FlagAnswer | FlagMentionHere),
 	}
 	if snap.Attachments == nil {
 		msg["attachments"] = []Attachment{}

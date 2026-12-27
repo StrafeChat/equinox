@@ -210,7 +210,7 @@ func (h *Handler) PostEventCover(c fiber.Ctx) error {
 	e, err := h.svc.SetEventCover(c.Context(), user.ID, ids[0], ids[1], url)
 	if err != nil {
 		if status, _, refused := HTTPError(err); refused && status < http.StatusInternalServerError {
-			h.svc.releaseEventCover(c.Context(), ids[0], url)
+			h.svc.releaseEventCover(c.Context(), ids[0], url, false)
 		}
 		return spaceError(c, err, fields)
 	}

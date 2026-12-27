@@ -51,6 +51,7 @@ const (
 	outboxMaxDelay    = 30 * time.Second
 	outboxPoll        = 2 * time.Minute // an idle worker looks anyway, for entries another process wrote
 	outboxSendTimeout = 30 * time.Second
+	outboxBehind      = 5 * time.Second // a relay waiting longer than this means the peer is not keeping up
 	// outboxLeaseTTL outlasts one send (outboxSendTimeout) and one backoff (outboxMaxDelay),
 	// the longest a worker goes between renewals; it is also how long a replica waits for a
 	// holder that died to let go.
@@ -105,16 +106,35 @@ func (s *Service) send(domain, method, path string, body any) {
 		logger.Err("federation", err, map[string]any{"peer": domain, "path": path})
 		return
 	}
+	if err := s.queueRelay(domain, method, path, raw); err != nil {
+		// The store is the durable part; without it the relay is still worth one try.
+		logger.Err("federation", err, map[string]any{"peer": domain, "path": path, "stage": "outbox"})
+		s.enqueue(domain, func() { s.deliverOnce(domain, method, path, json.RawMessage(raw)) })
+	}
+}
+
+// queueRelay writes a relay to the peer's outbox and wakes its worker. Once it returns nil
+// the relay is durable.
+func (s *Service) queueRelay(domain, method, path string, raw []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	e := &OutboxEntry{Domain: domain, Seq: id.Next(), Method: method, Path: path, Body: string(raw), CreatedAt: time.Now().UTC()}
 	if err := s.repo.PutOutbox(ctx, e, outboxTTL); err != nil {
-		// The store is the durable part; without it the relay is still worth one try.
-		logger.Err("federation", err, map[string]any{"peer": domain, "path": path, "stage": "outbox"})
-		s.enqueue(domain, func() { s.deliverOnce(domain, method, path, json.RawMessage(raw)) })
-		return
+		return err
 	}
 	s.wakeOutbox(domain)
+	return nil
+}
+
+// peerBehind reports whether relays to a peer have been waiting long enough that it is down
+// or catching up, not merely busy. A store that cannot say counts as not behind.
+func (s *Service) peerBehind(ctx context.Context, domain string) bool {
+	head, err := s.repo.ListOutbox(ctx, domain, 1)
+	if err != nil {
+		logger.Err("federation", err, map[string]any{"peer": domain, "stage": "outbox"})
+		return false
+	}
+	return len(head) > 0 && time.Since(head[0].CreatedAt) > outboxBehind
 }
 
 // deliverWith is the one call that hands a relay to a peer: the signed client.

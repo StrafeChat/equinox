@@ -23,13 +23,24 @@ func (s *Service) canMassMention(ctx context.Context, room *rooms.Room, senderID
 	return err == nil && permissions.Has(perms, permissions.PermMentionEveryone)
 }
 
+// mentionsWidely is canMassMention for a message that exists. A webhook is nobody's member and
+// has no permissions to look up: whether it may (its mass_mentions) was settled as it posted,
+// by the space's origin, the only instance a webhook's message is taken from
+// (federation.webhookFromEvent). What the message says it mentions is what it may.
+func (s *Service) mentionsWidely(ctx context.Context, room *rooms.Room, m *Message) bool {
+	if m.IsWebhookMessage() {
+		return room.SpaceID != nil
+	}
+	return s.canMassMention(ctx, room, m.SenderID)
+}
+
 // A relay can declare mentions even in an encrypted room. Check them against
 // the mirror's copy of the permissions before storing or notifying anyone.
 func (s *Service) filterRelayMentions(ctx context.Context, room *rooms.Room, m *Message) {
 	if !m.MentionEveryone && len(m.MentionRoles) == 0 {
 		return
 	}
-	wide := s.canMassMention(ctx, room, m.SenderID)
+	wide := s.mentionsWidely(ctx, room, m)
 	m.MentionEveryone = m.MentionEveryone && wide
 	if len(m.MentionRoles) == 0 {
 		return
@@ -48,12 +59,11 @@ func (s *Service) filterRelayMentions(ctx context.Context, room *rooms.Room, m *
 // kept with the message; their current permission in the room is the closest stand-in, and
 // on a mirror it reads the origin's roles and overrides, so the badge a relayed message adds
 // and the one its delete takes back agree.
-func (s *Service) roleMentionHolders(ctx context.Context, room *rooms.Room, senderID int64, roleIDs []int64) []int64 {
-	if len(roleIDs) == 0 || room == nil || room.SpaceID == nil || s.spaceAuth == nil {
+func (s *Service) roleMentionHolders(ctx context.Context, room *rooms.Room, m *Message) []int64 {
+	if len(m.MentionRoles) == 0 || room == nil || room.SpaceID == nil || s.spaceAuth == nil {
 		return nil
 	}
-	canMassMention := s.canMassMention(ctx, room, senderID)
-	held, err := s.spaceAuth.ListSpaceMemberUserIDsByRoles(ctx, *room.SpaceID, roleIDs, canMassMention)
+	held, err := s.spaceAuth.ListSpaceMemberUserIDsByRoles(ctx, *room.SpaceID, m.MentionRoles, s.mentionsWidely(ctx, room, m))
 	if err != nil {
 		return nil
 	}

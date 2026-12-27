@@ -1070,7 +1070,7 @@ func (h *Hub) unsubscribe(c *Client, typ, id string) {
 	h.subMu.Unlock()
 }
 
-func (h *Hub) publish(c *Client, typ, id string, payload map[string]interface{}) {
+func (h *Hub) publish(c *Client, typ, id string, payload json.RawMessage) {
 	env := RedisEnvelope{
 		Type:    "MESSAGE",
 		SpaceID: id,

@@ -13,19 +13,26 @@ import (
 type keyRepo struct {
 	Repository
 	delay time.Duration
-	fail  int64
+	fail  int64 // this device's claims always fail
+	flaky int64 // this one's first two do
+	down  bool
 
 	mu    sync.Mutex
 	taken map[int64]int
+	tried map[int64]int
 }
 
 func (r *keyRepo) TakeOneTimeKey(_ context.Context, userID, deviceID int64) (*OneTimeKey, error) {
 	time.Sleep(r.delay)
-	if deviceID == r.fail {
-		return nil, errors.New("database down")
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.tried == nil {
+		r.tried = map[int64]int{}
+	}
+	r.tried[deviceID]++
+	if r.down || deviceID == r.fail || deviceID == r.flaky && r.tried[deviceID] < 3 {
+		return nil, errors.New("database down")
+	}
 	r.taken[deviceID]++
 	if deviceID%10 == 0 {
 		return nil, nil // no keys left
@@ -82,10 +89,103 @@ func TestClaimKeysIsConcurrent(t *testing.T) {
 	}
 }
 
-func TestClaimKeysReportsAFailure(t *testing.T) {
-	r := &keyRepo{fail: 5, taken: map[int64]int{}}
+// Keys that were taken are gone from the database, so one device's failure must not throw
+// away everyone else's, and trying it again must not take a second key from them.
+func TestClaimKeysKeepsWhatItTook(t *testing.T) {
+	fastRetries(t)
+	r := &keyRepo{fail: 5, flaky: 6, taken: map[int64]int{}}
+	out, err := (&Service{repo: r}).ClaimKeys(context.Background(), 1, claimFor(9))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for d := 1; d <= 9; d++ {
+		_, got := out.OneTimeKeys[fmt.Sprintf("@%d:here.test", d%7+1)][fmt.Sprint(d)]
+		if got != (d != 5) {
+			t.Errorf("device %d answered: %v", d, got)
+		}
+		if n := r.taken[int64(d)]; d != 5 && n != 1 {
+			t.Errorf("device %d gave up %d keys", d, n)
+		}
+	}
+	if r.tried[5] != claimAttempts {
+		t.Errorf("the failing device was tried %d times", r.tried[5])
+	}
+}
+
+// With nothing taken there is nothing to lose, and the sender must know it failed.
+func TestClaimKeysReportsATotalFailure(t *testing.T) {
+	fastRetries(t)
+	r := &keyRepo{down: true, taken: map[int64]int{}}
 	if _, err := (&Service{repo: r}).ClaimKeys(context.Background(), 1, claimFor(20)); err == nil {
 		t.Fatal("a failed claim was reported as success")
+	}
+	// Another instance's keys were taken, though.
+	s := &Service{repo: r, router: claimPeers{}}
+	req := claimFor(3)
+	req["@8:up.test"] = map[string]string{"80": "signed_curve25519"}
+	req["@9:down.test"] = map[string]string{"90": "signed_curve25519"}
+	out, err := s.ClaimKeys(context.Background(), 1, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.OneTimeKeys) != 1 || out.OneTimeKeys["@8:up.test"]["80"] == nil {
+		t.Errorf("claimed %v", out.OneTimeKeys)
+	}
+	if len(out.Failures) != 1 || out.Failures["down.test"] == nil {
+		t.Errorf("failures %v, want down.test", out.Failures)
+	}
+}
+
+func fastRetries(t *testing.T) {
+	was := claimRetryDelay
+	claimRetryDelay = time.Millisecond
+	t.Cleanup(func() { claimRetryDelay = was })
+}
+
+type claimPeers struct{ peers }
+
+func (claimPeers) ClaimRemote(_ context.Context, domain string, _ int64, req map[string]map[string]string) (*ClaimKeysOutput, error) {
+	if domain == "down.test" {
+		return nil, errors.New("unreachable")
+	}
+	out := &ClaimKeysOutput{OneTimeKeys: map[string]map[string]json.RawMessage{}}
+	for u, byDevice := range req {
+		out.OneTimeKeys[u] = map[string]json.RawMessage{}
+		for d := range byDevice {
+			out.OneTimeKeys[u][d] = json.RawMessage(`{}`)
+		}
+	}
+	return out, nil
+}
+
+type relayRepo struct{ Repository }
+
+func (relayRepo) GetDeviceKeys(_ context.Context, userID, deviceID int64) (*DeviceKeys, error) {
+	return &DeviceKeys{UserID: userID, DeviceID: deviceID}, nil
+}
+
+type relayPeers struct{ peers }
+
+func (relayPeers) LocalFID(int64) string { return "@1:here.test" }
+func (relayPeers) SendToDeviceRemote(_ context.Context, domain string, _, _ int64, _ string, _ map[string]map[string]json.RawMessage) error {
+	if domain == "lost.test" {
+		return errors.New("neither delivered nor saved")
+	}
+	return nil
+}
+
+// The client counts a key as shared when this succeeds, so it must not when one is lost.
+func TestSendToDeviceReportsALostRelay(t *testing.T) {
+	s := &Service{repo: relayRepo{}, router: relayPeers{}}
+	to := func(domain string) error {
+		return s.SendToDevice(context.Background(), 1, 2, "m.room.encrypted",
+			map[string]map[string]json.RawMessage{"@8:" + domain: {"80": json.RawMessage(`{}`)}})
+	}
+	if err := to("up.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := to("lost.test"); err == nil {
+		t.Fatal("a lost key share was reported as sent")
 	}
 }
 
