@@ -68,13 +68,8 @@ func (s *service) StepUp(ctx context.Context, u *User, in StepUpInput) (*User, e
 // StepUpErrorStatus is the HTTP status and code for an error StepUp returns (0, "" for any
 // other error), for handlers outside this package.
 func StepUpErrorStatus(err error) (int, string) {
-	switch {
-	case errors.Is(err, ErrPasswordRequired), errors.Is(err, ErrStepUpBothCodes):
+	if errors.Is(err, ErrPasswordRequired) {
 		return http.StatusBadRequest, "invalid_body"
-	case errors.Is(err, ErrSecondFactorRequired):
-		return http.StatusForbidden, "mfa_required"
-	case errors.Is(err, ErrReauthLocked):
-		return http.StatusTooManyRequests, "reauth_locked"
 	}
 	return twoFactorErrorStatus(err)
 }

@@ -32,7 +32,7 @@ func TestRemoveLastFactor(t *testing.T) {
 				tf.totp[101] = "enabled"
 			}
 			tf.passkeys[101] = tc.keys
-			if err := tf.CreateRecoveryCodes(ctx, 101, []string{"old"}); err != nil {
+			if err := tf.CreateRecoveryCodes(ctx, 101, []string{hashRecoveryCode("AAAAA-11111"), hashRecoveryCode("BBBBB-22222")}); err != nil {
 				t.Fatal(err)
 			}
 			app := fiber.New()
@@ -48,7 +48,7 @@ func TestRemoveLastFactor(t *testing.T) {
 			if tc.removeTOTP {
 				method, path = "POST", "/totp/disable"
 			}
-			res, err := app.Test(httptest.NewRequest(method, path, strings.NewReader(`{"password":"test password"}`)))
+			res, err := app.Test(httptest.NewRequest(method, path, strings.NewReader(`{"password":"test password","recovery_code":"AAAAA-11111"}`)))
 			if err != nil {
 				t.Fatal(err)
 			}

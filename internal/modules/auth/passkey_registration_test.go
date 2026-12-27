@@ -29,7 +29,7 @@ func TestPasskeyRegistration(t *testing.T) {
 				t.Fatal(err)
 			}
 			begin := func() error {
-				_, err := s.BeginWebAuthnRegistration(ctx, uid, "test password")
+				_, err := s.BeginWebAuthnRegistration(ctx, uid, StepUpInput{Password: "test password", RecoveryCode: "AAAAA-11111"})
 				return err
 			}
 			finish := func() error {
@@ -51,6 +51,9 @@ func TestPasskeyRegistration(t *testing.T) {
 			// Another enrollment reached the limit between begin and finish.
 			tf := s.tfrepo.(*memTwoFactor)
 			tf.passkeys[uid] = 20
+			if err := tf.CreateRecoveryCodes(ctx, uid, []string{hashRecoveryCode("AAAAA-11111")}); err != nil {
+				t.Fatal(err)
+			}
 			for _, op := range []func() error{finish, begin} {
 				err := op()
 				if status, code := twoFactorErrorStatus(err); status != 409 || code != "passkey_limit" {

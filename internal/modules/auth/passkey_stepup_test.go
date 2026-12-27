@@ -114,6 +114,17 @@ func (r *keyRows) UpdateWebAuthnCredential(_ context.Context, prev WebAuthnCrede
 	return nil
 }
 
+func (r *keyRows) GetWebAuthnCredential(_ context.Context, _ int64, id string) (*WebAuthnCredentialRow, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, row := range r.rows {
+		if row.CredentialID == id {
+			return &row, nil
+		}
+	}
+	return nil, nil
+}
+
 func (r *keyRows) DeleteWebAuthnCredential(_ context.Context, _ int64, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -145,10 +156,11 @@ func passkeyService(t *testing.T, backend string) (*service, *keyRows, *totpStat
 	return s, rows, st
 }
 
-func enroll(t *testing.T, s *service, host, id string) (*softKey, []string) {
+// enroll adds a passkey; proof is needed when the account has a second factor already.
+func enroll(t *testing.T, s *service, host, id string, proof ...StepUpInput) (*softKey, []string) {
 	t.Helper()
 	ctx := context.Background()
-	c, err := s.BeginWebAuthnRegistration(ctx, factorUID, factorPass)
+	c, err := s.BeginWebAuthnRegistration(ctx, factorUID, append(proof, StepUpInput{Password: factorPass})[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +303,7 @@ func TestPasskeysAfterTheInstanceMoved(t *testing.T) {
 	}
 
 	// The same security key can be added again for the new address, and both are listed.
-	enroll(t, s, "new.example.net", "key-two")
+	enroll(t, s, "new.example.net", "key-two", StepUpInput{Password: factorPass, RecoveryCode: codes[9]})
 	if m := login().Methods; len(m) != 1 || m[0] != "webauthn" {
 		t.Errorf("after adding again: methods %v", m)
 	}
@@ -347,8 +359,13 @@ func TestFailedEnrollmentLeavesNoFactor(t *testing.T) {
 	timeout := errors.New("storage timed out")
 	s, rows, st := passkeyService(t, "regional")
 
-	first, _ := enroll(t, s, keyHost, "first")
-	c, err := s.BeginWebAuthnRegistration(ctx, factorUID, factorPass)
+	first, codes := enroll(t, s, keyHost, "first")
+	proof := func() StepUpInput {
+		code := codes[0]
+		codes = codes[1:]
+		return StepUpInput{Password: factorPass, RecoveryCode: code}
+	}
+	c, err := s.BeginWebAuthnRegistration(ctx, factorUID, proof())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +377,7 @@ func TestFailedEnrollmentLeavesNoFactor(t *testing.T) {
 		t.Errorf("%d passkeys stored, want the first only", len(rows.rows))
 	}
 	// Registering a key that is there already fails without removing it.
-	if c, err = s.BeginWebAuthnRegistration(ctx, factorUID, factorPass); err != nil {
+	if c, err = s.BeginWebAuthnRegistration(ctx, factorUID, proof()); err != nil {
 		t.Fatal(err)
 	}
 	rows.lose = timeout
@@ -372,7 +389,7 @@ func TestFailedEnrollmentLeavesNoFactor(t *testing.T) {
 	}
 
 	s.repo = losingUsers{s.repo.(totpUsers), &timeout}
-	secret, _, err := s.SetupTOTP(ctx, factorUID, factorPass)
+	secret, _, err := s.SetupTOTP(ctx, factorUID, proof())
 	if err != nil {
 		t.Fatal(err)
 	}

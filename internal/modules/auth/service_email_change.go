@@ -221,11 +221,6 @@ func stepUpPlan(has2FA, totpEnabled, hasPasskey bool, in StepUpInput) (stepUpFac
 // row. Wrong passwords, codes and passkey answers count against the account's hourly budget
 // (emailChangeReauthMax), which the caller checks first; a missing one does not. The password
 // comes first, so a wrong one spends neither a code nor a passkey challenge.
-//
-// Known weak link, not fixed here: DisableTOTP, RegenerateRecoveryCodes and
-// DeleteWebAuthnCredential need only the password, so someone holding a session and the
-// password can strip or replace the second factor first and then pass this check. Until
-// those three demand the factor too, the factor here is defence in depth.
 func (s *service) verifyStepUp(ctx context.Context, u *User, in StepUpInput) (*User, error) {
 	in, err := in.normalized()
 	if err != nil {
@@ -238,14 +233,27 @@ func (s *service) verifyStepUp(ctx context.Context, u *User, in StepUpInput) (*U
 		}
 		return nil, err
 	}
+	if err := s.checkSecondFactor(ctx, real, in); err != nil {
+		return nil, err
+	}
+	if s.redis != nil {
+		_ = s.redis.Del(ctx, s.emailChangeReauthKey(real.ID)).Err()
+	}
+	return real, nil
+}
+
+// checkSecondFactor asks for the account's second factor when it has one; real is the
+// uncached row, whose password has been checked. Wrong codes and passkey answers count
+// against the hourly budget.
+func (s *service) checkSecondFactor(ctx context.Context, real *User, in StepUpInput) error {
 	// Uncached, like Login: the cached user carries no TOTP state.
 	enabled, cipher, err := s.tfrepo.GetTOTPState(ctx, real.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	creds, err := s.tfrepo.ListWebAuthnCredentials(ctx, real.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	hasPasskey := len(s.credentialsHere(creds)) > 0
 	factor, err := stepUpPlan(enabled || len(creds) > 0, enabled && cipher != "", hasPasskey, in)
@@ -253,42 +261,39 @@ func (s *service) verifyStepUp(ctx context.Context, u *User, in StepUpInput) (*U
 		if errors.Is(err, ErrInvalidTOTPCode) || errors.Is(err, ErrInvalidWebAuthnResponse) {
 			s.countReauthFailure(ctx, real.ID)
 		}
-		return nil, err
+		return err
 	}
 	switch factor {
 	case factorTOTP:
 		secret, err := decryptTOTPSecret(s.cfg.TwoFactor.TOTPEncryptionKey, cipher)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		// The replay guard: a code accepted once (here or at login) is refused again.
 		if err := s.verifyTOTPCode(ctx, real.ID, in.Code, secret); err != nil {
 			if errors.Is(err, ErrInvalidTOTPCode) {
 				s.countReauthFailure(ctx, real.ID)
 			}
-			return nil, err
+			return err
 		}
 	case factorRecovery:
 		applied, err := s.tfrepo.ConsumeRecoveryCode(ctx, real.ID, hashRecoveryCode(in.RecoveryCode))
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !applied {
 			s.countReauthFailure(ctx, real.ID)
-			return nil, ErrInvalidRecoveryCode
+			return ErrInvalidRecoveryCode
 		}
 	case factorPasskey:
 		if err := s.checkPasskeyStepUp(ctx, real, in.Passkey); err != nil {
 			if errors.Is(err, ErrInvalidWebAuthnResponse) {
 				s.countReauthFailure(ctx, real.ID)
 			}
-			return nil, err
+			return err
 		}
 	}
-	if s.redis != nil {
-		_ = s.redis.Del(ctx, s.emailChangeReauthKey(real.ID)).Err()
-	}
-	return real, nil
+	return nil
 }
 
 func (s *service) countReauthFailure(ctx context.Context, userID int64) {
