@@ -37,8 +37,11 @@ func onlyHere(text string) bool { return !mentionOnlyEveryoneRe.MatchString(text
 
 // mentionNotifySet is whose mention badge a new message moves: those it names (named, directly
 // or through a role) and, with @everyone or @here, the participants that reaches; never the
-// sender, nor anyone who ignores them.
+// sender, nor anyone who ignores them; nobody at all for a silent one.
 func (s *Service) mentionNotifySet(ctx context.Context, m *Message, participants, named []int64) []int64 {
+	if m.Silent() {
+		return nil
+	}
 	notify := resolveMentionNotifySet(m.SenderID, participants, named, m.MentionEveryone)
 	if m.MentionsHere() {
 		notify = s.withoutOffline(ctx, m.ID, notify, named)

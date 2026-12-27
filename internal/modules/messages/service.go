@@ -413,7 +413,7 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 	notifyUserIDs := m.Mentions
 	var fromRoles []int64
 	if len(m.MentionRoles) > 0 && room != nil {
-		fromRoles = s.roleMentionHolders(ctx, room, m.SenderID, m.MentionRoles)
+		fromRoles = s.roleMentionHolders(ctx, room, m)
 		notifyUserIDs = append(append([]int64{}, m.Mentions...), fromRoles...)
 	}
 	var roleMentioned []int64
@@ -424,8 +424,10 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 			s.markMentionsCounted(ctx, m.ID)
 		}
 	}
-	pushTo, pushAll := pushMentioned(m, notifyUserIDs, notify)
-	s.pushFederated(ctx, roomID, participants, m, pushTo, pushAll)
+	if !m.Silent() {
+		pushTo, pushAll := pushMentioned(m, notifyUserIDs, notify)
+		s.pushFederated(ctx, roomID, participants, m, pushTo, pushAll)
+	}
 	if s.redis != nil && s.cfg != nil {
 		s.publishRoom(ctx, room, roomID, "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m))
 	}
@@ -1789,8 +1791,11 @@ func (s *Service) rollbackDeletedMentions(ctx context.Context, room *rooms.Room,
 }
 
 func (s *Service) rollbackDeletedMentionsSync(ctx context.Context, room *rooms.Room, fanout []int64, msg *Message) {
+	if msg.Silent() {
+		return // it moved no badge
+	}
 	notifyUserIDs := msg.Mentions
-	if fromRoles := s.roleMentionHolders(ctx, room, msg.SenderID, msg.MentionRoles); len(fromRoles) > 0 {
+	if fromRoles := s.roleMentionHolders(ctx, room, msg); len(fromRoles) > 0 {
 		notifyUserIDs = append(append([]int64{}, msg.Mentions...), fromRoles...)
 	}
 	everyone := msg.MentionEveryone && (!msg.MentionsHere() || s.hereRemembered(ctx, msg.ID))

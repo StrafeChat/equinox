@@ -79,6 +79,9 @@ func (m *Message) IsWebhookMessage() bool {
 	return m != nil && m.WebhookID != nil && *m.WebhookID == m.SenderID
 }
 
+// Silent: the message notifies nobody, whomever it mentions. Only a webhook can ask for that.
+func (m *Message) Silent() bool { return m.IsWebhookMessage() && m.Flags&FlagSilent != 0 }
+
 // senderUserID is the user who sent the message, 0 when it was a webhook (or the system).
 func senderUserID(m *Message) int64 {
 	if m.IsWebhookMessage() {
@@ -319,6 +322,9 @@ func (s *Service) CreateFromWebhook(ctx context.Context, in *WebhookSend) (*Mess
 		MentionRoles:    roles,
 	}
 	m.setMentionsHere(onlyHere(in.Content))
+	if in.Silent {
+		m.Flags |= FlagSilent
+	}
 	mq := in.Masquerade
 	mq.Kind = MasqueradeWebhook
 	m.SetMasquerade(&mq)

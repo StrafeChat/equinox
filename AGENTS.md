@@ -431,7 +431,9 @@ Go identifiers, error strings, docs:
   at execute with 403 `room_encrypted`; turning encryption on stops a room's webhooks,
   `spaces.WebhookHooks`), never a PM, never a channel hosted on another instance. Pings go
   through Discord's `allowed_mentions`, and `@everyone`/`@here`/roles notify only when the
-  webhook's `mass_mentions` was turned on by someone holding Mention Everyone. Names (the
+  webhook's `mass_mentions` was turned on by someone holding Mention Everyone; a mirror takes
+  the origin's word for it (`mentionsWidely`), and a silent execute travels as `FlagSilent`, so
+  it notifies nobody there either. Names (the
   webhook's and a per-message `username`) pass `internal/masquerade`: no reserved, staff or
   role names, compared on a confusable-folded skeleton. Every mutation is audit-logged
   (`webhook_*`; with the token itself, actor 0 and `via: token`) and fires
