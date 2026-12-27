@@ -105,14 +105,15 @@ func (s *Service) SetStats(r *botstats.Recorder, origin func(ctx context.Context
 // ---- declaring -------------------------------------------------------------------------------
 
 // ownApp is the application whose commands the caller may change: a bot its own, a person one
-// they own.
+// they own. The oldest bots have a user id of their own; one of those may name its application by
+// either id, so callers go on with the id of the application returned.
 func (s *Service) ownApp(ctx context.Context, caller *auth.User, appID int64) (*applications.Application, error) {
 	if caller.Bot {
 		app, err := s.apps.AppForBot(ctx, caller.ID)
 		if err != nil {
 			return nil, err
 		}
-		if app == nil || app.ID != appID {
+		if app == nil || (appID != app.ID && appID != caller.ID) {
 			return nil, refusal(http.StatusForbidden, "not_yours", "a bot may only change its own commands")
 		}
 		return app, nil
@@ -135,10 +136,11 @@ func sortCommands(list []Command) {
 
 // Commands is an application's commands, for the application.
 func (s *Service) Commands(ctx context.Context, caller *auth.User, appID int64) ([]Command, error) {
-	if _, err := s.ownApp(ctx, caller, appID); err != nil {
+	app, err := s.ownApp(ctx, caller, appID)
+	if err != nil {
 		return nil, err
 	}
-	list, err := s.store.ListCommands(ctx, appID)
+	list, err := s.store.ListCommands(ctx, app.ID)
 	sortCommands(list)
 	return list, err
 }
@@ -163,7 +165,8 @@ func checkCounts(byKey map[commandKey]bool) error {
 // everything the application has: what is not in it goes. A command that did not change keeps
 // its version.
 func (s *Service) Declare(ctx context.Context, caller *auth.User, appID int64, list []Input, all bool) ([]Command, error) {
-	if _, err := s.ownApp(ctx, caller, appID); err != nil {
+	app, err := s.ownApp(ctx, caller, appID)
+	if err != nil {
 		return nil, err
 	}
 	keys := map[commandKey]bool{}
@@ -177,7 +180,7 @@ func (s *Service) Declare(ctx context.Context, caller *auth.User, appID int64, l
 		}
 		keys[k] = true
 	}
-	have, err := s.store.ListCommands(ctx, appID)
+	have, err := s.store.ListCommands(ctx, app.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +200,7 @@ func (s *Service) Declare(ctx context.Context, caller *auth.User, appID int64, l
 	for i := range list {
 		in := &list[i]
 		k := commandKey{in.Type, in.Name}
-		c := Command{ID: id.Next(), ApplicationID: appID, Type: in.Type, Name: in.Name, Definition: in.Definition, CreatedAt: now, UpdatedAt: now}
+		c := Command{ID: id.Next(), ApplicationID: app.ID, Type: in.Type, Name: in.Name, Definition: in.Definition, CreatedAt: now, UpdatedAt: now}
 		c.Version = c.ID
 		if was := old[k]; was != nil {
 			delete(old, k)
@@ -214,7 +217,7 @@ func (s *Service) Declare(ctx context.Context, caller *auth.User, appID int64, l
 	}
 	if all {
 		for _, gone := range old {
-			if err := s.store.DeleteCommand(ctx, appID, gone.ID); err != nil {
+			if err := s.store.DeleteCommand(ctx, app.ID, gone.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -233,14 +236,18 @@ func sameDefinition(a, b *Definition) bool {
 
 // Remove deletes one command.
 func (s *Service) Remove(ctx context.Context, caller *auth.User, appID, commandID int64) error {
-	list, err := s.Commands(ctx, caller, appID)
+	app, err := s.ownApp(ctx, caller, appID)
+	if err != nil {
+		return err
+	}
+	list, err := s.store.ListCommands(ctx, app.ID)
 	if err != nil {
 		return err
 	}
 	if !slices.ContainsFunc(list, func(c Command) bool { return c.ID == commandID }) {
 		return ErrUnknownCommand
 	}
-	return s.store.DeleteCommand(ctx, appID, commandID)
+	return s.store.DeleteCommand(ctx, app.ID, commandID)
 }
 
 // ---- finding ---------------------------------------------------------------------------------
