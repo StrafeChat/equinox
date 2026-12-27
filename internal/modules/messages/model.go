@@ -88,7 +88,7 @@ type Message struct {
 	// not rewrite history.
 	MasqueradeJSON string `db:"masquerade" json:"-"`
 	// Flags are Discord's message flags that Strafe uses (FlagPublished, FlagIsCrosspost,
-	// FlagHasSnapshot; forward.go).
+	// FlagHasSnapshot, ...; forward.go).
 	Flags int `db:"flags" json:"flags,omitempty"`
 	// ReferenceJSON is the message_reference of a published copy (its original) or a forward
 	// (its source), stored form (Reference). SnapshotJSON is a forward's copy of its source
@@ -222,7 +222,9 @@ type CreateMessageInput struct {
 	ReplyMention    bool     `json:"reply_mention,omitempty"`
 	Mentions        []string `json:"mentions,omitempty"`
 	MentionEveryone bool     `json:"mention_everyone,omitempty"`
-	MentionRoles    []string `json:"mention_roles,omitempty"`
+	// MentionHere says the mention is an @here: only those online now (mention_here.go).
+	MentionHere  bool     `json:"mention_here,omitempty"`
+	MentionRoles []string `json:"mention_roles,omitempty"`
 	// Attachments are ids returned by POST /rooms/:id/attachments, uploaded by this same
 	// user into this same room and not yet used by another message.
 	Attachments []string `json:"attachments,omitempty"`

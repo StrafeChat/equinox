@@ -30,23 +30,12 @@ func (s *Service) withoutIgnorers(ctx context.Context, senderID, msgID int64, no
 	if len(ignorers) == 0 {
 		return notify
 	}
-	if s.redis != nil {
-		members := make([]interface{}, len(ignorers))
-		for i, uid := range ignorers {
-			members[i] = uid
-		}
-		pipe := s.redis.Pipeline()
-		pipe.SAdd(ctx, s.mentionsUncountedKey(msgID), members...)
-		pipe.Expire(ctx, s.mentionsUncountedKey(msgID), mentionsCountedFor)
-		if _, err := pipe.Exec(ctx); err != nil {
-			logger.Err("messages", err, map[string]any{"step": "record uncounted mentions"})
-		}
-	}
+	s.rememberUncounted(ctx, msgID, ignorers)
 	return slices.DeleteFunc(slices.Clone(notify), func(uid int64) bool { return slices.Contains(ignorers, uid) })
 }
 
-// withoutUncounted drops from a deleted message's notify set whoever withoutIgnorers left out
-// when it was sent.
+// withoutUncounted drops from a deleted message's notify set whoever withoutIgnorers and
+// withoutOffline left out when it was sent.
 func (s *Service) withoutUncounted(ctx context.Context, msgID int64, notify []int64) []int64 {
 	if len(notify) == 0 || s.redis == nil {
 		return notify
@@ -55,7 +44,11 @@ func (s *Service) withoutUncounted(ctx context.Context, msgID int64, notify []in
 	if err != nil || len(skipped) == 0 {
 		return notify
 	}
-	return slices.DeleteFunc(slices.Clone(notify), func(uid int64) bool { return slices.Contains(skipped, id.Format(uid)) })
+	skip := make(map[string]struct{}, len(skipped))
+	for _, uid := range skipped {
+		skip[uid] = struct{}{}
+	}
+	return slices.DeleteFunc(slices.Clone(notify), func(uid int64) bool { _, ok := skip[id.Format(uid)]; return ok })
 }
 
 func (s *Service) mentionsUncountedKey(msgID int64) string {

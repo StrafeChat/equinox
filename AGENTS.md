@@ -401,9 +401,13 @@ Go identifiers, error strings, docs:
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code
-  that counts mentions passes its notify set through `messages.Service.withoutIgnorers`, which
-  also records who was left out so a delete takes back only what was counted; push reads
+  that counts mentions gets its notify set from `messages.Service.mentionNotifySet`
+  (`withoutIgnorers`), which also records who was left out so a delete takes back only what was counted; push reads
   `UserInfo.silences`. Never put the set in a user payload.
+- **`@here` is an `@everyone` for those online (`messages/mention_here.go`)**: `mention_everyone`
+  stays true and `FlagMentionHere` (`mention_here` to clients) narrows it, so older clients and
+  instances treat it as `@everyone`. Online is what others see: somebody invisible gets no badge,
+  or it would give them away. Push takes the people it reached, not "everyone".
 - **Room webhooks (`internal/modules/webhooks`, messages in `messages/webhook.go`)**:
   Discord-compatible incoming webhooks for a space's text rooms (and a voice room's text),
   made with **Manage Webhooks** (bit 31, room-scoped) or managed by the bot of the

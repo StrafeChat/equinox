@@ -489,6 +489,9 @@ func (s *Service) messageToJSON(m *Message, reactions []ReactionSummary) fiber.M
 	if m.MentionEveryone {
 		out["mention_everyone"] = true
 	}
+	if m.MentionsHere() {
+		out["mention_here"] = true
+	}
 	if len(m.MentionRoles) > 0 {
 		out["mention_roles"] = formatIDs(m.MentionRoles)
 	}
