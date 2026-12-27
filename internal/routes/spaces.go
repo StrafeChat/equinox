@@ -123,7 +123,7 @@ func SetupSpacesRoutes(d Deps) {
 	// A member's roles: the whole list, or one role added / removed (Discord's Add / Remove
 	// Guild Member Role, what role bots call). One budget across the three, so alternating
 	// between them buys nothing.
-	memberRolesLimit := perUserLimiter(120, time.Minute)
+	memberRolesLimit := sharedLimiter("member_roles", 120, time.Minute, accountKey)
 	r.Put("/:id/members/:userId/roles", memberRolesLimit, spaceHandler.PutMemberRoles)
 	r.Put("/:id/members/:userId/roles/:roleId", memberRolesLimit, spaceHandler.PutMemberRole)
 	r.Delete("/:id/members/:userId/roles/:roleId", memberRolesLimit, spaceHandler.DeleteMemberRole)

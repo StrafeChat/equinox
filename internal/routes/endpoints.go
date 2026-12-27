@@ -24,7 +24,7 @@ func registerEndpointRoutes(d Deps, r fiber.Router, apps *applications.Service, 
 	d.Endpoints.SetApplications(apps)
 	d.Endpoints.SetNotify(notify)
 	h := endpoints.NewHandler(d.Endpoints)
-	read := perUserLimiter(60, time.Minute)
+	read := sharedLimiter("endpoint_read", 60, time.Minute, accountKey)
 	r.Get("/:id/endpoint", read, h.Get)
 	r.Get("/:id/endpoint/deliveries", read, h.Deliveries)
 	// Each makes this instance call an address of the caller's choosing, twice.
