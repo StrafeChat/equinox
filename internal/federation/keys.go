@@ -129,12 +129,20 @@ func (s *Signer) Sign(msg []byte) string {
 
 // VerifySignature checks sigB64 over msg with a peer's base64 public key.
 func VerifySignature(pubB64 string, msg []byte, sigB64 string) bool {
-	pub, err := base64.StdEncoding.DecodeString(pubB64)
-	if err != nil || len(pub) != ed25519.PublicKeySize {
-		return false
-	}
+	return verifyDecodedSignature(pubB64, msg, decodeSignature(sigB64))
+}
+
+func decodeSignature(sigB64 string) []byte {
 	sig, err := base64.StdEncoding.DecodeString(sigB64)
 	if err != nil || len(sig) != ed25519.SignatureSize {
+		return nil
+	}
+	return sig
+}
+
+func verifyDecodedSignature(pubB64 string, msg, sig []byte) bool {
+	pub, err := base64.StdEncoding.DecodeString(pubB64)
+	if err != nil || len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
 		return false
 	}
 	return ed25519.Verify(ed25519.PublicKey(pub), msg, sig)

@@ -34,8 +34,8 @@ func SetupFederationRoutes(d Deps) {
 	g.Get("/instance", h.Instance)
 
 	s2s := d.Federation.RequireInstance()
-	g.Get("/users/lookup", s2s, h.LookupUser)
-	g.Get("/users/:id", s2s, h.GetUser)
+	g.Get("/users/lookup", s2s, perPeerLimiter(600, time.Minute), h.LookupUser)
+	g.Get("/users/:id", s2s, perPeerLimiter(600, time.Minute), h.GetUser)
 	g.Post("/users/update", s2s, h.UserUpdated)
 	g.Post("/users/delete", s2s, h.UserDeleted)
 	g.Post("/users/presence", s2s, h.Presence)
@@ -63,7 +63,7 @@ func SetupFederationRoutes(d Deps) {
 	g.Post("/rooms/pins", s2s, h.PinUpdate)
 	// Spaces. Asked of the space's origin by an instance whose user is (joining as) a
 	// member: invite preview, join, leave, invite, and writes/reads in its channels.
-	g.Get("/spaces/invites/:code", s2s, h.SpaceInvitePreview)
+	g.Get("/spaces/invites/:code", s2s, perPeerLimiter(600, time.Minute), h.SpaceInvitePreview)
 	g.Post("/spaces/join", s2s, h.SpaceJoin)
 	g.Post("/spaces/leave", s2s, h.SpaceLeave)
 	g.Post("/spaces/bans/own", s2s, h.SpaceOwnBan)
@@ -72,13 +72,13 @@ func SetupFederationRoutes(d Deps) {
 	g.Post("/spaces/messages", s2s, h.SpaceMessageCreate)
 	g.Patch("/spaces/messages", s2s, h.SpaceMessageEdit)
 	g.Post("/spaces/messages/delete", s2s, h.SpaceMessageDelete)
-	g.Post("/spaces/messages/list", s2s, h.SpaceMessagesList)
-	g.Post("/spaces/messages/get", s2s, h.SpaceMessageGet)
-	g.Post("/spaces/messages/search", s2s, h.SpaceMessagesSearch)
+	g.Post("/spaces/messages/list", s2s, perPeerLimiter(600, time.Minute), h.SpaceMessagesList)
+	g.Post("/spaces/messages/get", s2s, perPeerLimiter(600, time.Minute), h.SpaceMessageGet)
+	g.Post("/spaces/messages/search", s2s, perPeerLimiter(120, time.Minute), h.SpaceMessagesSearch)
 	g.Post("/spaces/reactions", s2s, h.SpaceReactionAdd)
 	g.Post("/spaces/reactions/delete", s2s, h.SpaceReactionRemove)
 	g.Post("/spaces/pins", s2s, h.SpacePin)
-	g.Post("/spaces/pins/list", s2s, h.SpacePinsList)
+	g.Post("/spaces/pins/list", s2s, perPeerLimiter(600, time.Minute), h.SpacePinsList)
 	// Announcement rooms: a mirror's member publishes; follower instances register their
 	// follower webhooks and receive what the room publishes (announcements.go).
 	g.Post("/spaces/crosspost", s2s, h.SpaceCrosspost)
@@ -87,9 +87,9 @@ func SetupFederationRoutes(d Deps) {
 	g.Post("/announcements/deliver", s2s, h.AnnouncementDelivered)
 	// Management of a space hosted here by a member elsewhere, and a mirror's resync.
 	g.Post("/spaces/manage", s2s, h.SpaceManage)
-	g.Post("/spaces/sync", s2s, h.SpaceSync)
+	g.Post("/spaces/sync", s2s, perPeerLimiter(120, time.Minute), h.SpaceSync)
 	// Discover across instances: what this one lists, and joining one of those listings.
-	g.Get("/discover", s2s, h.Directory)
+	g.Get("/discover", s2s, perPeerLimiter(60, time.Minute), h.Directory)
 	g.Post("/spaces/join_listed", s2s, h.SpaceJoinListed)
 	// Bots of this instance added to spaces elsewhere (federation/bots.go). Accepting is what
 	// lets another instance make this one mirror a space, so it is the scarce one.
@@ -105,7 +105,7 @@ func SetupFederationRoutes(d Deps) {
 	// Pushed by the origin to every instance mirroring the space.
 	g.Post("/spaces/update", s2s, h.SpaceUpdate)
 	g.Post("/spaces/members", s2s, h.SpaceMembers)
-	g.Post("/spaces/members/list", s2s, h.SpaceMembersList)
+	g.Post("/spaces/members/list", s2s, perPeerLimiter(600, time.Minute), h.SpaceMembersList)
 	g.Post("/spaces/peers", s2s, h.SpacePeers)
 	g.Post("/spaces/roles", s2s, h.SpaceRoles)
 	g.Post("/spaces/rooms", s2s, h.SpaceRooms)

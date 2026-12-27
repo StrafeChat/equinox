@@ -89,6 +89,28 @@ Permission snapshots are read from Scylla per operation. Upgrade every API and S
 process together: older nodes retain the permission cache race. See the deploy repository's
 release progress and upgrade notes before upgrading.
 
+## Federation request limits
+
+The API allows 1,200 requests per minute per address under `/federation/v1` (IPv6
+addresses share a /64). After signature and replay checks, each peer has separate
+limits per route, shared by replicas using the same Redis store. On HTTP 429, wait
+for the number of seconds in `Retry-After`.
+
+| Read operation | Requests per minute per peer per route |
+| --- | ---: |
+| Directory | 60 |
+| Space sync, message search | 120 |
+| Profile by name or id, invite preview, member page, message history, individual message, pin list | 600 |
+
+Signed control requests over 4 MiB return HTTP 413. The limit applies to both
+the uploaded bytes and the decoded body. Room and space message relays,
+announcement delivery and to-device messages retain their existing limits.
+
+Each discovery client allows up to 32 concurrent fetches. Lookups for the same
+domain share a fetch. It caches up to 512 successful documents for an hour, with
+separate limits of 1,024 entries each for failed lookups and forced refreshes.
+Both use a one-minute cooldown. A full cache evicts the oldest entry first.
+
 ## Gateway event-stream recovery
 
 Stargate accepts `/events` connections only after Redis confirms its event subscription.
