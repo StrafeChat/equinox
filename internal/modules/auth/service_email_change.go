@@ -24,7 +24,7 @@ import (
 // self-only USER_EMAIL_UPDATE, and no log line carries an address.
 
 var (
-	ErrSecondFactorRequired    = errors.New("a code from your authenticator app or a recovery code is required")
+	ErrSecondFactorRequired    = errors.New("a code from your authenticator app, a recovery code or your passkey is required")
 	ErrSessionRequired         = errors.New("only a signed-in person can change the account's email")
 	ErrEmailChangeWrongAccount = errors.New("this link is for a different account")
 	ErrNoPendingEmailChange    = errors.New("there is no email change waiting to be confirmed")
@@ -34,7 +34,7 @@ var (
 
 	// Body errors, all answered 400 invalid_body.
 	ErrEmailChangeFieldsRequired = errors.New("email and password are required")
-	ErrStepUpBothCodes           = errors.New("send code or recovery_code, not both")
+	ErrStepUpBothCodes           = errors.New("send only one of code, recovery_code and passkey")
 	ErrEmailChangeTokenRequired  = errors.New("token is required")
 )
 
@@ -52,7 +52,10 @@ const (
 	emailChangeResendMinTTL = 60 * time.Second
 )
 
-type EmailChangeInput struct{ Email, Password, Code, RecoveryCode string }
+type EmailChangeInput struct {
+	Email, Password, Code, RecoveryCode string
+	Passkey                             json.RawMessage
+}
 
 type PendingEmailChange struct {
 	Email     string
@@ -178,45 +181,57 @@ const (
 	factorNone stepUpFactor = iota
 	factorTOTP
 	factorRecovery
+	factorPasskey
 )
 
 // stepUpPlan is the step-up decision table, pure so it is testable without Redis or Scylla.
-// totpEnabled means TOTP is on with a stored secret. A passkey cannot be used to step up in
-// v1 (its ceremony is tied to a login mfa_token), so a passkey-only account gives one of its
-// recovery codes, which always exist once any factor is on.
-func stepUpPlan(has2FA, totpEnabled bool, code, recovery string) (stepUpFactor, error) {
-	code, recovery = strings.TrimSpace(code), strings.TrimSpace(recovery)
-	if code != "" && recovery != "" {
-		return factorNone, ErrStepUpBothCodes
+// totpEnabled means TOTP is on with a stored secret, hasPasskey that the account has one that
+// works at this address. Somebody who cannot use either here (a passkey in an app that has no
+// passkeys, or one from before the instance moved) gives a recovery code, which always exists
+// once any factor is on.
+func stepUpPlan(has2FA, totpEnabled, hasPasskey bool, in StepUpInput) (stepUpFactor, error) {
+	in, err := in.normalized()
+	if err != nil {
+		return factorNone, err
 	}
 	if !has2FA {
 		// Any code sent for an account without a second factor is ignored.
 		return factorNone, nil
 	}
 	switch {
-	case code != "":
+	case in.Code != "":
 		if !totpEnabled {
 			return factorNone, ErrInvalidTOTPCode
 		}
 		return factorTOTP, nil
-	case recovery != "":
+	case in.RecoveryCode != "":
 		return factorRecovery, nil
+	case len(in.Passkey) > 0:
+		if !hasPasskey {
+			return factorNone, ErrInvalidWebAuthnResponse
+		}
+		return factorPasskey, nil
 	default:
 		return factorNone, ErrSecondFactorRequired
 	}
 }
 
-// verifyStepUp re-authenticates the session's person: the password, and a TOTP code or a
-// recovery code when the account has a second factor. It returns the uncached row. Wrong
-// passwords and codes count against the account's hourly budget (emailChangeReauthMax),
-// which the caller checks first; a missing code does not.
+// verifyStepUp re-authenticates the session's person: the password, and a TOTP code, a
+// recovery code or a passkey when the account has a second factor. It returns the uncached
+// row. Wrong passwords, codes and passkey answers count against the account's hourly budget
+// (emailChangeReauthMax), which the caller checks first; a missing one does not. The password
+// comes first, so a wrong one spends neither a code nor a passkey challenge.
 //
 // Known weak link, not fixed here: DisableTOTP, RegenerateRecoveryCodes and
 // DeleteWebAuthnCredential need only the password, so someone holding a session and the
 // password can strip or replace the second factor first and then pass this check. Until
 // those three demand the factor too, the factor here is defence in depth.
-func (s *service) verifyStepUp(ctx context.Context, u *User, password, code, recovery string) (*User, error) {
-	real, err := passwordMatches(ctx, s.repo, u, password)
+func (s *service) verifyStepUp(ctx context.Context, u *User, in StepUpInput) (*User, error) {
+	in, err := in.normalized()
+	if err != nil {
+		return nil, err
+	}
+	real, err := passwordMatches(ctx, s.repo, u, in.Password)
 	if err != nil {
 		if errors.Is(err, ErrInvalidCredentials) {
 			s.countReauthFailure(ctx, u.ID)
@@ -232,9 +247,10 @@ func (s *service) verifyStepUp(ctx context.Context, u *User, password, code, rec
 	if err != nil {
 		return nil, err
 	}
-	factor, err := stepUpPlan(enabled || len(creds) > 0, enabled && cipher != "", code, recovery)
+	hasPasskey := len(s.credentialsHere(creds)) > 0
+	factor, err := stepUpPlan(enabled || len(creds) > 0, enabled && cipher != "", hasPasskey, in)
 	if err != nil {
-		if errors.Is(err, ErrInvalidTOTPCode) {
+		if errors.Is(err, ErrInvalidTOTPCode) || errors.Is(err, ErrInvalidWebAuthnResponse) {
 			s.countReauthFailure(ctx, real.ID)
 		}
 		return nil, err
@@ -246,20 +262,27 @@ func (s *service) verifyStepUp(ctx context.Context, u *User, password, code, rec
 			return nil, err
 		}
 		// The replay guard: a code accepted once (here or at login) is refused again.
-		if err := s.verifyTOTPCode(ctx, real.ID, code, secret); err != nil {
+		if err := s.verifyTOTPCode(ctx, real.ID, in.Code, secret); err != nil {
 			if errors.Is(err, ErrInvalidTOTPCode) {
 				s.countReauthFailure(ctx, real.ID)
 			}
 			return nil, err
 		}
 	case factorRecovery:
-		applied, err := s.tfrepo.ConsumeRecoveryCode(ctx, real.ID, hashRecoveryCode(strings.TrimSpace(recovery)))
+		applied, err := s.tfrepo.ConsumeRecoveryCode(ctx, real.ID, hashRecoveryCode(in.RecoveryCode))
 		if err != nil {
 			return nil, err
 		}
 		if !applied {
 			s.countReauthFailure(ctx, real.ID)
 			return nil, ErrInvalidRecoveryCode
+		}
+	case factorPasskey:
+		if err := s.checkPasskeyStepUp(ctx, real, in.Passkey); err != nil {
+			if errors.Is(err, ErrInvalidWebAuthnResponse) {
+				s.countReauthFailure(ctx, real.ID)
+			}
+			return nil, err
 		}
 	}
 	if s.redis != nil {
@@ -406,9 +429,9 @@ func (s *service) RequestEmailChange(ctx context.Context, u *User, in EmailChang
 	if strings.TrimSpace(in.Email) == "" || in.Password == "" {
 		return nil, false, ErrEmailChangeFieldsRequired
 	}
-	code, recovery := strings.TrimSpace(in.Code), strings.TrimSpace(in.RecoveryCode)
-	if code != "" && recovery != "" {
-		return nil, false, ErrStepUpBothCodes
+	proof, err := StepUpInput{Password: in.Password, Code: in.Code, RecoveryCode: in.RecoveryCode, Passkey: in.Passkey}.normalized()
+	if err != nil {
+		return nil, false, err
 	}
 	newEmail, err := NormalizeEmail(in.Email)
 	if err != nil {
@@ -435,7 +458,7 @@ func (s *service) RequestEmailChange(ctx context.Context, u *User, in EmailChang
 			return nil, false, err
 		}
 	}
-	real, err := s.verifyStepUp(ctx, cur, in.Password, code, recovery)
+	real, err := s.verifyStepUp(ctx, cur, proof)
 	if err != nil {
 		return nil, false, err
 	}

@@ -26,6 +26,8 @@ func twoFactorErrorStatus(err error) (int, string) {
 		return http.StatusUnauthorized, "invalid_recovery_code"
 	case errors.Is(err, ErrInvalidWebAuthnResponse):
 		return http.StatusUnauthorized, "invalid_passkey_response"
+	case errors.Is(err, ErrPasskeyStepUpExpired):
+		return http.StatusConflict, "passkey_check_expired"
 	case errors.Is(err, ErrPasskeyLimit):
 		return http.StatusConflict, "passkey_limit"
 	case errors.Is(err, ErrFactorChangeBusy):
@@ -241,6 +243,21 @@ func (h *Handler) FinishWebAuthnRegistration(c fiber.Ctx) error {
 		return h.writeTwoFactorError(c, err)
 	}
 	return c.Status(http.StatusCreated).JSON(fiber.Map{"recovery_codes": codes})
+}
+
+// BeginPasskeyStepUp handles POST /users/@me/2fa/webauthn/verify/begin. What the browser
+// answers goes, unmodified, as "passkey" in the request it confirms.
+func (h *Handler) BeginPasskeyStepUp(c fiber.Ctx) error {
+	user, done := factorSettingsCaller(c)
+	if user == nil {
+		return done
+	}
+	assertion, err := h.svc.BeginPasskeyStepUp(c.Context(), user.ID)
+	if err != nil {
+		return h.writeTwoFactorError(c, err)
+	}
+	c.Set("Cache-Control", "no-store")
+	return c.Status(http.StatusOK).JSON(assertion)
 }
 
 // DeleteWebAuthnCredential handles DELETE /users/@me/2fa/webauthn/:credential_id.

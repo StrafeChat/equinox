@@ -92,10 +92,11 @@ func (h *Handler) GetEmail(c fiber.Ctx) error {
 }
 
 type emailChangeBody struct {
-	Email        string `json:"email"`
-	Password     string `json:"password"`
-	Code         string `json:"code"`
-	RecoveryCode string `json:"recovery_code"`
+	Email        string          `json:"email"`
+	Password     string          `json:"password"`
+	Code         string          `json:"code"`
+	RecoveryCode string          `json:"recovery_code"`
+	Passkey      json.RawMessage `json:"passkey"`
 }
 
 // RequestEmailChange handles POST /users/@me/email: 202 with the pending change when the
@@ -110,11 +111,11 @@ func (h *Handler) RequestEmailChange(c fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &in); err != nil || strings.TrimSpace(in.Email) == "" || in.Password == "" {
 		return h.writeEmailChangeError(c, user.ID, ErrEmailChangeFieldsRequired)
 	}
-	if strings.TrimSpace(in.Code) != "" && strings.TrimSpace(in.RecoveryCode) != "" {
-		return h.writeEmailChangeError(c, user.ID, ErrStepUpBothCodes)
+	if _, err := (StepUpInput{Code: in.Code, RecoveryCode: in.RecoveryCode, Passkey: in.Passkey}).normalized(); err != nil {
+		return h.writeEmailChangeError(c, user.ID, err)
 	}
 	st, applied, err := h.svc.RequestEmailChange(c.Context(), user, EmailChangeInput{
-		Email: in.Email, Password: in.Password, Code: in.Code, RecoveryCode: in.RecoveryCode,
+		Email: in.Email, Password: in.Password, Code: in.Code, RecoveryCode: in.RecoveryCode, Passkey: in.Passkey,
 	})
 	if err != nil {
 		return h.writeEmailChangeError(c, user.ID, err)

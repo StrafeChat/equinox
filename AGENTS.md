@@ -161,7 +161,7 @@ Go identifiers, error strings, docs:
   never in `USER_UPDATE`, `broadcastUserProfile` or anything federation sends - only in the
   self-only `USER_EMAIL_UPDATE` on `stargate.PublishToUser`. The self-service change
   (`/users/@me/email*`, `auth/service_email_change.go`) needs a person's session, the
-  password and the second factor (TOTP or a recovery code), waits for a link opened from
+  password and the second factor (TOTP, a recovery code or a passkey), waits for a link opened from
   that same session when mail is on, and revokes no sessions.
 - **Every change to a second factor starts with the password, adding one included.** A session
   alone must not be able to put a lock on an account its owner has no key to. `SetupTOTP`,
@@ -171,6 +171,13 @@ Go identifiers, error strings, docs:
   refill. What finishes an enrollment accepts only one that was started that way: the passkey
   ceremony, or the 15-minute mark `startTOTPSetup` leaves for the exact pending secret. A new way
   to add a factor goes through the same check.
+- **A passkey works only on the hostname it was made on** (`auth/passkey_stepup.go`). One from
+  before the instance moved still makes sign-in ask for a second factor, but is never offered:
+  `credentialsHere` leaves it out of every ceremony and the settings list marks it. Never let a
+  factor that stopped working count as no factor. `StepUp` takes one of a TOTP code, a recovery
+  code and a passkey's answer to `BeginPasskeyStepUp`; the password is checked first, so a typo
+  spends neither. An enrollment that fails in storage is undone (`undoFactor`): nobody may be
+  left with a factor they were told had failed, and recovery codes they never saw.
 - **Account deletion (`instance/account_delete.go`) and identity by id.** An instance
   administrator deletes a local account or bot (`GET /instance/users/:id/deletion-preview`,
   then `DELETE /instance/users/:id` with the exact username): access is cut first (sessions,

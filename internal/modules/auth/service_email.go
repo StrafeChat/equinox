@@ -87,7 +87,7 @@ type EmailService interface {
 	// StepUp re-authenticates the session's person (password, and the second factor when
 	// there is one) before an action that cannot be undone, such as deleting the account
 	// (stepup.go). Failures share the email change's hourly budget.
-	StepUp(ctx context.Context, u *User, password, code, recovery string) (*User, error)
+	StepUp(ctx context.Context, u *User, in StepUpInput) (*User, error)
 }
 
 // MailSetter is implemented by the service NewService returns. Route setup uses it to hand

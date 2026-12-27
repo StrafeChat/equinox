@@ -175,7 +175,7 @@ func TestFactorPasswordGuessesAreCounted(t *testing.T) {
 			t.Errorf("change %d after %d wrong guesses: %v", i, emailChangeReauthMax, err)
 		}
 	}
-	if _, err := s.StepUp(ctx, &User{ID: factorUID, Email: "person@example.org"}, factorPass, "", ""); !errors.Is(err, ErrReauthLocked) {
+	if _, err := s.StepUp(ctx, &User{ID: factorUID, Email: "person@example.org"}, StepUpInput{Password: factorPass}); !errors.Is(err, ErrReauthLocked) {
 		t.Errorf("the other password checks share the budget: %v", err)
 	}
 }

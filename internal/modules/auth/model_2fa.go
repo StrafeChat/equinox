@@ -39,6 +39,10 @@ type WebAuthnCredentialView struct {
 	Name       string    `json:"name"`
 	CreatedAt  time.Time `json:"created_at"`
 	LastUsedAt time.Time `json:"last_used_at,omitempty"`
+	// Usable is false for a passkey made on another hostname (MadeOn, when known): this
+	// instance has moved since, and browsers never offer it here again.
+	Usable bool   `json:"usable"`
+	MadeOn string `json:"made_on,omitempty"`
 }
 
 // webauthnUser adapts a User plus their loaded credentials to the go-webauthn User

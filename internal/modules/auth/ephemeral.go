@@ -8,16 +8,17 @@ import (
 )
 
 const (
-	authNSMPending     = "mfa:pending"
-	authNSMAttempts    = "mfa:attempts"
-	authNSMCeremony    = "mfa:ceremony"
-	authNSMTOTPUsed    = "mfa:totp:used"
-	authNSMTOTPSetup   = "mfa:totp:setup"
-	authNSWebAuthnReg  = "webauthn:reg"
-	authNSEmailVerify  = "email:verify"
-	authNSEmailReset   = "email:reset"
-	authNSEmailCool    = "email:cooldown"
-	authNSEmailChanged = "email:changed"
+	authNSMPending       = "mfa:pending"
+	authNSMAttempts      = "mfa:attempts"
+	authNSMCeremony      = "mfa:ceremony"
+	authNSMTOTPUsed      = "mfa:totp:used"
+	authNSMTOTPSetup     = "mfa:totp:setup"
+	authNSWebAuthnReg    = "webauthn:reg"
+	authNSWebAuthnStepUp = "webauthn:stepup"
+	authNSEmailVerify    = "email:verify"
+	authNSEmailReset     = "email:reset"
+	authNSEmailCool      = "email:cooldown"
+	authNSEmailChanged   = "email:changed"
 )
 
 // ephemeralStore is the durable Scylla SERIAL backing for single-use auth/security

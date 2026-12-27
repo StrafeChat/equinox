@@ -2,6 +2,7 @@ package instance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -14,8 +15,8 @@ import (
 // official account, a federation shadow and an instance administrator - there is no
 // endpoint to demote one, and an instance must not lose its last administrator by accident.
 //
-// The person re-authenticates first: the password, and a TOTP or recovery code when the
-// account has a second factor (auth.Service.StepUp, with the email change's hourly budget).
+// The person re-authenticates first: the password, and a TOTP code, a recovery code or a
+// passkey when the account has a second factor (auth.Service.StepUp, with the email change's hourly budget).
 // The username must be typed exactly, as an administrator must. Spaces and applications
 // the account owns block the deletion unless the person asks for them to go too - a space
 // owned on another instance always blocks (transfer it there first).
@@ -24,19 +25,20 @@ import (
 var ErrSelfDeleteAdmin = errors.New("an instance administrator cannot delete their own account; another administrator, or whoever runs the instance, has to remove the administrator role first (INSTANCE_ADMINS, or the instance_admin flag)")
 
 // StepUpFunc re-authenticates a session's person (auth.Service.StepUp).
-type StepUpFunc func(ctx context.Context, u *auth.User, password, code, recovery string) (*auth.User, error)
+type StepUpFunc func(ctx context.Context, u *auth.User, in auth.StepUpInput) (*auth.User, error)
 
 // SetStepUp hands in the re-authentication self-service deletion requires.
 func (s *Service) SetStepUp(fn StepUpFunc) { s.stepUp = fn }
 
 // DeleteOwnAccountInput is the body of POST /users/@me/delete.
 type DeleteOwnAccountInput struct {
-	Password           string `json:"password"`
-	Code               string `json:"code"`
-	RecoveryCode       string `json:"recovery_code"`
-	ConfirmUsername    string `json:"confirm_username"`
-	DeleteSpaces       bool   `json:"delete_spaces"`
-	DeleteApplications bool   `json:"delete_applications"`
+	Password           string          `json:"password"`
+	Code               string          `json:"code"`
+	RecoveryCode       string          `json:"recovery_code"`
+	Passkey            json.RawMessage `json:"passkey"`
+	ConfirmUsername    string          `json:"confirm_username"`
+	DeleteSpaces       bool            `json:"delete_spaces"`
+	DeleteApplications bool            `json:"delete_applications"`
 }
 
 // selfRefusal is why this account cannot delete itself ("" when it can).
@@ -115,7 +117,7 @@ func (s *Service) DeleteOwnAccount(ctx context.Context, userID int64, in DeleteO
 	if blockers.blocks(DeleteAccountInput{TakeDownSpaces: in.DeleteSpaces, DeleteApplications: in.DeleteApplications}) {
 		return nil, &DeletionBlockedError{Blockers: blockers}
 	}
-	if _, err := s.stepUp(ctx, u, in.Password, in.Code, in.RecoveryCode); err != nil {
+	if _, err := s.stepUp(ctx, u, auth.StepUpInput{Password: in.Password, Code: in.Code, RecoveryCode: in.RecoveryCode, Passkey: in.Passkey}); err != nil {
 		return nil, err
 	}
 	return s.runDeletion(ctx, u.ID, u, purgeOptions{

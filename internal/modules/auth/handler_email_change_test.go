@@ -141,7 +141,7 @@ func TestRequestEmailChangeBody(t *testing.T) {
 		`{"email":"a@b.co"}`:             "email and password are required",
 		`{"password":"pw"}`:              "email and password are required",
 		`{"email":"  ","password":"pw"}`: "email and password are required",
-		`{"email":"a@b.co","password":"pw","code":"123456","recovery_code":"ABCDE-12345"}`: "send code or recovery_code, not both",
+		`{"email":"a@b.co","password":"pw","code":"123456","recovery_code":"ABCDE-12345"}`: "send only one of code, recovery_code and passkey",
 	}
 	for in, msg := range bad {
 		svc := &fakeEmailSvc{}
