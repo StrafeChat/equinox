@@ -318,6 +318,7 @@ func (s *Service) CreateFromWebhook(ctx context.Context, in *WebhookSend) (*Mess
 		MentionEveryone: everyone,
 		MentionRoles:    roles,
 	}
+	m.setMentionsHere(onlyHere(in.Content))
 	mq := in.Masquerade
 	mq.Kind = MasqueradeWebhook
 	m.SetMasquerade(&mq)
@@ -344,12 +345,14 @@ func (s *Service) CreateFromWebhook(ctx context.Context, in *WebhookSend) (*Mess
 	}
 	var roleMentioned []int64
 	if !in.Silent {
-		if notify := resolveMentionNotifySet(webhookID, participants, notifyUserIDs, everyone); len(notify) > 0 {
+		notify := s.mentionNotifySet(ctx, m, participants, notifyUserIDs)
+		if len(notify) > 0 {
 			if err := s.rooms.IncrementMentionCounts(ctx, room.ID, notify); err == nil {
 				roleMentioned = roleMentionRecipients(notify, fromRoles)
 			}
 		}
-		s.pushMessage(ctx, room, m, participants, notifyUserIDs, everyone, len(attachments))
+		pushTo, pushAll := pushMentioned(m, notifyUserIDs, notify)
+		s.pushMessage(ctx, room, m, participants, pushTo, pushAll, len(attachments))
 	}
 	if s.redis != nil && s.cfg != nil {
 		s.publishRoom(ctx, room, room.ID, "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m))

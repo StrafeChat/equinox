@@ -38,9 +38,9 @@ var (
 
 // parseMentions extracts direct user mentions (<@id>/<@!id>), role mentions (<@&id>), and
 // @everyone/@here from plaintext. Only meaningful for non-E2EE rooms - it's the server's
-// one chance to read the content at all. @here is folded into the same "everyone" signal
-// as @everyone (both gated by PermMentionEveryone, matching Discord's single permission
-// bit for both); a separate "online members only" notify set isn't implemented.
+// one chance to read the content at all. @here counts as everyone too (both gated by
+// PermMentionEveryone, matching Discord's single permission bit for both); onlyHere tells
+// the two apart.
 func parseMentions(text string) (userIDs, roleIDs []int64, everyone bool) {
 	for _, m := range mentionUserRe.FindAllStringSubmatch(text, -1) {
 		if uid, err := id.Parse(m[1]); err == nil {
@@ -417,13 +417,15 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 		notifyUserIDs = append(append([]int64{}, m.Mentions...), fromRoles...)
 	}
 	var roleMentioned []int64
-	if notify := s.withoutIgnorers(ctx, m.SenderID, m.ID, resolveMentionNotifySet(m.SenderID, participants, notifyUserIDs, m.MentionEveryone)); len(notify) > 0 {
+	notify := s.mentionNotifySet(ctx, m, participants, notifyUserIDs)
+	if len(notify) > 0 {
 		if err := s.rooms.IncrementMentionCounts(ctx, roomID, notify); err == nil {
 			roleMentioned = roleMentionRecipients(notify, fromRoles)
 			s.markMentionsCounted(ctx, m.ID)
 		}
 	}
-	s.pushFederated(ctx, roomID, participants, m, notifyUserIDs)
+	pushTo, pushAll := pushMentioned(m, notifyUserIDs, notify)
+	s.pushFederated(ctx, roomID, participants, m, pushTo, pushAll)
 	if s.redis != nil && s.cfg != nil {
 		s.publishRoom(ctx, room, roomID, "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m))
 	}
@@ -1103,13 +1105,15 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	// on mentions (client-declared values are ignored). E2EE rooms: server never sees
 	// plaintext, so the client's declaration is the only signal - trusted as-is.
 	var mentionUserIDs, mentionRoleIDs []int64
-	var mentionEveryone bool
+	var mentionEveryone, mentionHere bool
 	if clear {
 		mentionUserIDs, mentionRoleIDs, mentionEveryone = parseMentions(plaintext)
+		mentionHere = onlyHere(plaintext)
 	} else {
 		mentionUserIDs = parseIDStrings(in.Mentions)
 		mentionRoleIDs = parseIDStrings(in.MentionRoles)
-		mentionEveryone = in.MentionEveryone
+		mentionEveryone = in.MentionEveryone || in.MentionHere
+		mentionHere = in.MentionHere
 	}
 	// The @everyone permission gate applies regardless of where the flag came from: in an
 	// E2EE space room the client's declaration is all the server has, and without this
@@ -1165,6 +1169,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		MentionEveryone: mentionEveryone,
 		MentionRoles:    mentionRoleIDs,
 	}
+	m.setMentionsHere(mentionHere)
 	m.SetAttachments(attachments)
 	m.SetEmbeds(embeds)
 	m.SetInteraction(in.Interaction)
@@ -1208,7 +1213,8 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		}
 	}
 	var roleMentioned []int64
-	if notify := s.withoutIgnorers(ctx, userID, msgID, resolveMentionNotifySet(userID, participants, notifyUserIDs, mentionEveryone)); len(notify) > 0 {
+	notify := s.mentionNotifySet(ctx, m, participants, notifyUserIDs)
+	if len(notify) > 0 {
 		if err := s.rooms.IncrementMentionCounts(ctx, roomID, notify); err != nil {
 			// non-fatal: message is stored, mention badges just won't reflect this one
 		} else {
@@ -1216,7 +1222,8 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		}
 	}
 	timing.Mark(ctx, "msg_mentions")
-	s.pushMessage(ctx, room, m, participants, notifyUserIDs, mentionEveryone, len(attachments))
+	pushTo, pushAll := pushMentioned(m, notifyUserIDs, notify)
+	s.pushMessage(ctx, room, m, participants, pushTo, pushAll, len(attachments))
 	timing.Mark(ctx, "msg_push")
 	if s.redis != nil && s.cfg != nil {
 		if deliverToUser != 0 {
@@ -1786,7 +1793,8 @@ func (s *Service) rollbackDeletedMentionsSync(ctx context.Context, room *rooms.R
 	if fromRoles := s.roleMentionHolders(ctx, room, msg.SenderID, msg.MentionRoles); len(fromRoles) > 0 {
 		notifyUserIDs = append(append([]int64{}, msg.Mentions...), fromRoles...)
 	}
-	notify := s.withoutUncounted(ctx, msg.ID, resolveMentionNotifySet(msg.SenderID, fanout, notifyUserIDs, msg.MentionEveryone))
+	everyone := msg.MentionEveryone && (!msg.MentionsHere() || s.hereRemembered(ctx, msg.ID))
+	notify := s.withoutUncounted(ctx, msg.ID, resolveMentionNotifySet(msg.SenderID, fanout, notifyUserIDs, everyone))
 	if len(notify) == 0 {
 		return
 	}
@@ -2035,6 +2043,9 @@ func (s *Service) messageEventPayload(m *Message) map[string]interface{} {
 	}
 	if m.MentionEveryone {
 		out["mention_everyone"] = true
+	}
+	if m.MentionsHere() {
+		out["mention_here"] = true
 	}
 	if len(m.MentionRoles) > 0 {
 		out["mention_roles"] = formatIDs(m.MentionRoles)

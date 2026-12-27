@@ -17,6 +17,25 @@ type DeviceKeys struct {
 	KeysJSON  string    `db:"keys_json" json:"-"`
 	CreatedAt time.Time `db:"created_at" json:"-"`
 	UpdatedAt time.Time `db:"updated_at" json:"-"`
+	// SessionID is the sign-in that last used the device (0: not known, or a bot's), the one
+	// that ends when the device is revoked.
+	SessionID int64 `db:"session_id" json:"-"`
+}
+
+// RevokedDevice remembers a device someone removed, so it cannot publish its keys again.
+type RevokedDevice struct {
+	UserID    int64     `db:"user_id"`
+	DeviceID  int64     `db:"device_id"`
+	RevokedAt time.Time `db:"revoked_at"`
+	// RevokedBy is the session that removed it (0: a bot's token).
+	RevokedBy int64 `db:"revoked_by"`
+}
+
+// SignIn is the session a request about the caller's own device came with. The zero value is a
+// bot, which has no session.
+type SignIn struct {
+	SessionID int64
+	CreatedAt time.Time
 }
 
 // Keys unmarshals KeysJSON for handlers that need to re-embed it in a response.
@@ -88,6 +107,11 @@ type UploadKeysInput struct {
 	DeviceKeys   json.RawMessage            `json:"device_keys,omitempty"`
 	OneTimeKeys  map[string]json.RawMessage `json:"one_time_keys,omitempty"`
 	FallbackKeys map[string]json.RawMessage `json:"fallback_keys,omitempty"`
+	// IfNotRevoked asks to be refused (device_revoked) when this device was once removed, even
+	// after signing in again: the client then sets itself up as a new device instead, which
+	// people have to verify again. Without it the same identity may come back after a new
+	// sign-in, for clients from before this that would otherwise be stuck.
+	IfNotRevoked bool `json:"if_not_revoked,omitempty"`
 }
 
 // UploadKeysOutput mirrors the response to POST /keys/upload.

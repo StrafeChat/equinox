@@ -49,7 +49,7 @@ type messageDecision struct {
 	// spaceDefaultMentionsOnly: the space's default notification level is "only mentions".
 	spaceDefaultMentionsOnly bool
 	// mentioned: the message mentions the recipient directly, through a role, or with an
-	// @everyone/@here that was allowed to notify.
+	// @everyone that was allowed to notify, or was online for an @here.
 	mentioned bool
 	now       time.Time
 }

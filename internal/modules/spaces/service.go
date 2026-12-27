@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/id"
@@ -45,11 +46,12 @@ const (
 )
 
 type Service struct {
-	repo     Repository
-	roomRepo rooms.Repository
-	userRepo auth.UserRepository
-	redis    *redis.Client
-	cfg      *config.Config
+	repo         Repository
+	roomRepo     rooms.Repository
+	userRepo     auth.UserRepository
+	redis        *redis.Client
+	cfg          *config.Config
+	previewReads singleflight.Group
 	// systemMessenger is nil until routes wire one in (see SetSystemMessenger).
 	systemMessenger SystemMessenger
 	// fed relays changes to the other instances in a space and forwards a mirror's
@@ -881,8 +883,8 @@ func (s *Service) GetInvitePreview(ctx context.Context, raw string) (*InvitePrev
 			}
 		}
 	}
-	if members, err := s.repo.ListMembers(ctx, space.ID); err == nil {
-		out.MemberCount = len(members)
+	if counts, err := s.previewCounts(ctx, space.ID, false); err == nil {
+		out.MemberCount = counts.Members
 	}
 	return out, nil
 }

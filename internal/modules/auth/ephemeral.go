@@ -12,6 +12,7 @@ const (
 	authNSMAttempts    = "mfa:attempts"
 	authNSMCeremony    = "mfa:ceremony"
 	authNSMTOTPUsed    = "mfa:totp:used"
+	authNSMTOTPSetup   = "mfa:totp:setup"
 	authNSWebAuthnReg  = "webauthn:reg"
 	authNSEmailVerify  = "email:verify"
 	authNSEmailReset   = "email:reset"

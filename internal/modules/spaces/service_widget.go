@@ -1,10 +1,6 @@
 package spaces
 
-import (
-	"context"
-
-	"github.com/StrafeChat/equinox/internal/modules/auth"
-)
+import "context"
 
 // WidgetInfo is the public widget document for a space: enough to render a "join us"
 // card outside Strafe. Nothing member-identifying is included.
@@ -31,29 +27,17 @@ func (s *Service) Widget(ctx context.Context, spaceID int64) (*WidgetInfo, error
 	if sp == nil || !sp.WidgetEnabled {
 		return nil, ErrSpaceNotFound
 	}
-	members, err := s.repo.ListMembers(ctx, spaceID)
+	counts, err := s.previewCounts(ctx, spaceID, true)
 	if err != nil {
 		return nil, err
 	}
 	info := &WidgetInfo{
-		ID:          sp.ID,
-		Name:        sp.Name,
-		Icon:        sp.Icon,
-		Description: sp.Description,
-		MemberCount: len(members),
-	}
-	if len(members) > 0 {
-		ids := make([]int64, 0, len(members))
-		for _, m := range members {
-			ids = append(ids, m.UserID)
-		}
-		if users, err := s.userRepo.GetByIDs(ctx, ids); err == nil {
-			for _, u := range users {
-				if u != nil && auth.ToPublicPresence(u.Presence, true).Status != "offline" {
-					info.PresenceCount++
-				}
-			}
-		}
+		ID:            sp.ID,
+		Name:          sp.Name,
+		Icon:          sp.Icon,
+		Description:   sp.Description,
+		MemberCount:   counts.Members,
+		PresenceCount: counts.Online,
 	}
 	if sp.WidgetRoomID != nil {
 		if room, err := s.roomRepo.GetByID(ctx, *sp.WidgetRoomID); err == nil && room != nil {

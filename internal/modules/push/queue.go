@@ -161,8 +161,8 @@ type Message struct {
 	SenderName  string
 	Text        string
 	Attachments int
-	// Mentioned is everyone the message mentions directly or through a role; Everyone is
-	// an @everyone/@here that was allowed to notify.
+	// Mentioned is everyone the message mentions directly or through a role, or who was online
+	// for its @here; Everyone is an @everyone that was allowed to notify.
 	Mentioned []int64
 	Everyone  bool
 	CreatedAt time.Time

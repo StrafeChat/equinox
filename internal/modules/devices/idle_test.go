@@ -109,7 +109,9 @@ func scratchRepo(t *testing.T) (*repo, gocqlx.Session) {
 	t.Cleanup(session.Close)
 	for _, stmt := range []string{
 		`CREATE TABLE device_keys (user_id bigint, device_id bigint, keys_json text, created_at timestamp,
-			updated_at timestamp, PRIMARY KEY (user_id, device_id))`,
+			updated_at timestamp, session_id bigint, PRIMARY KEY (user_id, device_id))`,
+		`CREATE TABLE revoked_devices (user_id bigint, device_id bigint, revoked_at timestamp, revoked_by bigint,
+			PRIMARY KEY (user_id, device_id))`,
 		`CREATE TABLE device_one_time_keys (user_id bigint, device_id bigint, key_id text, key_json text,
 			is_fallback boolean, created_at timestamp, PRIMARY KEY ((user_id, device_id), key_id))`,
 		`CREATE TABLE to_device_messages (recipient_user_id bigint, recipient_device_id bigint, message_id bigint,
@@ -130,7 +132,7 @@ func TestIdleSweepLive(t *testing.T) {
 	ctx := context.Background()
 	add := func(user, device int64, used, waiting int) {
 		t.Helper()
-		if err := r.UpsertDeviceKeys(ctx, user, device, `{"k":1}`); err != nil {
+		if err := r.UpsertDeviceKeys(ctx, user, device, `{"k":1}`, 0); err != nil {
 			t.Fatal(err)
 		}
 		if err := session.Session.Query("UPDATE device_keys SET updated_at = ? WHERE user_id = ? AND device_id = ?", daysAgo(used), user, device).Exec(); err != nil {
@@ -164,7 +166,7 @@ func TestIdleSweepLive(t *testing.T) {
 	add(4, 40, 120, 118) // comes back just before the sweep
 	add(4, 41, 0, -1)
 
-	if msgs, err := s.PollToDevice(ctx, 4, 40); err != nil || len(msgs) != 2 {
+	if msgs, err := s.PollToDevice(ctx, 4, 40, SignIn{}); err != nil || len(msgs) != 2 {
 		t.Fatalf("poll: %d messages, %v", len(msgs), err)
 	}
 	n, err := s.removeIdleDevices(ctx, daysAgo(90))
@@ -200,13 +202,13 @@ func TestIdleSweepLive(t *testing.T) {
 
 	// A removed device that polls is not brought back as an empty row; publishing its keys
 	// again is what registers it, under the same id.
-	if _, err := s.PollToDevice(ctx, 1, 10); err != nil || has(1, 10) {
+	if _, err := s.PollToDevice(ctx, 1, 10, SignIn{}); err != nil || has(1, 10) {
 		t.Fatalf("a poll brought back a removed device (%v)", err)
 	}
-	if err := r.TouchDevice(ctx, 1, 10, daysAgo(0)); err != nil || has(1, 10) {
+	if err := r.TouchDevice(ctx, 1, 10, daysAgo(0), 0); err != nil || has(1, 10) {
 		t.Fatalf("a touch brought back a removed device (%v)", err)
 	}
-	if _, err := s.UploadKeys(ctx, 1, 10, &UploadKeysInput{DeviceKeys: []byte(`{"device_id":"10"}`)}); err != nil || !has(1, 10) {
+	if _, err := s.UploadKeys(ctx, 1, 10, SignIn{}, &UploadKeysInput{DeviceKeys: []byte(`{"device_id":"10"}`)}); err != nil || !has(1, 10) {
 		t.Fatalf("a returning device could not register again: %v", err)
 	}
 }
@@ -222,7 +224,7 @@ func (failingRepo) ListToDeviceMessages(context.Context, int64, int64, int) ([]T
 
 // Noting the use is bookkeeping; a device must get its keys without it.
 func TestPollWorksWhenUseCannotBeNoted(t *testing.T) {
-	msgs, err := (&Service{repo: failingRepo{}}).PollToDevice(context.Background(), 1, 2)
+	msgs, err := (&Service{repo: failingRepo{}}).PollToDevice(context.Background(), 1, 2, SignIn{})
 	if err != nil || len(msgs) != 1 {
 		t.Fatalf("got %d messages, %v", len(msgs), err)
 	}

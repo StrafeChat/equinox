@@ -9,8 +9,8 @@ import (
 
 // pushMessage queues push notifications for a new message (push.EnqueueMessage decides
 // who has a device to notify; the delivery workers decide who wants it). mentioned is
-// everyone the message mentions directly or through a role, everyone an @everyone/@here
-// that was allowed to notify.
+// everyone the message mentions directly or through a role, or reached with an @here;
+// everyone an @everyone that was allowed to notify (pushMentioned).
 func (s *Service) pushMessage(ctx context.Context, room *rooms.Room, m *Message, participants, mentioned []int64, everyone bool, attachments int) {
 	if s.redis == nil || m.SystemType != "" {
 		return
@@ -78,9 +78,9 @@ func pushEvent(room *rooms.Room, m *Message) push.Message {
 // pushFederated is pushMessage for a message relayed from another instance: the room is
 // only loaded once it is known that someone here has a device to notify, and a thread
 // narrows the space's member list to its members (as a local send does). mentioned is the
-// message's mentions with its role mentions expanded here, since the relay carries the
-// role ids, not their holders.
-func (s *Service) pushFederated(ctx context.Context, roomID int64, participants []int64, m *Message, mentioned []int64) {
+// message's mentions with its role mentions and @here expanded here (pushMentioned), since
+// the relay carries neither the roles' holders nor who is online.
+func (s *Service) pushFederated(ctx context.Context, roomID int64, participants []int64, m *Message, mentioned []int64, everyone bool) {
 	if s.redis == nil || m.SenderID == 0 || m.SystemType != "" {
 		return
 	}
@@ -105,7 +105,7 @@ func (s *Service) pushFederated(ctx context.Context, roomID int64, participants 
 		}
 		participants = members
 	}
-	s.pushMessage(ctx, room, m, participants, mentioned, m.MentionEveryone, len(m.Attachments()))
+	s.pushMessage(ctx, room, m, participants, mentioned, everyone, len(m.Attachments()))
 }
 
 // pushRead clears the room's notifications on the sender's other devices: writing in a

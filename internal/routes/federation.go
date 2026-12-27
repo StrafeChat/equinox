@@ -1,8 +1,9 @@
 package routes
 
 import (
-	"github.com/gofiber/fiber/v3/middleware/limiter"
 	"time"
+
+	"github.com/gofiber/fiber/v3"
 
 	"github.com/StrafeChat/equinox/internal/federation"
 	"github.com/StrafeChat/equinox/internal/middleware"
@@ -29,10 +30,7 @@ func SetupFederationRoutes(d Deps) {
 	// Discovery: peers and clients read this to find the API/gateway and the signing key.
 	d.App.Get(federation.WellKnownPath, h.Instance)
 
-	// The signature check is not a rate limit: before it runs nothing is authenticated,
-	// and a bad signature still costs a lookup. Per address, generous (one peer is one
-	// address with many users behind it).
-	g := d.App.Group(federation.BasePath, limiter.New(limiter.Config{KeyGenerator: clientKey, Max: 1200, Expiration: time.Minute, LimitReached: rateLimited}))
+	g := d.App.Group(federation.BasePath, federationLimiter())
 	g.Get("/instance", h.Instance)
 
 	s2s := d.Federation.RequireInstance()
@@ -127,4 +125,11 @@ func SetupFederationRoutes(d Deps) {
 	sessionRepo := auth.NewCachedSessionRepository(auth.NewSessionRepository(d.Scylla), d.Redis, d.Config)
 	requireAuth := middleware.RequireAuth(sessionRepo, userRepo)
 	d.App.Get("/federation/peers", requireAuth, h.Peers)
+}
+
+func federationLimiter() fiber.Handler {
+	// The signature check is not a rate limit: before it runs nothing is authenticated,
+	// and a bad signature still costs a lookup. Per address, generous (one peer is one
+	// address with many users behind it).
+	return sharedLimiter("federation", 1200, time.Minute, clientKey)
 }

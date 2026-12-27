@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/limiter"
 
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
@@ -23,7 +22,7 @@ import (
 func registerCommandDeclareRoutes(d Deps, requireAuth fiber.Handler, apps *applications.Service, users auth.UserRepository) {
 	h := commands.NewHandler(commands.NewService(commands.NewStore(d.Scylla), apps, users, nil, nil, nil, d.Redis, "", ""))
 	const base = "/applications/:id/commands"
-	write := perUserLimiter(30, time.Minute)
+	write := sharedLimiter("command_write", 30, time.Minute, accountKey)
 	d.App.Get(base, requireAuth, perUserLimiter(60, time.Minute), h.List)
 	d.App.Put(base, requireAuth, write, h.Put)
 	d.App.Post(base, requireAuth, write, h.Post)
@@ -34,17 +33,17 @@ func registerCommandDeclareRoutes(d Deps, requireAuth fiber.Handler, apps *appli
 // completions far more often than anyone uses a command, and leafs through a bot's pages
 // faster than they type one.
 func invokeLimiter(most int, kinds ...int) fiber.Handler {
-	return limiter.New(limiter.Config{
-		Max: most, Expiration: 10 * time.Second, Storage: nextLimiterStorage(), LimitReached: rateLimited,
-		KeyGenerator: func(c fiber.Ctx) string { return "u:" + strconv.FormatInt(auth.GetUser(c).ID, 10) },
-		Next: func(c fiber.Ctx) bool {
-			var body struct {
-				Type int `json:"type"`
-			}
-			_ = json.Unmarshal(c.Body(), &body)
-			return !slices.Contains(kinds, body.Type)
-		},
-	})
+	limit := sharedLimiter("interaction:"+strconv.Itoa(kinds[0]), most, 10*time.Second, accountKey)
+	return func(c fiber.Ctx) error {
+		var body struct {
+			Type int `json:"type"`
+		}
+		_ = json.Unmarshal(c.Body(), &body)
+		if !slices.Contains(kinds, body.Type) {
+			return c.Next()
+		}
+		return limit(c)
+	}
 }
 
 // registerCommandRoutes mounts using commands, answering them, and a space's settings for them.
@@ -66,7 +65,7 @@ func registerCommandRoutes(d Deps, requireAuth fiber.Handler, msgSvc *messages.S
 		invokeLimiter(20, commands.KindComponent, commands.KindForm), h.Invoke)
 
 	const one = "/interactions/:id"
-	answers := perUserLimiter(100, 10*time.Second)
+	answers := sharedLimiter("interaction_answer", 100, 10*time.Second, accountKey)
 	d.App.Post(one+"/callback", requireAuth, answers, h.Callback)
 	d.App.Post(one+"/messages", requireAuth, answers, h.FollowUp)
 	d.App.Patch(one+"/messages/@original", requireAuth, answers, h.EditOriginal)

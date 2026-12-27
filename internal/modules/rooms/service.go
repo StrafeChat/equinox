@@ -1243,23 +1243,22 @@ const typingRateLimitSec = 5
 
 // Typing publishes TYPING_START to the room. No persistence. Rate-limited per user/room.
 func (s *Service) Typing(ctx context.Context, userID, roomID int64) error {
-	room, err := s.repo.GetByID(ctx, roomID)
-	if err != nil || room == nil {
-		return ErrRoomNotFound
+	// Reserve the window before reading the room. A duplicate is a silent
+	// no-op. Only the caller that checks current access can publish or relay.
+	if s.redis != nil && s.cfg != nil {
+		key := "typing:" + strconv.FormatInt(userID, 10) + ":" + strconv.FormatInt(roomID, 10)
+		if set, _ := s.redis.SetNX(ctx, key, "1", typingRateLimitSec*time.Second).Result(); !set {
+			return nil
+		}
 	}
-	ids, err := s.repo.GetParticipants(ctx, roomID)
+	room, allowed, err := s.CheckAccess(ctx, userID, roomID)
 	if err != nil {
 		return err
 	}
-	if !s.canAccessLoaded(ctx, userID, room, ids) {
+	if !allowed {
 		return ErrNotParticipant
 	}
 	if s.redis == nil || s.cfg == nil {
-		return nil
-	}
-	key := "typing:" + strconv.FormatInt(userID, 10) + ":" + strconv.FormatInt(roomID, 10)
-	// Rate limit: 1 event per 5s per user per room. Silent drop if throttled.
-	if set, _ := s.redis.SetNX(ctx, key, "1", typingRateLimitSec*time.Second).Result(); !set {
 		return nil
 	}
 	payload := map[string]interface{}{
@@ -1277,7 +1276,7 @@ func (s *Service) Typing(ctx context.Context, userID, roomID int64) error {
 // canAccessLoaded is the pure access rule shared by every call site: either a
 // room participant (PM/group PM), or - for space text/voice rooms - a member
 // of the owning space. Takes already-loaded room + participants so callers
-// that need that data anyway (GetRoom, Ack, Typing) don't fetch it twice.
+// that need that data anyway (GetRoom, Ack) don't fetch it twice.
 func (s *Service) canAccessLoaded(ctx context.Context, userID int64, room *Room, participantIDs []int64) bool {
 	if room.SpaceID != nil {
 		// A space room is reachable only if the user can actually view it. Space

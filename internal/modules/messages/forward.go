@@ -39,8 +39,11 @@ const (
 	// FlagAnswer: a bot's answer to an interaction, the one message an end-to-end encrypted
 	// room keeps in the clear (answer.go). Set by the server only, and not shown to clients.
 	FlagAnswer = 1 << 21
+	// FlagMentionHere: the message's mention_everyone is an @here (mention_here.go). Clients
+	// get it as mention_here.
+	FlagMentionHere = 1 << 22
 	// storedFlags are the flags a message may carry; anything else on the wire is dropped.
-	storedFlags = FlagPublished | FlagIsCrosspost | FlagHasSnapshot | FlagAnswer
+	storedFlags = FlagPublished | FlagIsCrosspost | FlagHasSnapshot | FlagAnswer | FlagMentionHere
 )
 
 // Reference types (Discord's message_reference.type).
@@ -382,7 +385,7 @@ func referenceJSON(r *Reference) map[string]interface{} {
 // addReferenceFields puts flags, message_reference and message_snapshots on a serialized
 // message. A snapshot's embed images go through this instance's proxy, as a message's do.
 func (s *Service) addReferenceFields(out map[string]interface{}, m *Message) {
-	if f := m.Flags & (storedFlags&^FlagAnswer | FlagWithheld); f != 0 {
+	if f := m.Flags & (storedFlags&^(FlagAnswer|FlagMentionHere) | FlagWithheld); f != 0 {
 		out["flags"] = f
 	}
 	if r := m.Reference(); r != nil {

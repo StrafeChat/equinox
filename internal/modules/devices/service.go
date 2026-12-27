@@ -107,6 +107,9 @@ type Service struct {
 	// reach gates to-device delivery on the sender sharing a room with (and not blocking
 	// or being blocked by) each recipient; see SetRelationshipChecker.
 	reach RelationshipChecker
+
+	// endSession signs out one session of a user; see SetSessionEnder.
+	endSession func(ctx context.Context, userID, sessionID int64) error
 }
 
 // SetRelationshipChecker installs the shared-room gate for to-device delivery.
@@ -128,35 +131,12 @@ func (s *Service) stargateRegion() string {
 // everywhere else), never client-chosen - the old client-chosen `device_id: 1` default
 // meant two genuinely independent devices for the same user could silently collide and
 // overwrite each other's keys.
-func (s *Service) CreateDevice(ctx context.Context, userID int64) (int64, error) {
+func (s *Service) CreateDevice(ctx context.Context, userID int64, in SignIn) (int64, error) {
 	deviceID := id.Next()
-	if err := s.repo.UpsertDeviceKeys(ctx, userID, deviceID, ""); err != nil {
+	if err := s.repo.UpsertDeviceKeys(ctx, userID, deviceID, "", in.SessionID); err != nil {
 		return 0, err
 	}
 	return deviceID, nil
-}
-
-// RevokeDevice deletes a device's keys, its one-time-key pool, and any undelivered
-// to-device messages for it, then best-effort notifies the user's other sessions so they
-// can drop cached Olm/Megolm sessions with the revoked device.
-func (s *Service) RevokeDevice(ctx context.Context, userID, deviceID int64) error {
-	existing, err := s.repo.GetDeviceKeys(ctx, userID, deviceID)
-	if err != nil {
-		return err
-	}
-	if existing == nil {
-		return ErrDeviceNotFound
-	}
-	if err := s.repo.DeleteDeviceKeys(ctx, userID, deviceID); err != nil {
-		return err
-	}
-	if s.redis != nil && s.cfg != nil {
-		stargate.PublishToUser(ctx, s.redis, userID, "DEVICE_REVOKED", map[string]interface{}{
-			"user_id":   id.Format(userID),
-			"device_id": id.Format(deviceID),
-		}, s.stargateRegion())
-	}
-	return nil
 }
 
 // ListDevices returns a user's own devices (used for device-management UI - "your
@@ -164,16 +144,50 @@ func (s *Service) RevokeDevice(ctx context.Context, userID, deviceID int64) erro
 // caller's own account; querying another user's devices goes through QueryKeys instead,
 // matching how the Matrix-shaped endpoints split "manage my own devices" from "look up
 // someone else's public keys."
+//
+// It is also where a revoked device that slipped back in is put out again: keys published in one
+// region while the device was being removed in another. Every client asks for this list about once
+// a minute, so such a device is gone before long.
 func (s *Service) ListDevices(ctx context.Context, userID int64) ([]DeviceKeys, error) {
-	return s.repo.ListDeviceKeys(ctx, userID)
+	all, err := s.repo.ListDeviceKeys(ctx, userID)
+	if err != nil || len(all) == 0 {
+		return all, err
+	}
+	gone, err := s.repo.ListRevokedDevices(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(gone) == 0 {
+		return all, nil
+	}
+	revoked := make(map[int64]bool, len(gone))
+	for _, r := range gone {
+		revoked[r.DeviceID] = true
+	}
+	kept := all[:0]
+	for _, d := range all {
+		if !revoked[d.DeviceID] {
+			kept = append(kept, d)
+			continue
+		}
+		if err := s.repo.DeleteDeviceKeys(ctx, userID, d.DeviceID); err != nil {
+			logger.Err("devices", err, map[string]any{"user_id": userID, "device_id": d.DeviceID, "step": "remove_returned"})
+		}
+	}
+	return kept, nil
 }
 
 // UploadKeys stores/replenishes a device's key material. deviceID must already exist
 // (via CreateDevice) and belong to userID.
-func (s *Service) UploadKeys(ctx context.Context, userID, deviceID int64, in *UploadKeysInput) (*UploadKeysOutput, error) {
+func (s *Service) UploadKeys(ctx context.Context, userID, deviceID int64, signIn SignIn, in *UploadKeysInput) (*UploadKeysOutput, error) {
 	existing, err := s.repo.GetDeviceKeys(ctx, userID, deviceID)
 	if err != nil {
 		return nil, err
+	}
+	if existing == nil {
+		if err := s.admitReturning(ctx, userID, deviceID, signIn, in); err != nil {
+			return nil, err
+		}
 	}
 	// A full device-keys claim may (re)create the device row: that is how a client whose
 	// device the server lost (a restored backup, a dropped table) resurrects its identity
@@ -195,7 +209,7 @@ func (s *Service) UploadKeys(ctx context.Context, userID, deviceID int64, in *Up
 		if err := s.validateDeviceKeysClaim(userID, deviceID, in.DeviceKeys); err != nil {
 			return nil, err
 		}
-		if err := s.repo.UpsertDeviceKeys(ctx, userID, deviceID, string(in.DeviceKeys)); err != nil {
+		if err := s.repo.UpsertDeviceKeys(ctx, userID, deviceID, string(in.DeviceKeys), signIn.SessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -211,6 +225,16 @@ func (s *Service) UploadKeys(ctx context.Context, userID, deviceID int64, in *Up
 		if err := s.repo.AddOneTimeKeys(ctx, userID, deviceID, newKeys); err != nil {
 			return nil, err
 		}
+	}
+
+	// Removed while its keys were being stored: what was just written would bring it back.
+	if gone, err := s.repo.GetRevokedDevice(ctx, userID, deviceID); err != nil {
+		return nil, err
+	} else if gone != nil {
+		if err := s.repo.DeleteDeviceKeys(ctx, userID, deviceID); err != nil {
+			return nil, err
+		}
+		return nil, s.refuseRevoked(ctx, gone, signIn)
 	}
 
 	// A new fallback key replaces the old ones (as on a Matrix server): the engine keeps only
@@ -640,9 +664,23 @@ func (s *Service) deliverLocal(ctx context.Context, senderUserID, senderDeviceID
 
 // PollToDevice lists undelivered to-device messages (fallback for a device that was
 // offline when SendToDevice's live push went out).
-func (s *Service) PollToDevice(ctx context.Context, userID, deviceID int64) ([]ToDeviceMessage, error) {
-	// Before reading the queue, so the idle sweep cannot take a device that is collecting it.
-	if err := s.noteDeviceUse(ctx, userID, deviceID); err != nil {
+func (s *Service) PollToDevice(ctx context.Context, userID, deviceID int64, in SignIn) ([]ToDeviceMessage, error) {
+	d, err := s.repo.GetDeviceKeys(ctx, userID, deviceID)
+	if err == nil && d == nil {
+		// Not registered. One that was revoked is told so rather than that nothing is waiting.
+		gone, err := s.repo.GetRevokedDevice(ctx, userID, deviceID)
+		if err != nil {
+			return nil, err
+		}
+		if gone != nil && !in.after(gone) {
+			return nil, s.refuseRevoked(ctx, gone, in)
+		}
+	} else if err == nil {
+		// Before reading the queue, so the idle sweep cannot take a device that is collecting it.
+		err = s.noteDeviceUse(ctx, d, in)
+	}
+	if err != nil {
+		// Bookkeeping: the device gets its messages all the same.
 		logger.Err("devices", err, map[string]any{"user_id": userID, "device_id": deviceID, "step": "note_use"})
 	}
 	return s.repo.ListToDeviceMessages(ctx, userID, deviceID, 100)

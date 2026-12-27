@@ -18,89 +18,74 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 )
 
-var (
-	limiterRedis  atomic.Pointer[redis.Client]
-	limiterBucket atomic.Uint64
-)
+var limiterRedis atomic.Pointer[redis.Client]
 
-// initLimiterStorage wires Redis as the backing store for all route rate limiters so
-// counters are shared across API replicas and bounded in memory by Redis TTLs. Passing nil
-// (e.g. in unit tests) falls back to Fiber's in-process memory storage.
 func initLimiterStorage(rdb *redis.Client) {
 	limiterRedis.Store(rdb)
 }
 
-func nextLimiterStorage() fiber.Storage {
+// Increment and start the window in one Redis operation. A separate read and
+// write loses hits across replicas, even if each replica holds its own lock.
+var countRequest = redis.NewScript(`
+local hits = redis.call('INCR', KEYS[1])
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl < 0 then
+    redis.call('PEXPIRE', KEYS[1], ARGV[1])
+    ttl = tonumber(ARGV[1])
+end
+return {hits, ttl}
+`)
+
+// Named buckets share a budget even when replicas register routes in different
+// orders. Only a setup without Redis (e.g. a unit test) uses local counters.
+func sharedLimiter(bucket string, limit int, per time.Duration, keyGen func(fiber.Ctx) string) fiber.Handler {
 	rdb := limiterRedis.Load()
 	if rdb == nil {
-		return nil
+		return limiter.New(limiter.Config{
+			Max: limit, Expiration: per, KeyGenerator: keyGen, LimitReached: rateLimited,
+		})
 	}
-	id := limiterBucket.Add(1)
-	return &redisLimiterStorage{
-		rdb:    rdb,
-		prefix: "equinox:rl:" + strconv.FormatUint(id, 10) + ":",
+	prefix := "equinox:rl:v2:" + bucket + ":"
+	return func(c fiber.Ctx) error {
+		ctx, cancel := context.WithTimeout(c.Context(), 2*time.Second)
+		count, err := countRequest.Run(ctx, rdb, []string{prefix + keyGen(c)}, per.Milliseconds()).Int64Slice()
+		cancel()
+		if err != nil || len(count) != 2 {
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "service temporarily unavailable"})
+		}
+		reset := strconv.FormatInt(max(1, (count[1]+999)/1000), 10)
+		remaining := int64(limit) - count[0]
+		if remaining < 0 {
+			c.Set(fiber.HeaderRetryAfter, reset)
+			return rateLimited(c)
+		}
+		err = c.Next()
+		c.Set("X-RateLimit-Limit", strconv.Itoa(limit))
+		c.Set("X-RateLimit-Remaining", strconv.FormatInt(remaining, 10))
+		c.Set("X-RateLimit-Reset", reset)
+		return err
 	}
 }
 
-type redisLimiterStorage struct {
-	rdb    *redis.Client
-	prefix string
+// Use the registered pattern so changing an id does not create another bucket.
+// Some routes apply both a short and a long window to the same account.
+func routeLimiter(scope string, limit int, per time.Duration, keyGen func(fiber.Ctx) string) fiber.Handler {
+	return sharedLimiter(scope+":"+per.String(), limit, per, func(c fiber.Ctx) string {
+		r := c.Route()
+		return r.Method + ":" + r.Path + ":" + keyGen(c)
+	})
 }
-
-func (s *redisLimiterStorage) Get(key string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	return s.GetWithContext(ctx, key)
-}
-
-func (s *redisLimiterStorage) GetWithContext(ctx context.Context, key string) ([]byte, error) {
-	val, err := s.rdb.Get(ctx, s.prefix+key).Bytes()
-	if err == redis.Nil {
-		return nil, nil
-	}
-	return val, err
-}
-
-func (s *redisLimiterStorage) Set(key string, val []byte, exp time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	return s.SetWithContext(ctx, key, val, exp)
-}
-
-func (s *redisLimiterStorage) SetWithContext(ctx context.Context, key string, val []byte, exp time.Duration) error {
-	return s.rdb.Set(ctx, s.prefix+key, val, exp).Err()
-}
-
-func (s *redisLimiterStorage) Delete(key string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	return s.DeleteWithContext(ctx, key)
-}
-
-func (s *redisLimiterStorage) DeleteWithContext(ctx context.Context, key string) error {
-	return s.rdb.Del(ctx, s.prefix+key).Err()
-}
-
-func (s *redisLimiterStorage) Reset() error                           { return nil }
-func (s *redisLimiterStorage) ResetWithContext(context.Context) error { return nil }
-func (s *redisLimiterStorage) Close() error                           { return nil }
 
 // securityLimiter enforces a globally consistent fixed-window rate limit on
 // security-critical routes (auth, 2FA, SSO, OAuth token, invites, reports). When
 // REGIONAL_SCYLLA_LIMITS=true, counts are enforced atomically across all regions via
 // Scylla SERIAL CAS and fail closed (503) if Scylla is unavailable. Otherwise it falls
-// back to the existing Fiber limiter storage.
+// back to the shared Redis counter.
 func securityLimiter(bucket string, max int, per time.Duration, keyGen func(fiber.Ctx) string) fiber.Handler {
 	if keyGen == nil {
 		keyGen = clientKey
 	}
-	fallback := limiter.New(limiter.Config{
-		KeyGenerator: keyGen,
-		Max:          max,
-		Expiration:   per,
-		Storage:      nextLimiterStorage(),
-		LimitReached: rateLimited,
-	})
+	fallback := sharedLimiter("security:"+bucket, max, per, keyGen)
 	return func(c fiber.Ctx) error {
 		rl := cluster.ScyllaRateLimiterAuthority()
 		if rl == nil {
@@ -125,17 +110,15 @@ func securityLimiter(bucket string, max int, per time.Duration, keyGen func(fibe
 	}
 }
 
+func ipLimiter(limit int, per time.Duration) fiber.Handler {
+	return routeLimiter("address", limit, per, clientKey)
+}
+
 // perUserLimiter rate-limits a route per signed-in account (falling back to the client
 // address), so one account cannot flood an endpoint from many addresses and one NAT does not
 // throttle everyone behind it. Mount it after RequireAuth.
 func perUserLimiter(max int, per time.Duration) fiber.Handler {
-	return limiter.New(limiter.Config{
-		Max:          max,
-		Expiration:   per,
-		Storage:      nextLimiterStorage(),
-		KeyGenerator: accountKey,
-		LimitReached: rateLimited,
-	})
+	return routeLimiter("account", max, per, accountKey)
 }
 
 // Keep separate budgets so starting a ceremony cannot exhaust its finish allowance.
@@ -168,17 +151,11 @@ func clientKey(c fiber.Ctx) string {
 // Mounted after RequireInstance, which is what records the requester; before it the key
 // would be an IP, and a peer's IP is not its identity.
 func perPeerLimiter(max int, per time.Duration) fiber.Handler {
-	return limiter.New(limiter.Config{
-		Max:        max,
-		Expiration: per,
-		Storage:    nextLimiterStorage(),
-		KeyGenerator: func(c fiber.Ctx) string {
-			if d := federation.RequesterDomain(c); d != "" {
-				return "peer:" + d
-			}
-			return clientKey(c)
-		},
-		LimitReached: rateLimited,
+	return routeLimiter("peer", max, per, func(c fiber.Ctx) string {
+		if d := federation.RequesterDomain(c); d != "" {
+			return "peer:" + d
+		}
+		return clientKey(c)
 	})
 }
 

@@ -257,17 +257,19 @@ type SpaceInviteReply struct {
 // SpaceMessageRequest: POST /spaces/messages - a member on the requesting instance sends
 // into a channel hosted here. Attachments were uploaded to their own instance.
 type SpaceMessageRequest struct {
-	Room            RoomRef               `json:"room"`
-	User            string                `json:"user"`
-	SenderDeviceID  string                `json:"sender_device_id,omitempty"`
-	Ciphertext      string                `json:"ciphertext,omitempty"`
-	Plaintext       string                `json:"plaintext,omitempty"`
-	ReplyTo         *MessageRef           `json:"reply_to,omitempty"`
-	ReplyMention    bool                  `json:"reply_mention,omitempty"`
-	Mentions        []string              `json:"mentions,omitempty"`
-	MentionRoles    []string              `json:"mention_roles,omitempty"`
-	MentionEveryone bool                  `json:"mention_everyone,omitempty"`
-	Attachments     []messages.Attachment `json:"attachments,omitempty"`
+	Room            RoomRef     `json:"room"`
+	User            string      `json:"user"`
+	SenderDeviceID  string      `json:"sender_device_id,omitempty"`
+	Ciphertext      string      `json:"ciphertext,omitempty"`
+	Plaintext       string      `json:"plaintext,omitempty"`
+	ReplyTo         *MessageRef `json:"reply_to,omitempty"`
+	ReplyMention    bool        `json:"reply_mention,omitempty"`
+	Mentions        []string    `json:"mentions,omitempty"`
+	MentionRoles    []string    `json:"mention_roles,omitempty"`
+	MentionEveryone bool        `json:"mention_everyone,omitempty"`
+	// MentionHere narrows it to those online (@here). An origin from before it notifies everyone.
+	MentionHere bool                  `json:"mention_here,omitempty"`
+	Attachments []messages.Attachment `json:"attachments,omitempty"`
 	// Embeds are a bot member's embeds, resolved by its own instance (embeds.go).
 	Embeds []messages.Embed `json:"embeds,omitempty"`
 	// Emojis describes the custom emoji the text uses; mentions in it are <@FID> (content.go).
@@ -1380,7 +1382,7 @@ func (s *Service) CreateRemote(ctx context.Context, origin string, room *rooms.R
 	req := SpaceMessageRequest{
 		Room: ref, User: s.FIDOf(user), Ciphertext: in.Ciphertext, Plaintext: s.textToWire(ctx, in.Plaintext),
 		Emojis:       s.emojiRefs(ctx, withEmbedText(in.Plaintext, in.Embeds.List), messages.ComponentEmojis(in.Components.List)...),
-		MentionRoles: in.MentionRoles, MentionEveryone: in.MentionEveryone, Attachments: attachments,
+		MentionRoles: in.MentionRoles, MentionEveryone: in.MentionEveryone || in.MentionHere, MentionHere: in.MentionHere, Attachments: attachments,
 		Embeds: s.embedsToWire(ctx, in.Embeds.List), Components: in.Components.List,
 	}
 	if in.SenderDeviceID != 0 {
@@ -1881,6 +1883,7 @@ func (h *Handler) SpaceMessageCreate(c fiber.Ctx) error {
 	h.svc.recordEmojiRefs(ctx, body.Emojis)
 	in := &messages.CreateMessageInput{
 		Ciphertext: body.Ciphertext, Plaintext: h.svc.textFromWire(ctx, body.Plaintext), MentionEveryone: body.MentionEveryone,
+		MentionHere: body.MentionHere,
 	}
 	if len(body.Embeds) > 0 {
 		embeds, err := h.svc.peerEmbeds(ctx, body.Embeds)

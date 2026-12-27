@@ -14,7 +14,7 @@ type factorSettingsService struct{ Service }
 func (factorSettingsService) TwoFactorStatus(context.Context, int64) (*TwoFactorStatus, error) {
 	return &TwoFactorStatus{}, nil
 }
-func (factorSettingsService) SetupTOTP(context.Context, int64) (string, string, error) {
+func (factorSettingsService) SetupTOTP(context.Context, int64, string) (string, string, error) {
 	return "example", "example", nil
 }
 

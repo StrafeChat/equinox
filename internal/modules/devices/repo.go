@@ -15,7 +15,14 @@ import (
 
 var deviceKeysTable = table.New(table.Metadata{
 	Name:    "device_keys",
-	Columns: []string{"user_id", "device_id", "keys_json", "created_at", "updated_at"},
+	Columns: []string{"user_id", "device_id", "keys_json", "created_at", "updated_at", "session_id"},
+	PartKey: []string{"user_id"},
+	SortKey: []string{"device_id"},
+})
+
+var revokedDevicesTable = table.New(table.Metadata{
+	Name:    "revoked_devices",
+	Columns: []string{"user_id", "device_id", "revoked_at", "revoked_by"},
 	PartKey: []string{"user_id"},
 	SortKey: []string{"device_id"},
 })
@@ -80,12 +87,26 @@ type DeviceKeyBackup struct {
 }
 
 type Repository interface {
-	UpsertDeviceKeys(ctx context.Context, userID, deviceID int64, keysJSON string) error
+	// UpsertDeviceKeys registers a device or replaces its claim. sessionID 0 keeps the session
+	// already recorded.
+	UpsertDeviceKeys(ctx context.Context, userID, deviceID int64, keysJSON string, sessionID int64) error
 	GetDeviceKeys(ctx context.Context, userID, deviceID int64) (*DeviceKeys, error)
 	ListDeviceKeys(ctx context.Context, userID int64) ([]DeviceKeys, error)
 	DeleteDeviceKeys(ctx context.Context, userID, deviceID int64) error
-	// TouchDevice sets a registered device's last use; a device that is gone stays gone.
-	TouchDevice(ctx context.Context, userID, deviceID int64, at time.Time) error
+	// TouchDevice sets a registered device's last use and the session it was used with; a device
+	// that is gone stays gone.
+	TouchDevice(ctx context.Context, userID, deviceID int64, at time.Time, sessionID int64) error
+
+	// RevokeDeviceKeys is DeleteDeviceKeys that also remembers the device was removed.
+	RevokeDeviceKeys(ctx context.Context, d RevokedDevice) error
+	// GetRevokedDevice is nil for a device nobody removed.
+	GetRevokedDevice(ctx context.Context, userID, deviceID int64) (*RevokedDevice, error)
+	ListRevokedDevices(ctx context.Context, userID int64) ([]RevokedDevice, error)
+	// ForgetRevokedDevice lets a removed device register again.
+	ForgetRevokedDevice(ctx context.Context, userID, deviceID int64) error
+	// ForgetRevokedDevices drops all of a deleted account's.
+	ForgetRevokedDevices(ctx context.Context, userID int64) error
+
 	// UsersWithDevicesUnusedSince lists the accounts with a device last used before cutoff.
 	UsersWithDevicesUnusedSince(ctx context.Context, cutoff time.Time) ([]int64, error)
 	// DeleteDeviceIfUnused is DeleteDeviceKeys for a device whose last use is still lastUse. It
@@ -147,7 +168,7 @@ func NewRepository(session gocqlx.Session) Repository {
 	return &repo{session: session}
 }
 
-func (r *repo) UpsertDeviceKeys(ctx context.Context, userID, deviceID int64, keysJSON string) error {
+func (r *repo) UpsertDeviceKeys(ctx context.Context, userID, deviceID int64, keysJSON string, sessionID int64) error {
 	now := time.Now().UTC()
 	// created_at is preserved across re-registration (key replenishment) when a row
 	// already exists, rather than being reset to "now" every call.
@@ -158,13 +179,16 @@ func (r *repo) UpsertDeviceKeys(ctx context.Context, userID, deviceID int64, key
 	createdAt := now
 	if existing != nil {
 		createdAt = existing.CreatedAt
+		if sessionID == 0 {
+			sessionID = existing.SessionID
+		}
 	}
 	stmt, names := deviceKeysTable.Insert()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
 	return q.BindStruct(&DeviceKeys{
 		UserID: userID, DeviceID: deviceID, KeysJSON: keysJSON,
-		CreatedAt: createdAt, UpdatedAt: now,
+		CreatedAt: createdAt, UpdatedAt: now, SessionID: sessionID,
 	}).Exec()
 }
 
@@ -207,12 +231,55 @@ func (r *repo) DeleteDeviceKeys(ctx context.Context, userID, deviceID int64) err
 	return r.session.ExecuteBatch(b)
 }
 
+// RevokeDeviceKeys writes the revocation in the same batch as the deletion, so neither is ever
+// there without the other.
+func (r *repo) RevokeDeviceKeys(ctx context.Context, d RevokedDevice) error {
+	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
+	insert, _ := revokedDevicesTable.Insert()
+	b.Query(insert, d.UserID, d.DeviceID, d.RevokedAt, d.RevokedBy)
+	stmt, _ := deviceKeysTable.Delete()
+	b.Query(stmt, d.UserID, d.DeviceID)
+	b.Query("DELETE FROM device_one_time_keys WHERE user_id = ? AND device_id = ?", d.UserID, d.DeviceID)
+	b.Query("DELETE FROM to_device_messages WHERE recipient_user_id = ? AND recipient_device_id = ?", d.UserID, d.DeviceID)
+	return r.session.ExecuteBatch(b)
+}
+
+func (r *repo) GetRevokedDevice(ctx context.Context, userID, deviceID int64) (*RevokedDevice, error) {
+	var d RevokedDevice
+	stmt, names := revokedDevicesTable.Get()
+	if err := r.session.Query(stmt, names).WithContext(ctx).Bind(userID, deviceID).GetRelease(&d); err != nil {
+		if err == gocql.ErrNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &d, nil
+}
+
+func (r *repo) ListRevokedDevices(ctx context.Context, userID int64) ([]RevokedDevice, error) {
+	var out []RevokedDevice
+	stmt, names := revokedDevicesTable.Select()
+	err := r.session.Query(stmt, names).WithContext(ctx).Bind(userID).SelectRelease(&out)
+	return out, err
+}
+
+func (r *repo) ForgetRevokedDevice(ctx context.Context, userID, deviceID int64) error {
+	stmt, names := revokedDevicesTable.Delete()
+	return r.session.Query(stmt, names).WithContext(ctx).Bind(userID, deviceID).ExecRelease()
+}
+
+func (r *repo) ForgetRevokedDevices(ctx context.Context, userID int64) error {
+	q := r.session.Session.Query("DELETE FROM revoked_devices WHERE user_id = ?", userID).WithContext(ctx)
+	defer q.Release()
+	return q.Exec()
+}
+
 // TouchDevice is conditional because a plain UPDATE creates the row it does not find: it would
 // bring back a device that was just revoked, without its keys.
-func (r *repo) TouchDevice(ctx context.Context, userID, deviceID int64, at time.Time) error {
+func (r *repo) TouchDevice(ctx context.Context, userID, deviceID int64, at time.Time, sessionID int64) error {
 	q := r.session.Session.Query(
-		"UPDATE device_keys SET updated_at = ? WHERE user_id = ? AND device_id = ? IF EXISTS",
-		at, userID, deviceID,
+		"UPDATE device_keys SET updated_at = ?, session_id = ? WHERE user_id = ? AND device_id = ? IF EXISTS",
+		at, sessionID, userID, deviceID,
 	).WithContext(ctx)
 	defer q.Release()
 	_, err := q.MapScanCAS(map[string]interface{}{})

@@ -3,8 +3,6 @@ package routes
 import (
 	"time"
 
-	"github.com/gofiber/fiber/v3/middleware/limiter"
-
 	"github.com/StrafeChat/equinox/internal/middleware"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/unfurl"
@@ -19,7 +17,7 @@ func SetupUnfurlRoutes(d Deps) {
 	requireAuth := middleware.RequireAuth(sessionRepo, userRepo)
 
 	h := unfurl.NewHandler(unfurl.NewService(d.Redis))
-	lim := limiter.New(limiter.Config{KeyGenerator: clientKey, Max: 60, Expiration: time.Minute})
+	lim := sharedLimiter("unfurl", 60, time.Minute, clientKey)
 
 	d.App.Get("/unfurl", requireAuth, lim, h.Get)
 }

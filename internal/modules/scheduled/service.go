@@ -309,6 +309,7 @@ func (s *Service) Send(ctx context.Context, userID, itemID int64, sealed *messag
 		in = &messages.CreateMessageInput{
 			SenderDeviceID: sealed.SenderDeviceID, Ciphertext: sealed.Ciphertext,
 			Mentions: sealed.Mentions, MentionRoles: sealed.MentionRoles, MentionEveryone: sealed.MentionEveryone,
+			MentionHere: sealed.MentionHere,
 		}
 	}
 	was := it.due()

@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/gofiber/fiber/v3/middleware/limiter"
-
 	"github.com/StrafeChat/equinox/internal/middleware"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/devices"
@@ -189,6 +187,9 @@ func SetupDevicesRoutes(d Deps) {
 	rel := newRelationshipChecker(d, roomRepo, spaceSvc, userRepo)
 	devSvc.SetRelationshipChecker(rel)
 
+	// Revoking a device signs it out: its session, not only its keys.
+	devSvc.SetSessionEnder(sessionRepo.Revoke)
+
 	devSvc.StartIdleDeviceSweeper(context.Background(), d.Config.Flags.DeviceIdleDays)
 
 	devHandler := devices.NewHandler(devSvc, rel)
@@ -210,22 +211,14 @@ func SetupDevicesRoutes(d Deps) {
 	// keys for many devices at once) but must stay far below what'd let a script
 	// enumerate/drain every user on the platform - unlike /auth's 10/min, this budget is
 	// per-endpoint-class and more generous, since legitimate use is bursty by nature.
-	keysLimiter := limiter.New(limiter.Config{
-		KeyGenerator: clientKey,
-		Max:          60,
-		Expiration:   time.Minute,
-	})
+	keysLimiter := sharedLimiter("device_keys", 60, time.Minute, clientKey)
 	// Recovery-material endpoints: the wrapped backup key, and the legacy PIN blob. Rate
 	// limiting only protects the *fetch* here (everything after it happens client-side), so
 	// this is tighter than the general key-exchange budget, matching /auth's login/register
 	// limit. It matters much less for the asymmetric backup than it did for the PIN one - a
 	// recovery code is 128 bits, so there is nothing to brute-force offline - but a fetch of
 	// key material still has no legitimate reason to be hot.
-	backupLimiter := limiter.New(limiter.Config{
-		KeyGenerator: clientKey,
-		Max:          10,
-		Expiration:   time.Minute,
-	})
+	backupLimiter := securityLimiter("device_backup", 10, time.Minute, clientKey)
 
 	r := d.App.Group("/devices", requireAuth)
 	r.Post("", devHandler.CreateDevice)

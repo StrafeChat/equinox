@@ -267,7 +267,10 @@ func (r *Redis) run(cmd redis.Cmder) {
 	case "exists":
 		var n int64
 		for _, k := range args[1:] {
-			if _, ok := r.strs[text(k)]; ok {
+			_, isStr := r.strs[text(k)]
+			_, isHash := r.hashes[text(k)]
+			_, isZSet := r.zsets[text(k)]
+			if isStr || isHash || isZSet || len(r.sets[text(k)]) > 0 {
 				n++
 			}
 		}

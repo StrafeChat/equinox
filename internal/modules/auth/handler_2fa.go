@@ -44,6 +44,10 @@ func twoFactorErrorStatus(err error) (int, string) {
 		return http.StatusNotFound, "passkey_not_found"
 	case errors.Is(err, ErrInvalidCredentials):
 		return http.StatusUnauthorized, "invalid_password"
+	case errors.Is(err, ErrFactorPasswordRequired):
+		return http.StatusBadRequest, "password_required"
+	case errors.Is(err, ErrReauthLocked):
+		return http.StatusTooManyRequests, "reauth_locked"
 	default:
 		return 0, ""
 	}
@@ -151,13 +155,25 @@ func (h *Handler) TwoFactorStatus(c fiber.Ctx) error {
 	return c.Status(http.StatusOK).JSON(status)
 }
 
+type passwordInput struct {
+	Password string `json:"password"`
+}
+
+// factorPassword is the account password in the body of a second-factor change; "" when there
+// is none, which the service refuses (ErrFactorPasswordRequired).
+func factorPassword(c fiber.Ctx) string {
+	var in passwordInput
+	_ = json.Unmarshal(c.Body(), &in)
+	return in.Password
+}
+
 // SetupTOTP handles POST /users/@me/2fa/totp/setup.
 func (h *Handler) SetupTOTP(c fiber.Ctx) error {
 	user, done := factorSettingsCaller(c)
 	if user == nil {
 		return done
 	}
-	secret, otpauthURL, err := h.svc.SetupTOTP(c.Context(), user.ID)
+	secret, otpauthURL, err := h.svc.SetupTOTP(c.Context(), user.ID, factorPassword(c))
 	if err != nil {
 		return h.writeTwoFactorError(c, err)
 	}
@@ -185,21 +201,13 @@ func (h *Handler) EnableTOTP(c fiber.Ctx) error {
 	return c.Status(http.StatusOK).JSON(fiber.Map{"recovery_codes": codes})
 }
 
-type passwordInput struct {
-	Password string `json:"password"`
-}
-
 // DisableTOTP handles POST /users/@me/2fa/totp/disable.
 func (h *Handler) DisableTOTP(c fiber.Ctx) error {
 	user, done := factorSettingsCaller(c)
 	if user == nil {
 		return done
 	}
-	var in passwordInput
-	if err := json.Unmarshal(c.Body(), &in); err != nil || in.Password == "" {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "password is required"})
-	}
-	if err := h.svc.DisableTOTP(c.Context(), user.ID, in.Password); err != nil {
+	if err := h.svc.DisableTOTP(c.Context(), user.ID, factorPassword(c)); err != nil {
 		return h.writeTwoFactorError(c, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"ok": true})
@@ -211,7 +219,7 @@ func (h *Handler) BeginWebAuthnRegistration(c fiber.Ctx) error {
 	if user == nil {
 		return done
 	}
-	creation, err := h.svc.BeginWebAuthnRegistration(c.Context(), user.ID)
+	creation, err := h.svc.BeginWebAuthnRegistration(c.Context(), user.ID, factorPassword(c))
 	if err != nil {
 		return h.writeTwoFactorError(c, err)
 	}
@@ -247,11 +255,7 @@ func (h *Handler) DeleteWebAuthnCredential(c fiber.Ctx) error {
 	if credentialID == "" {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid credential id"})
 	}
-	var in passwordInput
-	if err := json.Unmarshal(c.Body(), &in); err != nil || in.Password == "" {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "password is required"})
-	}
-	if err := h.svc.DeleteWebAuthnCredential(c.Context(), user.ID, credentialID, in.Password); err != nil {
+	if err := h.svc.DeleteWebAuthnCredential(c.Context(), user.ID, credentialID, factorPassword(c)); err != nil {
 		return h.writeTwoFactorError(c, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"ok": true})
@@ -263,11 +267,7 @@ func (h *Handler) RegenerateRecoveryCodes(c fiber.Ctx) error {
 	if user == nil {
 		return done
 	}
-	var in passwordInput
-	if err := json.Unmarshal(c.Body(), &in); err != nil || in.Password == "" {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "password is required"})
-	}
-	codes, err := h.svc.RegenerateRecoveryCodes(c.Context(), user.ID, in.Password)
+	codes, err := h.svc.RegenerateRecoveryCodes(c.Context(), user.ID, factorPassword(c))
 	if err != nil {
 		return h.writeTwoFactorError(c, err)
 	}

@@ -159,6 +159,14 @@ Go identifiers, error strings, docs:
   (`/users/@me/email*`, `auth/service_email_change.go`) needs a person's session, the
   password and the second factor (TOTP or a recovery code), waits for a link opened from
   that same session when mail is on, and revokes no sessions.
+- **Every change to a second factor starts with the password, adding one included.** A session
+  alone must not be able to put a lock on an account its owner has no key to. `SetupTOTP`,
+  `BeginWebAuthnRegistration`, `DisableTOTP`, `DeleteWebAuthnCredential` and
+  `RegenerateRecoveryCodes` all go through `confirmPassword` (`auth/service_2fa.go`), whose wrong
+  guesses count against the account's hourly step-up budget and which a right password does not
+  refill. What finishes an enrollment accepts only one that was started that way: the passkey
+  ceremony, or the 15-minute mark `startTOTPSetup` leaves for the exact pending secret. A new way
+  to add a factor goes through the same check.
 - **Account deletion (`instance/account_delete.go`) and identity by id.** An instance
   administrator deletes a local account or bot (`GET /instance/users/:id/deletion-preview`,
   then `DELETE /instance/users/:id` with the exact username): access is cut first (sessions,
@@ -342,6 +350,12 @@ Go identifiers, error strings, docs:
   answer's `interaction` is set by the server (`messages/interaction.go`), never read from a
   bot's body, and across instances the origin believes it only with a ticket signed by the
   person's home (`federation/commands.go`).
+- **Revoking an encryption device lasts, and signs it out** (`internal/modules/devices/revoke.go`,
+  migration 088). Deleting its keys is not enough: a client that is still signed in publishes them
+  again (`ensureServerHasDeviceKeys`). The id goes to `revoked_devices` and is refused to sign-ins
+  from before, and the session on the device's row (`session_id`, written on every use) is ended.
+  Anything new that acts as the caller's own device must refuse a revoked one the same way. A device
+  the idle sweep removed is not revoked and may come back.
 - **Bots in encrypted rooms (`messages/answer.go`)**: a bot never has a room key and reads nothing
   people write there. In an encrypted *space* room people may use its commands (except those on a
   message, which would hand it the message), buttons, menus and forms, and an answer to one is the
@@ -387,9 +401,13 @@ Go identifiers, error strings, docs:
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code
-  that counts mentions passes its notify set through `messages.Service.withoutIgnorers`, which
-  also records who was left out so a delete takes back only what was counted; push reads
+  that counts mentions gets its notify set from `messages.Service.mentionNotifySet`
+  (`withoutIgnorers`), which also records who was left out so a delete takes back only what was counted; push reads
   `UserInfo.silences`. Never put the set in a user payload.
+- **`@here` is an `@everyone` for those online (`messages/mention_here.go`)**: `mention_everyone`
+  stays true and `FlagMentionHere` (`mention_here` to clients) narrows it, so older clients and
+  instances treat it as `@everyone`. Online is what others see: somebody invisible gets no badge,
+  or it would give them away. Push takes the people it reached, not "everyone".
 - **Room webhooks (`internal/modules/webhooks`, messages in `messages/webhook.go`)**:
   Discord-compatible incoming webhooks for a space's text rooms (and a voice room's text),
   made with **Manage Webhooks** (bit 31, room-scoped) or managed by the bot of the
