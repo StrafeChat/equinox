@@ -16,7 +16,7 @@ import (
 
 func TestOpenRoomStateGoesToTheSpace(t *testing.T) {
 	w := newWorld(t)
-	w.svc.publishState(context.Background(), w.room(wLounge), w.state(wLounge, wCarol, "s1"), false)
+	w.svc.publishState(context.Background(), w.room(wLounge), w.state(wLounge, wCarol, "s1"), StateChange{Reason: Updated})
 	got := w.voiceEvents(wLounge)
 	if len(got) != 1 || got[0].SpaceID != id.Format(wSpace) {
 		t.Fatalf("events %+v, want one on the space channel", got)
@@ -29,7 +29,7 @@ func TestOpenRoomStateGoesToTheSpace(t *testing.T) {
 // is read on the way.
 func TestPrivateRoomStateGoesToTheRoomsOwnChannel(t *testing.T) {
 	w := newWorld(t)
-	w.svc.publishState(context.Background(), w.room(wSecret), w.state(wSecret, wAlice, "s1"), false)
+	w.svc.publishState(context.Background(), w.room(wSecret), w.state(wSecret, wAlice, "s1"), StateChange{Reason: Updated})
 	got := w.voiceEvents(wSecret)
 	if len(got) != 2 || got[0].SpaceID != id.Format(wSecret) || got[1].UserID != id.Format(wAlice) {
 		t.Fatalf("events %+v, want the room's channel and the state's own user", got)
@@ -39,7 +39,7 @@ func TestPrivateRoomStateGoesToTheRoomsOwnChannel(t *testing.T) {
 // Someone who lost View is no viewer, and still has to hear they left.
 func TestPrivateRoomStateAlwaysReachesItsOwnUser(t *testing.T) {
 	w := newWorld(t)
-	w.svc.publishState(context.Background(), w.room(wSecret), w.state(wSecret, wCarol, "s1"), true)
+	w.svc.publishState(context.Background(), w.room(wSecret), w.state(wSecret, wCarol, "s1"), StateChange{Reason: Left})
 	got := map[string]bool{}
 	for _, e := range w.voiceEvents(wSecret) {
 		if e.SpaceID == id.Format(wSpace) {
@@ -57,7 +57,7 @@ func TestPrivateRoomStateAlwaysReachesItsOwnUser(t *testing.T) {
 func TestUnreadableViewersStillReachTheRoom(t *testing.T) {
 	w := newWorld(t)
 	w.repo.failRead = true
-	w.svc.publishState(context.Background(), w.room(wLounge), w.state(wLounge, wCarol, "s1"), false)
+	w.svc.publishState(context.Background(), w.room(wLounge), w.state(wLounge, wCarol, "s1"), StateChange{Reason: Updated})
 	got := w.voiceEvents(wLounge)
 	if len(got) != 2 || got[0].SpaceID != id.Format(wLounge) || got[1].UserID != id.Format(wCarol) {
 		t.Fatalf("events %+v, want the room's channel and the state's own user", got)
@@ -95,8 +95,8 @@ func TestAMoveIntoAnOpenRoomIsNamedToEveryone(t *testing.T) {
 // the space's own gateway channel.
 func TestSpaceStateIsRelayedWhenHostedHere(t *testing.T) {
 	w := newWorld(t)
-	w.svc.publishState(context.Background(), w.room(wLounge), w.state(wLounge, wCarol, "s1"), false)
-	w.svc.publishState(context.Background(), w.room(wSecret), w.state(wSecret, wAlice, "s1"), true)
+	w.svc.publishState(context.Background(), w.room(wLounge), w.state(wLounge, wCarol, "s1"), StateChange{Reason: Updated})
+	w.svc.publishState(context.Background(), w.room(wSecret), w.state(wSecret, wAlice, "s1"), StateChange{Reason: Left})
 	want := []string{"state:10:3", "left:12:2"}
 	if !eq(w.fed.relays, want) {
 		t.Fatalf("relays %v, want %v", w.fed.relays, want)

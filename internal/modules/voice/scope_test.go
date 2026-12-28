@@ -12,7 +12,7 @@ import (
 func TestVoiceStatesNameTheirSpaceAndRoom(t *testing.T) {
 	for _, roomID := range []int64{wLounge, wSecret} {
 		w := newWorld(t)
-		w.svc.publishState(context.Background(), w.room(roomID), w.state(roomID, wAlice, "s1"), false)
+		w.svc.publishState(context.Background(), w.room(roomID), w.state(roomID, wAlice, "s1"), StateChange{Reason: Updated})
 		got := w.voiceEvents(roomID)
 		if len(got) == 0 {
 			t.Fatalf("room %d: no events", roomID)

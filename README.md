@@ -25,6 +25,8 @@ permissions, voice (on LiveKit), devices (end-to-end encryption keys), webhooks,
 applications and bots, instance administration and more. Federation is in
 `internal/federation`, the gateway in `internal/stargate`.
 
+For voice bots, see [voice state events and room entry identity](#voice-state-events).
+
 A few things hold everywhere:
 
 - **The server cannot read encrypted rooms.** Private messages are end-to-end encrypted by
@@ -174,6 +176,33 @@ uniquely named Pub/Sub connection):
 ```sh
 STARGATE_TEST_REDIS=redis://127.0.0.1:6379/2 go test -race ./internal/stargate -run TestEventStream -count=1 -v
 ```
+
+## Voice state events
+
+`VOICE_STATE_UPDATE` still carries the full state of one user. Only a **non-leaving**
+event with `reason: "joined"` or `reason: "moved"` is an arrival in `room_id`.
+A member entering a lobby, including a deliberate re-entry, can trigger a bot;
+occupancy observed in READY, REST, or a mirrored snapshot cannot.
+
+| reason | Meaning |
+| --- | --- |
+| `joined` | Entered this room. This can also be the visible side of a move from a hidden room. |
+| `moved` | Move between rooms: `left: true` on departure; absent on arrival. |
+| `left` | Left this room; nothing about a destination is implied. |
+| `updated` | Same room occupancy. `changed_fields` lists actual changes, e.g. `self_mute`, `self_deaf`, `mute`, `deaf`, `self_video`, `self_stream`, `connected`, or `session_id`. No arrival is implied by media connecting or a token refresh. |
+| `synced` | The state was learned from a snapshot, token reply, or an older peer without event metadata. |
+
+On a move the old room may see `moved_to`, and the destination may see
+`previous_room_id`. A broadcast never names a room its audience may not view;
+peers use room references rather than another instance's local IDs. Do not rely
+on receiving both halves of a move or on their ordering across subscriptions.
+
+For idempotent entry actions, key by `(user_id, room_id, joined_at)`, retaining
+the full timestamp string. It stays fixed for self-state updates, moderation
+flags, token refresh and media connection; a move starts a new room entry, even
+on a move back to the same room. `session_id` identifies media credentials, not
+room entry. Older gateways may omit `reason`; a consumer must not interpret a
+missing reason, a cold cache or a changed session as a join.
 
 ## Session authority and missed revocations
 

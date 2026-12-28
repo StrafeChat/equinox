@@ -321,15 +321,16 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 		// Not our call to host: the origin instance mints the token and owns the state.
 		return s.joinViaOrigin(ctx, user, room, origin, in)
 	}
-	prev, err := s.store.GetState(ctx, roomID, user.ID)
-	if err != nil {
-		return nil, err
-	}
 	othersCount, err := s.checkCapacity(ctx, room, user.ID, perms)
 	if err != nil {
 		return nil, err
 	}
+	change := StateChange{Reason: Joined}
 	if cur, ok, _ := s.store.UserRoom(ctx, user.ID); ok && cur != roomID {
+		// A room in another space or PM is not part of this space's move event.
+		if from, err := s.rooms.LoadRoom(ctx, cur); err == nil && from != nil && room.SpaceID != nil && from.SpaceID != nil && *room.SpaceID == *from.SpaceID {
+			change = StateChange{Reason: Moved, PreviousRoomID: cur}
+		}
 		if err := s.leave(ctx, user.ID, cur, true); err != nil {
 			logger.Err("voice", err, map[string]any{"user_id": user.ID, "room_id": cur})
 		}
@@ -378,6 +379,33 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 		return nil, ErrDisabled
 	}
 
+	roomName := RoomName(roomID)
+	if err := lk.EnsureRoom(ctx, roomName); err != nil {
+		recovered := false
+		if s.router != nil && route != nil && othersCount == 0 && route.Region != s.region() {
+			if localLK, ok := s.lkForRegion(s.region()); ok {
+				if nextRoute, moved, ferr := s.router.Failover(ctx, roomID, route.Generation, s.region()); ferr == nil && moved {
+					if rerr := localLK.EnsureRoom(ctx, roomName); rerr == nil {
+						lk = localLK
+						route = nextRoute
+						recovered = true
+					}
+				}
+			}
+		}
+		if !recovered {
+			s.releaseRouteIfEmpty(ctx, roomID)
+			return nil, err
+		}
+	}
+
+	// Allocate the occupancy only after LiveKit is ready. Competing token requests
+	// for this room see the existing entry rather than announcing a second join.
+	defer s.store.Lock(ctx, roomID, user.ID)()
+	prev, err := s.store.GetState(ctx, roomID, user.ID)
+	if err != nil {
+		return nil, err
+	}
 	if prev != nil {
 		// Same room again: keep what a moderator did to them and when they arrived, and
 		// drop the old LiveKit participant so there is one connection per person.
@@ -402,36 +430,19 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 		}
 	}
 	st.Suppress = suppressed(&room.Room, st, perms)
-	if err := s.store.PutState(ctx, st); err != nil {
-		return nil, err
-	}
-	s.publishState(ctx, room, st, false)
-
-	roomName := RoomName(roomID)
-	if err := lk.EnsureRoom(ctx, roomName); err != nil {
-		recovered := false
-		if s.router != nil && route != nil && othersCount == 0 && route.Region != s.region() {
-			if localLK, ok := s.lkForRegion(s.region()); ok {
-				if nextRoute, moved, ferr := s.router.Failover(ctx, roomID, route.Generation, s.region()); ferr == nil && moved {
-					if rerr := localLK.EnsureRoom(ctx, roomName); rerr == nil {
-						lk = localLK
-						route = nextRoute
-						recovered = true
-					}
-				}
-			}
-		}
-		if !recovered {
-			_ = s.store.DeleteState(ctx, roomID, user.ID)
-			s.publishState(ctx, room, st, true)
-			s.releaseRouteIfEmpty(ctx, roomID)
-			return nil, err
-		}
-	}
 	token, err := lk.Token(st.Identity(), displayName(user), roomName, !st.Deaf, grantedSources(&room.Room, st, perms))
 	if err != nil {
 		return nil, err
 	}
+
+	if err := s.store.PutState(ctx, st); err != nil {
+		return nil, err
+	}
+
+	if prev != nil {
+		change = updateBetween(prev, st)
+	}
+	s.publishState(ctx, room, st, change)
 
 	var call *Call
 	if room.Type == rooms.TypePM || room.Type == rooms.TypeGroupPM {
@@ -521,7 +532,7 @@ func (s *Service) OnSpaceRoomRemoved(ctx context.Context, spaceID, roomID int64)
 			}
 		}
 		if roomErr == nil {
-			s.publishState(ctx, room, st, true)
+			s.publishState(ctx, room, st, StateChange{Reason: Left})
 		}
 	}
 	s.releaseRouteIfEmpty(ctx, roomID)
@@ -608,7 +619,7 @@ func (s *Service) applyPerms(ctx context.Context, room *rooms.RoomWithParticipan
 		logger.Err("voice", err, map[string]any{"user_id": st.UserID, "room_id": room.ID, "stage": "permissions changed"})
 		return
 	}
-	s.publishState(ctx, room, st, false)
+	s.publishState(ctx, room, st, updateBetween(cur, st))
 }
 
 // OnRoomAccessLost is what the spaces module calls with members who can no longer view a room
@@ -718,7 +729,7 @@ func (s *Service) leave(ctx context.Context, userID, roomID int64, removeFromLiv
 		// The room is gone (deleted); nobody is left to tell.
 		return nil
 	}
-	s.publishState(ctx, room, st, true)
+	s.publishState(ctx, room, st, StateChange{Reason: Left})
 	if origin != "" {
 		if removeFromLiveKit {
 			if user, err := s.users.GetByID(ctx, userID); err == nil && user != nil {
@@ -763,6 +774,7 @@ func (s *Service) UpdateSelf(ctx context.Context, user *auth.User, in SelfInput)
 			return nil, ErrMissingPerm
 		}
 	}
+	old := *st
 	changed := false
 	apply := func(dst *bool, src *bool) {
 		if src != nil && *dst != *src {
@@ -780,7 +792,7 @@ func (s *Service) UpdateSelf(ctx context.Context, user *auth.User, in SelfInput)
 	if err := s.store.PutState(ctx, st); err != nil {
 		return nil, err
 	}
-	s.publishState(ctx, room, st, false)
+	s.publishState(ctx, room, st, updateBetween(&old, st))
 	if origin := s.remoteOrigin(room); origin != "" {
 		// The origin owns the state; it applies the same flags and tells everyone else.
 		s.fed.UpdateRemoteVoiceSelf(ctx, origin, room, user, in)
@@ -860,6 +872,7 @@ func (s *Service) Moderate(ctx context.Context, actor *auth.User, spaceID, targe
 		if err != nil {
 			return err
 		}
+		old := *st
 		if mute {
 			st.Mute = *in.Mute
 		}
@@ -873,7 +886,7 @@ func (s *Service) Moderate(ctx context.Context, actor *auth.User, spaceID, targe
 			logger.Warn("voice", "persist moderation flags for %d: %v", targetID, err)
 		}
 		s.pushGrant(ctx, room, st, targetPerms, mute && st.Mute, false)
-		s.publishState(ctx, room, st, false)
+		s.publishState(ctx, room, st, updateBetween(&old, st))
 		if mute {
 			s.spaces.RecordAudit(ctx, spaceID, actor.ID, spaces.AuditMemberVoiceMute, id.Format(targetID), map[string]spaces.AuditChange{
 				"mute": {Old: !st.Mute, New: st.Mute},
@@ -932,7 +945,8 @@ func (s *Service) move(ctx context.Context, st *State, from, dest *rooms.RoomWit
 	st.Connected = false
 	st.SelfVideo, st.SelfStream = false, false
 	st.IssuedAt = time.Now().UTC()
-	st.leaveStage() // into a stage as anyone arrives there: in the audience
+	st.JoinedAt = st.IssuedAt // a distinct entry, even on a move back to the same lobby
+	st.leaveStage()           // into a stage as anyone arrives there: in the audience
 	st.Suppress = suppressed(&dest.Room, st, perms)
 	st.Priority = perms.Priority
 	if err := s.store.PutState(ctx, st); err != nil {
@@ -944,11 +958,11 @@ func (s *Service) move(ctx context.Context, st *State, from, dest *rooms.RoomWit
 		return err
 	}
 	s.publishMove(ctx, from, &old, dest)
+	s.publishState(ctx, dest, st, StateChange{Reason: Moved, PreviousRoomID: from.ID})
 	if lk, _, lkErr := s.lkForRoom(ctx, from.ID); lkErr == nil && lk != nil {
 		_ = lk.RemoveParticipant(ctx, RoomName(from.ID), old.Identity())
 	}
 	s.releaseRouteIfEmpty(ctx, from.ID)
-	s.publishState(ctx, dest, st, false)
 	return nil
 }
 
@@ -1230,17 +1244,17 @@ func (s *Service) systemMessage(ctx context.Context, room *rooms.RoomWithPartici
 // publishState tells this instance's clients and, when this instance hosts the call, the
 // other instances in the room. A leave carries left=true with the room it left, so clients
 // can drop it.
-func (s *Service) publishState(ctx context.Context, room *rooms.RoomWithParticipants, st *State, left bool) {
-	s.publishLocal(ctx, room, st, left, 0)
+func (s *Service) publishState(ctx context.Context, room *rooms.RoomWithParticipants, st *State, change StateChange) {
+	s.publishLocal(ctx, room, st, change, 0)
 	if s.hosting(room) {
-		s.fed.AfterVoiceStateChanged(ctx, room, st, left)
+		s.fed.AfterVoiceStateChanged(ctx, room, st, change)
 	}
 }
 
 // publishMove is publishState's left for a moderator's move: it also names the room the user
 // was moved to, in each instance's own ids.
 func (s *Service) publishMove(ctx context.Context, room *rooms.RoomWithParticipants, st *State, dest *rooms.RoomWithParticipants) {
-	s.publishLocal(ctx, room, st, true, dest.ID)
+	s.publishLocal(ctx, room, st, StateChange{Reason: Left}, dest.ID)
 	if s.hosting(room) {
 		s.fed.AfterVoiceStateMoved(ctx, room, st, dest)
 	}
@@ -1254,12 +1268,24 @@ func (s *Service) publishMove(ctx context.Context, room *rooms.RoomWithParticipa
 // went is the destination's occupancy, so it goes in the room's event only when everyone may
 // see the destination; otherwise the user alone hears it, first, so their client rejoins
 // there before the plain left reaches it.
-func (s *Service) publishLocal(ctx context.Context, room *rooms.RoomWithParticipants, st *State, left bool, movedTo int64) {
+func (s *Service) publishLocal(ctx context.Context, room *rooms.RoomWithParticipants, st *State, change StateChange, movedTo int64) {
 	if s.redis == nil {
 		return
 	}
 	data := stateMap(st)
-	if left {
+	data["reason"] = change.Reason
+	if len(change.ChangedFields) > 0 {
+		data["changed_fields"] = change.ChangedFields
+	}
+	if change.Reason == Moved {
+		// Without permission to disclose the source, this is simply a room entry.
+		data["reason"] = Joined
+		if room.SpaceID != nil && change.PreviousRoomID != 0 && s.spaces.OpenToEveryone(ctx, *room.SpaceID, change.PreviousRoomID) {
+			data["previous_room_id"] = id.Format(change.PreviousRoomID)
+			data["reason"] = Moved
+		}
+	}
+	if change.Reason == Left {
 		data["left"] = true
 	}
 	sc := stargate.InRoom(room.SpaceID, room.ID)
@@ -1275,6 +1301,7 @@ func (s *Service) publishLocal(ctx context.Context, room *rooms.RoomWithParticip
 	if movedTo != 0 {
 		moved := maps.Clone(data)
 		moved["moved_to"] = id.Format(movedTo)
+		moved["reason"] = Moved
 		if s.spaces.OpenToEveryone(ctx, spaceID, movedTo) {
 			data = moved
 		} else {
@@ -1347,7 +1374,7 @@ func (s *Service) HandleWebhook(ctx context.Context, ev *livekit.WebhookEvent) {
 			return
 		}
 		for i := range states {
-			s.publishState(ctx, room, &states[i], true)
+			s.publishState(ctx, room, &states[i], StateChange{Reason: Left})
 		}
 		if room.Type == rooms.TypePM || room.Type == rooms.TypeGroupPM {
 			s.maybeEndCall(ctx, room)
@@ -1376,6 +1403,7 @@ func (s *Service) HandleWebhook(ctx context.Context, ev *livekit.WebhookEvent) {
 			}
 			return
 		}
+		old := *st
 		switch ev.Event {
 		case webhook.EventParticipantLeft:
 			if err := s.leave(ctx, uid, roomID, false); err != nil {
@@ -1418,7 +1446,7 @@ func (s *Service) HandleWebhook(ctx context.Context, ev *livekit.WebhookEvent) {
 					s.pushGrant(ctx, room, st, perms, false, false)
 				}
 			}
-			s.publishState(ctx, room, st, false)
+			s.publishState(ctx, room, st, updateBetween(&old, st))
 		}
 	}
 }

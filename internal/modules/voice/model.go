@@ -65,17 +65,19 @@ type State struct {
 	SessionID string `json:"session_id"`
 	// Ident is the LiveKit identity as issued. Empty for states written before federated
 	// identities existed; Identity() falls back to the local form then.
-	Ident      string    `json:"identity,omitempty"`
-	SelfMute   bool      `json:"self_mute"`
-	SelfDeaf   bool      `json:"self_deaf"`
-	Mute       bool      `json:"mute"`
-	Deaf       bool      `json:"deaf"`
-	SelfVideo  bool      `json:"self_video"`
-	SelfStream bool      `json:"self_stream"`
-	Suppress   bool      `json:"suppress"`
-	Priority   bool      `json:"priority_speaker"`
-	Connected  bool      `json:"connected"`
-	JoinedAt   time.Time `json:"joined_at"`
+	Ident      string `json:"identity,omitempty"`
+	SelfMute   bool   `json:"self_mute"`
+	SelfDeaf   bool   `json:"self_deaf"`
+	Mute       bool   `json:"mute"`
+	Deaf       bool   `json:"deaf"`
+	SelfVideo  bool   `json:"self_video"`
+	SelfStream bool   `json:"self_stream"`
+	Suppress   bool   `json:"suppress"`
+	Priority   bool   `json:"priority_speaker"`
+	Connected  bool   `json:"connected"`
+	// JoinedAt identifies this room entry with the user and room IDs. It survives
+	// token renewals and flag changes, not a move or a leave followed by rejoin.
+	JoinedAt time.Time `json:"joined_at"`
 	// Stage rooms only (stage.go). Speaker is on stage; everyone else there is the audience
 	// and has Suppress set. HandRaisedAt is when they asked to speak, which is the order a
 	// moderator sees them in. Invited: a moderator asked them up and they have not answered.
