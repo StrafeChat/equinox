@@ -721,8 +721,12 @@ func (h *Handler) RoomParticipants(c fiber.Ctx) error {
 	if len(target) == 0 {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "empty participant set"})
 	}
-	if _, err := h.svc.roomSvc.ApplyParticipants(ctx, m.RoomID, target); err != nil {
+	updated, err := h.svc.roomSvc.ApplyParticipants(ctx, m.RoomID, target)
+	if err != nil {
 		return fail(c, err, map[string]any{"room_id": m.RoomID})
+	}
+	if updated != nil {
+		h.svc.clearFormerPMPresence(ctx, &updated.Room, sc.participants, updated.ParticipantIDs)
 	}
 	return c.SendStatus(http.StatusNoContent)
 }
@@ -1103,8 +1107,8 @@ func (h *Handler) Relationship(c fiber.Ctx) error {
 	}
 	switch {
 	case err == nil:
-		if body.Action == "accept" {
-			// A new friendship: give their side our user's current status right away.
+		if body.Action == "accept" || body.Action == "remove" {
+			// Introduce the new friend or clear activity at a lost recipient.
 			h.svc.sendPresence(target, requester)
 		}
 		return c.SendStatus(http.StatusNoContent)
