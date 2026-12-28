@@ -129,6 +129,22 @@ domain share a fetch. It caches up to 512 successful documents for an hour, with
 separate limits of 1,024 entries each for failed lookups and forced refreshes.
 Both use a one-minute cooldown. A full cache evicts the oldest entry first.
 
+### Device key exchange
+
+Local and federated key requests also share a Redis budget for each requester and
+target account at the target's home instance: 12 device-list lookups and 32
+one-time-key claims per minute, with separate fixed windows. Each requested
+device counts as one claim. User ID aliases share the same budget; the limits do
+not combine a room's different members or apply to one's own devices. This is
+in addition to, not a replacement for, the relationship and route checks.
+
+When a pair is rate limited the key endpoint returns 429 with `Retry-After`.
+Split a single claim for more than 32 devices of one peer into batches spread over
+the window (an oversized batch returns 400). An unavailable budget store returns
+503 before any local or remote claim is attempted. If a contacted instance replies
+429, a client working with several instances gets the remaining results plus
+`M_LIMIT_EXCEEDED` for that domain in `failures`, not an empty device list.
+
 ## Gateway event-stream recovery
 
 Stargate accepts `/events` connections only after Redis confirms its event subscription.

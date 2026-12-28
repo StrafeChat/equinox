@@ -985,6 +985,9 @@ func (h *Handler) KeysQuery(c fiber.Ctx) error {
 	}
 	out, err := h.svc.devSvc.QueryKeys(c.Context(), requesterID, local)
 	if err != nil {
+		if handled, e := devices.ReplyKeyBudgetError(c, err); handled {
+			return e
+		}
 		return fail(c, err, nil)
 	}
 	return c.JSON(out)
@@ -1014,6 +1017,9 @@ func (h *Handler) KeysClaim(c fiber.Ctx) error {
 	}
 	out, err := h.svc.devSvc.ClaimKeys(c.Context(), requesterID, local)
 	if err != nil {
+		if handled, e := devices.ReplyKeyBudgetError(c, err); handled {
+			return e
+		}
 		return fail(c, err, nil)
 	}
 	return c.JSON(out)

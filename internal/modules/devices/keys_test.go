@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+func admitKeyBudget(context.Context, int64, keyOperation, map[int64]int) error { return nil }
+
 type keyRepo struct {
 	Repository
 	delay time.Duration
@@ -60,7 +62,7 @@ func claimFor(n int) map[string]map[string]string {
 func TestClaimKeysIsConcurrent(t *testing.T) {
 	r := &keyRepo{delay: 30 * time.Millisecond, taken: map[int64]int{}}
 	start := time.Now()
-	out, err := (&Service{repo: r}).ClaimKeys(context.Background(), 1, claimFor(64))
+	out, err := (&Service{repo: r, budget: admitKeyBudget}).ClaimKeys(context.Background(), 1, claimFor(64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +96,7 @@ func TestClaimKeysIsConcurrent(t *testing.T) {
 func TestClaimKeysKeepsWhatItTook(t *testing.T) {
 	fastRetries(t)
 	r := &keyRepo{fail: 5, flaky: 6, taken: map[int64]int{}}
-	out, err := (&Service{repo: r}).ClaimKeys(context.Background(), 1, claimFor(9))
+	out, err := (&Service{repo: r, budget: admitKeyBudget}).ClaimKeys(context.Background(), 1, claimFor(9))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,11 +118,11 @@ func TestClaimKeysKeepsWhatItTook(t *testing.T) {
 func TestClaimKeysReportsATotalFailure(t *testing.T) {
 	fastRetries(t)
 	r := &keyRepo{down: true, taken: map[int64]int{}}
-	if _, err := (&Service{repo: r}).ClaimKeys(context.Background(), 1, claimFor(20)); err == nil {
+	if _, err := (&Service{repo: r, budget: admitKeyBudget}).ClaimKeys(context.Background(), 1, claimFor(20)); err == nil {
 		t.Fatal("a failed claim was reported as success")
 	}
 	// Another instance's keys were taken, though.
-	s := &Service{repo: r, router: claimPeers{}}
+	s := &Service{repo: r, router: claimPeers{}, budget: admitKeyBudget}
 	req := claimFor(3)
 	req["@8:up.test"] = map[string]string{"80": "signed_curve25519"}
 	req["@9:down.test"] = map[string]string{"90": "signed_curve25519"}
@@ -232,7 +234,7 @@ func (sameID) ResolveLocalID(_ context.Context, fid string) (int64, error) {
 
 // Whoever is missing from the answer costs every send five seconds in the client's engine.
 func TestRefusedPeopleAreAnsweredEmpty(t *testing.T) {
-	svc := &Service{repo: &keyRepo{taken: map[int64]int{}}, router: peers{}}
+	svc := &Service{repo: &keyRepo{taken: map[int64]int{}}, router: peers{}, budget: admitKeyBudget}
 	h := NewHandler(svc, gate{blocked: map[int64]bool{3: true}, bots: map[int64]bool{4: true}})
 	h.SetResolver(sameID{})
 	asked := map[string][]string{}
@@ -325,6 +327,7 @@ func TestClaimKeysAsksOtherInstancesMeanwhile(t *testing.T) {
 	s := &Service{
 		repo:   &meetingRepo{began: began, peerDone: done},
 		router: doneRouter{slowPeer{localBegan: began}, done},
+		budget: admitKeyBudget,
 	}
 	out, err := s.ClaimKeys(context.Background(), 1, map[string]map[string]string{
 		"@1:here.test":  {"100": "signed_curve25519"},

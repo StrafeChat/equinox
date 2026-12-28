@@ -1597,7 +1597,10 @@ func (s *Service) QueryRemote(ctx context.Context, domain string, requesterID in
 		return nil, err
 	}
 	out := &devices.QueryKeysOutput{DeviceKeys: map[string]map[string]json.RawMessage{}}
-	if _, err := s.client.Do(ctx, domain, http.MethodPost, "/keys/query", KeysQuery{Requester: requester, DeviceKeys: req}, out); err != nil {
+	if status, err := s.client.Do(ctx, domain, http.MethodPost, "/keys/query", KeysQuery{Requester: requester, DeviceKeys: req}, out); err != nil {
+		if status == http.StatusTooManyRequests {
+			return nil, &devices.KeyRateLimitError{}
+		}
 		return nil, err
 	}
 	return out, nil
@@ -1609,7 +1612,10 @@ func (s *Service) ClaimRemote(ctx context.Context, domain string, requesterID in
 		return nil, err
 	}
 	out := &devices.ClaimKeysOutput{OneTimeKeys: map[string]map[string]json.RawMessage{}}
-	if _, err := s.client.Do(ctx, domain, http.MethodPost, "/keys/claim", KeysClaim{Requester: requester, OneTimeKeys: req}, out); err != nil {
+	if status, err := s.client.Do(ctx, domain, http.MethodPost, "/keys/claim", KeysClaim{Requester: requester, OneTimeKeys: req}, out); err != nil {
+		if status == http.StatusTooManyRequests {
+			return nil, &devices.KeyRateLimitError{}
+		}
 		return nil, err
 	}
 	return out, nil
