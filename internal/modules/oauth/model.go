@@ -28,8 +28,11 @@ const (
 var AllScopes = []string{ScopeIdentify, ScopeEmail, ScopeSpaces, ScopeSpacesJoin, ScopeBot, ScopeConnections}
 
 const (
-	CodeTTL    = 10 * time.Minute
-	AccessTTL  = 7 * 24 * time.Hour
+	CodeTTL   = 10 * time.Minute
+	AccessTTL = 7 * 24 * time.Hour
+	// Every new refresh token expires after 30 days of inactivity, including
+	// tokens written by older versions (whose rows did not have a TTL).
+	RefreshTTL = 30 * 24 * time.Hour
 	MaxScopes  = 10
 	TokenBytes = 32
 )

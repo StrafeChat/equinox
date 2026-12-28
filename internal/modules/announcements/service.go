@@ -226,7 +226,7 @@ func (s *Service) Follow(ctx context.Context, actor *auth.User, sourceRoomID, ta
 		return nil, err
 	}
 	if domain == "" {
-		err = s.repo.AddFollower(ctx, &Follower{SourceRoomID: room.ID, WebhookID: wh.ID, TargetRoomID: target.ID, TargetSpaceID: *target.SpaceID})
+		err = s.repo.AddFollower(ctx, &Follower{SourceRoomID: room.ID, WebhookID: wh.ID, ActorID: actor.ID, TargetRoomID: target.ID, TargetSpaceID: *target.SpaceID})
 	} else {
 		err = s.fed.Follow(ctx, domain, room, actor, wh.ID)
 	}
@@ -268,7 +268,7 @@ func (s *Service) RemoteFollow(ctx context.Context, domain string, actor *auth.U
 	if d, _, _ := s.origin(ctx, room); d != "" {
 		return ErrNoAccess // only the instance hosting the room keeps its followers
 	}
-	return s.repo.AddFollower(ctx, &Follower{SourceRoomID: room.ID, Domain: domain, WebhookID: webhookID})
+	return s.repo.AddFollower(ctx, &Follower{SourceRoomID: room.ID, Domain: domain, WebhookID: webhookID, ActorID: actor.ID})
 }
 
 // RemoteUnfollow forgets another instance's follower webhook.
@@ -372,6 +372,57 @@ func (s *Service) copyOf(ctx context.Context, room *rooms.Room, m *messages.Mess
 	}
 }
 
+// mayReceive checks the creator's current source permissions. Do not remove the follow
+// here: even a suspended follow must still receive deletions of past copies. Only a
+// legacy local webhook has a verifiable creator; a legacy remote follow must be remade.
+func (s *Service) mayReceive(ctx context.Context, room *rooms.Room, f Follower) (bool, error) {
+	actor := f.ActorID
+	if actor == 0 && f.Domain == "" {
+		if wh := s.hooks.Follower(ctx, f.WebhookID, "", f.SourceRoomID); wh != nil {
+			actor = wh.CreatorID
+		}
+	}
+	if actor == 0 {
+		return false, nil
+	}
+	p, err := s.perms(ctx, actor, room)
+	return err == nil && permissions.Has(p, permissions.PermViewRoom), err
+}
+
+// AllowedRemoteHooks rechecks an already queued content delivery when it is actually
+// about to leave this instance. Never add a new follower to an old publication.
+func (s *Service) AllowedRemoteHooks(ctx context.Context, roomID int64, domain string, queued []int64) ([]int64, error) {
+	if domain == "" || len(queued) == 0 {
+		return nil, nil
+	}
+	room, err := s.rooms.GetByID(ctx, roomID)
+	if err != nil || room == nil || room.SpaceID == nil || !room.IsAnnouncement() {
+		return nil, err
+	}
+	followers, err := s.repo.ListPeerFollowers(ctx, roomID, domain)
+	if err != nil {
+		return nil, err
+	}
+	candidates := make(map[int64]bool, len(queued))
+	for _, wid := range queued {
+		candidates[wid] = true
+	}
+	var allowed []int64
+	for _, f := range followers {
+		if !candidates[f.WebhookID] {
+			continue
+		}
+		ok, err := s.mayReceive(ctx, room, f)
+		if err != nil {
+			return nil, err // let the outbox retry without sending an unchecked payload
+		}
+		if ok {
+			allowed = append(allowed, f.WebhookID)
+		}
+	}
+	return allowed, nil
+}
+
 // fanOut sends a publication (or a change to one) to every follower: rooms here directly,
 // other instances one delivery each.
 func (s *Service) fanOut(ctx context.Context, room *rooms.Room, m *messages.Message, op string) {
@@ -390,6 +441,15 @@ func (s *Service) fanOut(ctx context.Context, room *rooms.Room, m *messages.Mess
 	remote := map[string][]int64{}
 	var local []int64
 	for _, f := range followers {
+		if op != OpDelete {
+			ok, err := s.mayReceive(ctx, room, f)
+			if err != nil {
+				logger.Err("announcements", err, map[string]any{"room_id": room.ID, "step": "check follower"})
+			}
+			if !ok {
+				continue
+			}
+		}
 		if f.Domain == "" {
 			local = append(local, f.WebhookID)
 		} else {

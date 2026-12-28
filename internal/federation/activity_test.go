@@ -3,6 +3,7 @@ package federation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/stargate"
 )
@@ -439,5 +441,124 @@ func TestPresenceEventCarriesListeningWithoutArt(t *testing.T) {
 	ev := s.presenceEvent(ctx, &auth.User{ID: 7, Presence: auth.UserPresence{Online: true, Status: "online"}})
 	if len(ev.Presence.Activities) != 0 || ev.Presence.Listening == nil || ev.Presence.Listening.Name != "Song" || ev.Presence.Listening.Art != "" {
 		t.Fatalf("relayed %+v / %+v", ev.Presence.Activities, ev.Presence.Listening)
+	}
+}
+
+// The wire status reaches space-only peers, but neither a game nor a song does.
+// PMs and friendships are read from current state instead of the caller's snapshot.
+func TestActivityAudienceAndRelayRevocation(t *testing.T) {
+	ctx := context.Background()
+	store := useActivities(t)
+	spaceID := int64(100)
+	local := &auth.User{ID: 1, Relationships: []int64{2}, Spaces: []int64{spaceID},
+		Presence: auth.UserPresence{Online: true, Status: "online"}}
+	friend := shadowUser(2, 20, "friend.example")
+	pmPeer := shadowUser(3, 30, "pm.example")
+	spacePeer := shadowUser(4, 40, "space.example")
+	blocked := shadowUser(5, 50, "blocked.example")
+	blocked.Blocks = []int64{local.ID}
+	local.Relationships = append(local.Relationships, blocked.ID)
+	users := &adUsers{byID: map[int64]*auth.User{1: local, 2: friend, 3: pmPeer, 4: spacePeer, 5: blocked}}
+	rr := &adRooms{
+		byID: map[int64]*rooms.Room{
+			10: {ID: 10, Type: rooms.TypeGroupPM},
+			11: {ID: 11, Type: rooms.TypeSpaceText, SpaceID: &spaceID},
+		},
+		participants: map[int64][]int64{10: {1, 3}, 11: {1, 4}},
+	}
+	repo := &roleFedRepo{mapping: &SpaceMapping{SpaceID: spaceID, OriginDomain: "home.example", OriginSpaceID: spaceID},
+		peers: []string{"space.example", "friend.example"}}
+	domains := []string{"friend.example", "pm.example", "space.example", "blocked.example"}
+	queues := map[string]chan func(){}
+	for _, domain := range domains {
+		queues[domain] = make(chan func(), 8)
+	}
+	got := map[string]PresenceEvent{}
+	s := &Service{fcfg: config.FederationConfig{Domain: "home.example", Enabled: true}, users: users, roomRepo: rr, repo: repo,
+		outQueues: queues, deliver: func(_ context.Context, domain, method, path string, body any) error {
+			if method != http.MethodPost || path != "/users/presence" {
+				t.Fatalf("unexpected %s %s", method, path)
+			}
+			got[domain] = body.(PresenceEvent)
+			return nil
+		}}
+	_, _ = store.SetConn(ctx, local.ID, 10, playingNow("Minecraft"), time.Now().UnixMilli())
+	_, _ = store.SetConn(ctx, local.ID, 11, auth.Activity{Type: "listening", Name: "Song", StartedAt: time.Now().UnixMilli() - 100}, time.Now().UnixMilli())
+	drain := func(domain string) {
+		t.Helper()
+		select {
+		case job := <-queues[domain]:
+			job()
+		default:
+			t.Fatalf("no relay for %s", domain)
+		}
+	}
+	s.AfterPresenceChanged(ctx, local)
+	for _, domain := range domains[:3] {
+		drain(domain)
+	}
+	if len(queues["blocked.example"]) != 0 {
+		t.Fatal("blocked peer received presence")
+	}
+	for _, domain := range domains[:2] {
+		ev := got[domain]
+		if len(ev.Presence.Activities) != 1 || ev.Presence.Listening == nil {
+			t.Fatalf("%s missed direct activity: %+v", domain, ev)
+		}
+	}
+	if ev := got["space.example"]; ev.Presence.Status != "online" || len(ev.Presence.Activities) != 0 || ev.Presence.Listening != nil {
+		t.Fatalf("space-only relay %+v", ev)
+	}
+
+	// Queue a direct activity, then remove the relationship and PM before delivering.
+	// Friend still shares a space; the PM peer no longer has any connection.
+	s.AfterPresenceChanged(ctx, local)
+	local.Relationships = nil
+	rr.participants[10] = []int64{1}
+	drain("friend.example")
+	drain("pm.example")
+	drain("space.example")
+	if ev := got["friend.example"]; ev.Presence.Status != "online" || len(ev.Presence.Activities) != 0 || ev.Presence.Listening != nil {
+		t.Fatalf("queued friend activity leaked after removal: %+v", ev)
+	}
+	if ev := got["pm.example"]; ev.Presence.Status != "offline" || len(ev.Presence.Activities) != 0 || ev.Presence.Listening != nil {
+		t.Fatalf("queued former PM activity leaked after removal: %+v", ev)
+	}
+	// Removing a participant also clears old activity immediately instead of waiting
+	// for a future game change. There need not be a new presence update.
+	s.clearFormerPMPresence(ctx, rr.byID[10], []int64{1, 3}, []int64{1})
+	drain("pm.example")
+	if ev := got["pm.example"]; ev.Presence.Status != "offline" {
+		t.Fatalf("PM teardown did not clear: %+v", ev)
+	}
+}
+
+type activityStaleRooms struct{ *adRooms }
+
+func (r activityStaleRooms) ListByUser(context.Context, int64) ([]rooms.RoomRow, error) {
+	return []rooms.RoomRow{{RoomID: 10}}, nil
+}
+
+type activityReadError struct{ *adUsers }
+
+func (u activityReadError) GetByIDs(context.Context, []int64) ([]*auth.User, error) {
+	return nil, errors.New("unavailable")
+}
+
+func TestActivityAudienceFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	local := &auth.User{ID: 1}
+	peer := shadowUser(2, 20, "peer.example")
+	users := &adUsers{byID: map[int64]*auth.User{1: local, 2: peer}}
+	// A stale read-state row exists for a PM where the user is no longer a participant.
+	rr := activityStaleRooms{&adRooms{byID: map[int64]*rooms.Room{10: {ID: 10, Type: rooms.TypePM}}, participants: map[int64][]int64{10: {2}}}}
+	s := &Service{fcfg: config.FederationConfig{Domain: "home.example", Enabled: true}, users: users, roomRepo: rr}
+	if got := s.activityAudience(ctx, local); len(got) != 0 {
+		t.Fatalf("stale PM exposed activity: %v", got)
+	}
+	local.Relationships = []int64{2}
+	s.activityUsers = activityReadError{users}
+	if got := s.activityAudience(ctx, local); len(got) != 0 {
+		t.Fatalf("failed user lookup exposed activity: %v", got)
 	}
 }

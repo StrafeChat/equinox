@@ -42,12 +42,14 @@ type Service struct {
 	client    *Client
 	repo      Repository
 	users     auth.UserRepository
-	roomRepo  rooms.Repository
-	roomSvc   *rooms.Service
-	msgRepo   messages.Repository
-	msgSvc    *messages.Service
-	devSvc    *devices.Service
-	relSvc    *relationships.Service
+	// activityUsers reads current relationship and block state without profile-cache races.
+	activityUsers auth.UserRepository
+	roomRepo      rooms.Repository
+	roomSvc       *rooms.Service
+	msgRepo       messages.Repository
+	msgSvc        *messages.Service
+	devSvc        *devices.Service
+	relSvc        *relationships.Service
 	// spaceSvc applies what peers say about spaces and serves their members' requests
 	// (SetSpaces hands in the API's fully wired instance; until then an internal one).
 	spaceSvc *spaces.Service
@@ -119,7 +121,8 @@ func NewWithExistingKey(cfg *config.Config, session gocqlx.Session, rdb *redis.C
 }
 
 func newService(cfg *config.Config, session gocqlx.Session, rdb *redis.Client, signer *Signer) *Service {
-	users := auth.NewCachedUserRepository(auth.NewUserRepository(session), rdb, cfg)
+	activityUsers := auth.NewUserRepository(session)
+	users := auth.NewCachedUserRepository(activityUsers, rdb, cfg)
 	roomRepo := rooms.NewRepository(session, rooms.WithMessagePreviewRecovery(cfg.Stargate.RoomPreviewRecovery))
 	spaceSvc := spaces.NewService(spaces.NewRepository(session), roomRepo, users, rdb, cfg)
 	roomSvc := rooms.NewService(roomRepo, users, rdb, cfg, nil, spaceSvc)
@@ -132,26 +135,27 @@ func newService(cfg *config.Config, session gocqlx.Session, rdb *redis.Client, s
 	relSvc := relationships.NewService(relationships.NewRepository(session), users, rdb, cfg)
 	discovery := NewDiscovery(cfg.Federation)
 	s := &Service{
-		cfg:       cfg,
-		fcfg:      cfg.Federation,
-		redis:     rdb,
-		signer:    signer,
-		discovery: discovery,
-		client:    NewClient(cfg.Federation, signer, discovery),
-		repo:      NewRepository(session),
-		users:     users,
-		roomRepo:  roomRepo,
-		roomSvc:   roomSvc,
-		msgRepo:   msgRepo,
-		msgSvc:    msgSvc,
-		devSvc:    devSvc,
-		relSvc:    relSvc,
-		spaceSvc:  spaceSvc,
-		apps:      applications.NewRepository(session),
-		outQueues: map[string]chan func(){},
-		outboxes:  map[string]*peerOutbox{},
-		failing:   map[string]bool{},
-		outboxCtx: context.Background(),
+		cfg:           cfg,
+		fcfg:          cfg.Federation,
+		redis:         rdb,
+		signer:        signer,
+		discovery:     discovery,
+		client:        NewClient(cfg.Federation, signer, discovery),
+		repo:          NewRepository(session),
+		users:         users,
+		activityUsers: activityUsers,
+		roomRepo:      roomRepo,
+		roomSvc:       roomSvc,
+		msgRepo:       msgRepo,
+		msgSvc:        msgSvc,
+		devSvc:        devSvc,
+		relSvc:        relSvc,
+		spaceSvc:      spaceSvc,
+		apps:          applications.NewRepository(session),
+		outQueues:     map[string]chan func(){},
+		outboxes:      map[string]*peerOutbox{},
+		failing:       map[string]bool{},
+		outboxCtx:     context.Background(),
 	}
 	s.deliver = s.deliverWith
 	roomSvc.SetFederationInfo(s)
@@ -992,6 +996,7 @@ func (s *Service) AfterParticipantsChanged(ctx context.Context, rwp *rooms.RoomW
 	for domain := range byDomain {
 		s.send(domain, http.MethodPut, "/rooms/participants", body)
 	}
+	s.clearFormerPMPresence(ctx, &rwp.Room, ids, rwp.ParticipantIDs)
 }
 
 func (s *Service) AfterRoomUpdated(ctx context.Context, rwp *rooms.RoomWithParticipants) {
@@ -1271,9 +1276,8 @@ func (s *Service) relayRelationship(action string, actor, target *auth.User) {
 	}
 	body := RelationshipEvent{Action: action, Actor: s.ProfileOf(actor), Target: s.FIDOf(target)}
 	s.send(target.HomeDomain, http.MethodPost, "/relationships", body)
-	if action == "accept" {
-		// A new friendship: their side gets our user's current status right away instead
-		// of "offline until the next change".
+	if action == "accept" || action == "remove" {
+		// Introduce a new friend immediately, or clear activity at a lost recipient.
 		s.sendPresence(actor, target.HomeDomain)
 	}
 }
@@ -1367,33 +1371,213 @@ func (s *Service) presenceEvent(ctx context.Context, u *auth.User) PresenceEvent
 	return PresenceEvent{User: s.LocalFID(u.ID), Presence: p}
 }
 
-// AfterPresenceChanged tells the home instance of each remote friend, and every instance
-// sharing a space with the user, how the user now appears to others - the same audience
-// the local gateway tells.
-func (s *Service) AfterPresenceChanged(ctx context.Context, u *auth.User) {
-	if u == nil || u.IsRemote() {
-		return
+// Activity is more revealing than ordinary online status. Sharing a Space does not give
+// its other instances the right to receive a member's game or listening history.
+func (s *Service) presenceUsers() auth.UserRepository {
+	if s.activityUsers != nil {
+		return s.activityUsers
 	}
-	domains := s.spaceDomainsForUser(ctx, u)
-	if byDomain, _, err := s.remotePeers(ctx, u.Relationships); err == nil {
-		for d := range byDomain {
-			domains[d] = struct{}{}
-		}
-	}
-	if len(domains) == 0 {
-		return
-	}
-	s.fanOut(ctx, domains, http.MethodPost, "/users/presence", s.presenceEvent(ctx, u))
+	return s.users
 }
 
-// sendPresence tells one instance how a local user appears right now.
+// activityAudience holds the homes of actual friends and current PM participants.
+// rooms_by_user also contains space-room read state, so it is only a candidate index:
+// check the room type and the authoritative participant set before admitting anyone.
+// Failed lookups cannot widen the audience.
+func (s *Service) activityAudience(ctx context.Context, u *auth.User) map[string]struct{} {
+	out := map[string]struct{}{}
+	if u == nil || u.IsRemote() || u.IsDeleted() {
+		return out
+	}
+	candidates := idSet(u.Relationships)
+	if s.roomRepo != nil {
+		if rows, err := s.roomRepo.ListByUser(ctx, u.ID); err == nil {
+			ids := make([]int64, 0, len(rows))
+			for _, row := range rows {
+				ids = append(ids, row.RoomID)
+			}
+			if list, err := s.roomRepo.GetByIDs(ctx, ids); err == nil {
+				for _, room := range list {
+					if room == nil || room.SpaceID != nil || (room.Type != rooms.TypePM && room.Type != rooms.TypeGroupPM) {
+						continue
+					}
+					participants, err := s.roomRepo.GetParticipants(ctx, room.ID)
+					if err != nil || !slices.Contains(participants, u.ID) {
+						continue
+					}
+					for _, pid := range participants {
+						if pid != u.ID {
+							candidates[pid] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+	}
+	ids := make([]int64, 0, len(candidates))
+	for uid := range candidates {
+		if !slices.Contains(u.Blocks, uid) {
+			ids = append(ids, uid)
+		}
+	}
+	if len(ids) == 0 || s.presenceUsers() == nil {
+		return out
+	}
+	peers, err := s.presenceUsers().GetByIDs(ctx, ids)
+	if err != nil {
+		return out
+	}
+	for _, peer := range peers {
+		if peer != nil && peer.IsRemote() && !peer.IsDeleted() && !slices.Contains(peer.Blocks, u.ID) && s.fcfg.IsAllowedPeer(peer.HomeDomain) {
+			out[peer.HomeDomain] = struct{}{}
+		}
+	}
+	return out
+}
+
+func statusOnly(ev PresenceEvent) PresenceEvent {
+	ev.Presence.Activities = nil
+	ev.Presence.Listening = nil
+	return ev
+}
+
+// presenceAudience uses the same visibility for basic status as before, plus current PM
+// participants. Only direct relationships get activity; absence of its fields explicitly
+// clears a recipient's previously relayed game and listening entries.
+func (s *Service) presenceAudience(ctx context.Context, u *auth.User) (map[string]struct{}, map[string]struct{}) {
+	status := s.spaceDomainsForUser(ctx, u)
+	activity := s.activityAudience(ctx, u)
+	for domain := range activity {
+		status[domain] = struct{}{}
+	}
+	return status, activity
+}
+
+func (s *Service) AfterPresenceChanged(ctx context.Context, u *auth.User) {
+	if u == nil || u.IsRemote() || s.presenceUsers() == nil {
+		return
+	}
+	// The gateway can hold a snapshot from before a friendship or PM was revoked.
+	// Re-read the current relationship state before deciding who gets activity.
+	current, err := s.presenceUsers().GetByID(ctx, u.ID)
+	if err != nil || current == nil || current.IsRemote() || current.IsDeleted() {
+		return
+	}
+	status, activity := s.presenceAudience(ctx, current)
+	ev := s.presenceEvent(ctx, current)
+	s.fanOut(ctx, statusWithoutActivity(status, activity), http.MethodPost, "/users/presence", statusOnly(ev))
+	for domain := range activity {
+		s.sendActivityPresence(ctx, current.ID, domain, ev)
+	}
+}
+
+func statusWithoutActivity(status, activity map[string]struct{}) map[string]struct{} {
+	for domain := range activity {
+		delete(status, domain)
+	}
+	return status
+}
+
+// Recheck authorization when the ephemeral relay actually leaves the queue. A relationship
+// may have ended while a slow peer held up its preceding requests.
+func (s *Service) sendActivityPresence(ctx context.Context, userID int64, domain string, ev PresenceEvent) {
+	if !s.fcfg.IsAllowedPeer(domain) {
+		return
+	}
+	if domain == excludedPeer(ctx) {
+		// Captures become part of a response; they do not pass through our delivery queue.
+		s.fanOut(ctx, map[string]struct{}{domain: {}}, http.MethodPost, "/users/presence", ev)
+		return
+	}
+	s.enqueue(domain, func() {
+		if !s.fcfg.IsAllowedPeer(domain) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		current, err := s.presenceUsers().GetByID(ctx, userID)
+		if err != nil || current == nil || current.IsRemote() || current.IsDeleted() {
+			return
+		}
+		// Rebuild the event from current state (invisible and deleted state must never
+		// be converted back to online by an older queued relay).
+		ev = s.presenceEvent(ctx, current)
+		status, activity := s.presenceAudience(ctx, current)
+		if _, ok := activity[domain]; !ok {
+			ev = statusOnly(ev)
+			if _, ok := status[domain]; !ok {
+				ev.Presence = auth.PublicPresence{Status: "offline"}
+			}
+		}
+		s.deliverOnce(domain, http.MethodPost, "/users/presence", ev)
+	})
+}
+
+// sendPresence introduces or updates a local user to a particular peer; on a teardown
+// a peer that lost its last direct relationship/Space gets only an offline clear.
 func (s *Service) sendPresence(u *auth.User, domain string) {
-	if u == nil || u.IsRemote() || !s.fcfg.IsAllowedPeer(domain) {
+	if u == nil || u.IsRemote() || !s.fcfg.IsAllowedPeer(domain) || s.presenceUsers() == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	s.send(domain, http.MethodPost, "/users/presence", s.presenceEvent(ctx, u))
+	current, err := s.presenceUsers().GetByID(ctx, u.ID)
+	if err != nil || current == nil || current.IsRemote() || current.IsDeleted() {
+		return
+	}
+	ev := s.presenceEvent(ctx, current)
+	status, activity := s.presenceAudience(ctx, current)
+	if _, ok := activity[domain]; ok {
+		s.sendActivityPresence(ctx, current.ID, domain, ev)
+		return
+	}
+	ev = statusOnly(ev)
+	if _, ok := status[domain]; !ok {
+		ev.Presence = auth.PublicPresence{Status: "offline"}
+	}
+	s.send(domain, http.MethodPost, "/users/presence", ev)
+}
+
+// A removed group member may have lost the last direct relationship with local users.
+// These are only former peers of this PM; do not reveal a new user to an unrelated peer.
+func (s *Service) clearFormerPMPresence(ctx context.Context, room *rooms.Room, before, after []int64) {
+	if room == nil || room.SpaceID != nil || (room.Type != rooms.TypePM && room.Type != rooms.TypeGroupPM) || s.presenceUsers() == nil {
+		return
+	}
+	still := idSet(after)
+	removed := false
+	for _, uid := range before {
+		if _, ok := still[uid]; !ok {
+			removed = true
+			break
+		}
+	}
+	if !removed {
+		return
+	}
+	users, err := s.presenceUsers().GetByIDs(ctx, before)
+	if err != nil {
+		return
+	}
+	for _, local := range users {
+		if local == nil || local.IsRemote() || local.IsDeleted() {
+			continue
+		}
+		domains := map[string]struct{}{}
+		_, localStill := still[local.ID]
+		for _, remote := range users {
+			if remote == nil || !remote.IsRemote() || remote.IsDeleted() {
+				continue
+			}
+			_, remoteStill := still[remote.ID]
+			if !localStill || !remoteStill {
+				domains[remote.HomeDomain] = struct{}{}
+			}
+		}
+		for domain := range domains {
+			s.sendPresence(local, domain)
+		}
+	}
 }
 
 func (s *Service) AfterRelationshipRequested(_ context.Context, actor, target *auth.User) {
@@ -1416,7 +1600,10 @@ func (s *Service) QueryRemote(ctx context.Context, domain string, requesterID in
 		return nil, err
 	}
 	out := &devices.QueryKeysOutput{DeviceKeys: map[string]map[string]json.RawMessage{}}
-	if _, err := s.client.Do(ctx, domain, http.MethodPost, "/keys/query", KeysQuery{Requester: requester, DeviceKeys: req}, out); err != nil {
+	if status, err := s.client.Do(ctx, domain, http.MethodPost, "/keys/query", KeysQuery{Requester: requester, DeviceKeys: req}, out); err != nil {
+		if status == http.StatusTooManyRequests {
+			return nil, &devices.KeyRateLimitError{}
+		}
 		return nil, err
 	}
 	return out, nil
@@ -1428,7 +1615,10 @@ func (s *Service) ClaimRemote(ctx context.Context, domain string, requesterID in
 		return nil, err
 	}
 	out := &devices.ClaimKeysOutput{OneTimeKeys: map[string]map[string]json.RawMessage{}}
-	if _, err := s.client.Do(ctx, domain, http.MethodPost, "/keys/claim", KeysClaim{Requester: requester, OneTimeKeys: req}, out); err != nil {
+	if status, err := s.client.Do(ctx, domain, http.MethodPost, "/keys/claim", KeysClaim{Requester: requester, OneTimeKeys: req}, out); err != nil {
+		if status == http.StatusTooManyRequests {
+			return nil, &devices.KeyRateLimitError{}
+		}
 		return nil, err
 	}
 	return out, nil

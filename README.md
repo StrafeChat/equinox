@@ -25,6 +25,8 @@ permissions, voice (on LiveKit), devices (end-to-end encryption keys), webhooks,
 applications and bots, instance administration and more. Federation is in
 `internal/federation`, the gateway in `internal/stargate`.
 
+For voice bots, see [voice state events and room entry identity](#voice-state-events).
+
 A few things hold everywhere:
 
 - **The server cannot read encrypted rooms.** Private messages are end-to-end encrypted by
@@ -70,6 +72,14 @@ ENV_FILE=.env.other go run ./cmd/migrate
 ```
 
 The Docker deployment in `deploy/` runs the same command before starting the API.
+
+### Announcement follows (migration 092)
+
+Run the additive migration before upgrading the API. New follows record who followed on
+the source instance. A local follow made before the upgrade uses the creator of its
+webhook. Old remote follows have no recorded creator: their target administrator must
+unfollow and follow again to receive new publications. Deletes still clean up existing
+copies. Upgrade all API replicas before relying on the new checks, including outbox retries.
 
 ## Build identity and Redis requirements
 
@@ -121,6 +131,24 @@ domain share a fetch. It caches up to 512 successful documents for an hour, with
 separate limits of 1,024 entries each for failed lookups and forced refreshes.
 Both use a one-minute cooldown. A full cache evicts the oldest entry first.
 
+### Device key exchange
+
+Local and federated key requests also share a Redis budget for each requester and
+target account at the target's home instance: 12 device-list lookups and 32 claim
+units per minute, with separate fixed windows. A claim costs one unit per device.
+A single request for more than 32 distinct devices can still bootstrap all of
+them at once, but only in a fresh window; it spends the whole allowance.
+A batch cannot claim two keys for the same device under different ID spellings.
+User ID aliases share the same budget; the limits do not combine a room's
+different members or apply to one's own devices. This is
+in addition to, not a replacement for, the relationship and route checks.
+
+When a pair is rate limited the key endpoint returns 429 with `Retry-After`.
+An unavailable budget store returns
+503 before any local or remote claim is attempted. If a contacted instance replies
+429, a client working with several instances gets the remaining results plus
+`M_LIMIT_EXCEEDED` for that domain in `failures`, not an empty device list.
+
 ## Gateway event-stream recovery
 
 Stargate accepts `/events` connections only after Redis confirms its event subscription.
@@ -148,6 +176,33 @@ uniquely named Pub/Sub connection):
 ```sh
 STARGATE_TEST_REDIS=redis://127.0.0.1:6379/2 go test -race ./internal/stargate -run TestEventStream -count=1 -v
 ```
+
+## Voice state events
+
+`VOICE_STATE_UPDATE` still carries the full state of one user. Only a **non-leaving**
+event with `reason: "joined"` or `reason: "moved"` is an arrival in `room_id`.
+A member entering a lobby, including a deliberate re-entry, can trigger a bot;
+occupancy observed in READY, REST, or a mirrored snapshot cannot.
+
+| reason | Meaning |
+| --- | --- |
+| `joined` | Entered this room. This can also be the visible side of a move from a hidden room. |
+| `moved` | Move between rooms: `left: true` on departure; absent on arrival. |
+| `left` | Left this room; nothing about a destination is implied. |
+| `updated` | Same room occupancy. `changed_fields` lists actual changes, e.g. `self_mute`, `self_deaf`, `mute`, `deaf`, `self_video`, `self_stream`, `connected`, or `session_id`. No arrival is implied by media connecting or a token refresh. |
+| `synced` | The state was learned from a snapshot, token reply, or an older peer without event metadata. |
+
+On a move the old room may see `moved_to`, and the destination may see
+`previous_room_id`. A broadcast never names a room its audience may not view;
+peers use room references rather than another instance's local IDs. Do not rely
+on receiving both halves of a move or on their ordering across subscriptions.
+
+For idempotent entry actions, key by `(user_id, room_id, joined_at)`, retaining
+the full timestamp string. It stays fixed for self-state updates, moderation
+flags, token refresh and media connection; a move starts a new room entry, even
+on a move back to the same room. `session_id` identifies media credentials, not
+room entry. Older gateways may omit `reason`; a consumer must not interpret a
+missing reason, a cold cache or a changed session as a join.
 
 ## Session authority and missed revocations
 
@@ -207,3 +262,15 @@ fix is always active, independently of the staging switch.
 
 READY assembly also closes and releases its connection on an authority read error, instead
 of reporting an empty account as a successful READY. A retry can rebuild current state.
+
+### Federated presence privacy
+
+A shared Space permits ordinary presence (status and custom status), not games or
+listening metadata. An instance receives activity only if at least one of its people
+is the local account's current friend or shares a PM/group PM with them, and neither
+person blocks the other. The decision uses current relationship and room membership
+reads, not cached user profiles; queued activity is checked again before delivery.
+Losing the last connection clears the previously relayed activity, with an offline
+clear if the instance has no remaining Space or personal connection. Presence relays
+are best-effort; already delivered data cannot be recalled from another instance,
+and entries on peers that miss a clear expire under the existing activity TTL.

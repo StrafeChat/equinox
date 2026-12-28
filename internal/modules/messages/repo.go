@@ -97,6 +97,15 @@ func NewRepository(session gocqlx.Session, options ...func(*repo)) Repository {
 	return r
 }
 
+type federatedCopyWrite struct{}
+
+// WithFederatedCopyWrite makes the row checks and writes of a distributed
+// federation lease see one another even when consecutive writers use different
+// replicas. Normal message traffic retains its configured consistency.
+func WithFederatedCopyWrite(ctx context.Context) context.Context {
+	return context.WithValue(ctx, federatedCopyWrite{}, true)
+}
+
 func (r *repo) Create(ctx context.Context, m *Message) error {
 	now := time.Now().UTC()
 	m.CreatedAt = now
@@ -118,6 +127,9 @@ func (r *repo) Insert(ctx context.Context, m *Message) error {
 		stmt, names = table.New(metadata).Insert()
 	}
 	q := r.session.Query(stmt, names).WithContext(ctx)
+	if ctx.Value(federatedCopyWrite{}) != nil {
+		q.SetConsistency(gocql.Quorum)
+	}
 	if r.gatewayRecovery {
 		q.BindStructMap(m, map[string]interface{}{"gateway_dirty": gatewayWriteRevision(ctx)})
 	} else {
@@ -136,6 +148,9 @@ func (r *repo) GetByID(ctx context.Context, roomID, msgID int64) (*Message, erro
 	var m Message
 	stmt, names := messagesTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
+	if ctx.Value(federatedCopyWrite{}) != nil {
+		q.SetConsistency(gocql.Quorum)
+	}
 	defer q.Release()
 	if err := q.Bind(roomID, msgID).Get(&m); err != nil {
 		if err == gocql.ErrNotFound {
@@ -288,7 +303,12 @@ func (r *repo) updateLive(ctx context.Context, cols []string, values ...any) (bo
 // updateLiveIf is updateLive with more conditions, whose values follow the row's key.
 func (r *repo) updateLiveIf(ctx context.Context, cols []string, conditions string, values ...any) (bool, error) {
 	stmt, _ := messagesTable.Update(cols...)
-	return r.session.Session.Query(stmt+" IF deleted_at = null AND sender_id != null"+conditions, values...).WithContext(ctx).MapScanCAS(map[string]any{})
+	q := r.session.Session.Query(stmt+" IF deleted_at = null AND sender_id != null"+conditions, values...).WithContext(ctx)
+	defer q.Release()
+	if ctx.Value(federatedCopyWrite{}) != nil {
+		q.Consistency(gocql.Quorum).SerialConsistency(gocql.Serial)
+	}
+	return q.MapScanCAS(map[string]any{})
 }
 
 // Update writes exactly one of ciphertext/plaintext (the other passed as ""), matching

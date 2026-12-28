@@ -12,17 +12,20 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/db"
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 )
 
 // ProfileUpdate holds optional fields for PATCH /users/@me.
 type ProfileUpdate struct {
-	DisplayName *string `json:"display_name,omitempty"`
-	Bio         *string `json:"bio,omitempty"`
-	AboutMe     *string `json:"about_me,omitempty"`
-	Avatar      *string `json:"avatar,omitempty"`
-	Banner      *string `json:"banner,omitempty"`
-	AccentColor *string `json:"accent_color,omitempty"`
-	Pronouns    *string `json:"pronouns,omitempty"`
+	// Replaced is told only about image columns displaced by a confirmed conditional write.
+	Replaced    func(map[profilemedia.Slot]string) `json:"-"`
+	DisplayName *string                            `json:"display_name,omitempty"`
+	Bio         *string                            `json:"bio,omitempty"`
+	AboutMe     *string                            `json:"about_me,omitempty"`
+	Avatar      *string                            `json:"avatar,omitempty"`
+	Banner      *string                            `json:"banner,omitempty"`
+	AccentColor *string                            `json:"accent_color,omitempty"`
+	Pronouns    *string                            `json:"pronouns,omitempty"`
 	// BirthdayOptIn toggles whether birthday fields appear on the profile and the user is
 	// announced in spaces. The handler maintains the birthdays_by_day index when it changes.
 	BirthdayOptIn *bool `json:"birthday_opt_in,omitempty"`
@@ -434,36 +437,54 @@ func (r *scyllaUserRepo) UpdateProfile(ctx context.Context, userID int64, upd *P
 	if err != nil || u == nil {
 		return u, err
 	}
+	// Write only fields present in the patch. In particular a concurrent presence or
+	// bio save must never resurrect the previous avatar from its read of the row.
+	var sets []string
+	var args []any
+	add := func(col string, v any) { sets = append(sets, col+" = ?"); args = append(args, v) }
+	var slots []profilemedia.Slot
 	u.UpdatedAt = time.Now().UTC()
 	if upd.DisplayName != nil {
 		u.DisplayName = *upd.DisplayName
+		add("display_name", u.DisplayName)
 	}
 	if upd.Bio != nil {
 		u.Bio = *upd.Bio
+		add("bio", u.Bio)
 	}
 	if upd.AboutMe != nil {
 		u.AboutMe = *upd.AboutMe
+		add("about_me", u.AboutMe)
 	}
 	if upd.Avatar != nil {
 		u.Avatar = *upd.Avatar
+		slots = append(slots, profilemedia.Avatar)
+		add("avatar", u.Avatar)
 	}
 	if upd.Banner != nil {
 		u.Banner = *upd.Banner
+		slots = append(slots, profilemedia.Banner)
+		add("banner", u.Banner)
 	}
 	if upd.AccentColor != nil {
 		u.AccentColor = *upd.AccentColor
+		add("accent_color", u.AccentColor)
 	}
 	if upd.Pronouns != nil {
 		u.Pronouns = *upd.Pronouns
+		add("pronouns", u.Pronouns)
 	}
 	if upd.BirthdayOptIn != nil {
 		u.BirthdayOptIn = *upd.BirthdayOptIn
+		add("birthday_opt_in", u.BirthdayOptIn)
 	}
 	if upd.BlockBotPMs != nil {
 		u.BlockBotPMs = *upd.BlockBotPMs
+		add("block_bot_pms", u.BlockBotPMs)
 	}
 	if upd.Flags != nil {
 		u.Flags = *upd.Flags
+		add("flags", u.Flags)
 	}
 	if upd.Presence != nil {
 		if upd.Presence.Online != nil {
@@ -475,10 +496,24 @@ func (r *scyllaUserRepo) UpdateProfile(ctx context.Context, userID int64, upd *P
 		if upd.Presence.CustomStatus != nil {
 			u.Presence.CustomStatus = *upd.Presence.CustomStatus
 		}
+		add("presence", u.Presence)
 	}
-	stmt, names := userTable.Update("display_name", "bio", "about_me", "avatar", "banner", "accent_color", "pronouns", "birthday_opt_in", "block_bot_pms", "flags", "presence", "updated_at")
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	err = q.Bind(u.DisplayName, u.Bio, u.AboutMe, u.Avatar, u.Banner, u.AccentColor, u.Pronouns, u.BirthdayOptIn, u.BlockBotPMs, u.Flags, u.Presence, u.UpdatedAt, u.ID).ExecRelease()
+	add("updated_at", u.UpdatedAt)
+	assignment := strings.Join(sets, ", ")
+	if len(slots) > 0 {
+		var old map[profilemedia.Slot]string
+		old, err = profilemedia.Swap(ctx, r.session, userID, slots, assignment, args)
+		if errors.Is(err, profilemedia.ErrGone) {
+			return nil, nil
+		}
+		if err == nil && upd.Replaced != nil {
+			upd.Replaced(old)
+		}
+	} else {
+		q := r.session.Session.Query("UPDATE users SET "+assignment+" WHERE id = ?", append(args, userID)...).WithContext(ctx)
+		err = q.Exec()
+		q.Release()
+	}
 	if err == nil {
 		withAutomaticIdle(ctx, u)
 	}

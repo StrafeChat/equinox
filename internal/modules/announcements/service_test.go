@@ -42,6 +42,15 @@ func (r *memRepo) RemoveFollower(_ context.Context, src int64, domain string, wi
 func (r *memRepo) ListFollowers(_ context.Context, src int64) ([]Follower, error) {
 	return append([]Follower(nil), r.followers[src]...), nil
 }
+func (r *memRepo) ListPeerFollowers(_ context.Context, src int64, domain string) ([]Follower, error) {
+	var out []Follower
+	for _, f := range r.followers[src] {
+		if f.Domain == domain {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
 func (r *memRepo) DeleteFollowers(_ context.Context, src int64) error {
 	delete(r.followers, src)
 	return nil
@@ -63,11 +72,15 @@ type memRooms map[int64]*rooms.Room
 func (m memRooms) GetByID(_ context.Context, id int64) (*rooms.Room, error) { return m[id], nil }
 
 type memSpaces struct {
-	perms map[[2]int64]int64 // (user, room) -> bits
-	names map[int64]string
+	perms  map[[2]int64]int64 // (user, room) -> bits
+	names  map[int64]string
+	errFor map[int64]error
 }
 
 func (s *memSpaces) EffectiveChannelPermissions(_ context.Context, userID, _, roomID int64) (int64, error) {
+	if err := s.errFor[userID]; err != nil {
+		return 0, err
+	}
 	p, ok := s.perms[[2]int64{userID, roomID}]
 	if !ok {
 		return 0, spaces.ErrNotMember
@@ -145,10 +158,10 @@ func (h *memHooks) FollowTarget(_ context.Context, _ *auth.User, roomID int64, s
 	sid := int64(77)
 	return &rooms.Room{ID: roomID, SpaceID: &sid, Type: rooms.TypeSpaceText}, nil
 }
-func (h *memHooks) CreateFollower(_ context.Context, _ *auth.User, room *rooms.Room, src webhooks.FollowSource) (*webhooks.Webhook, error) {
+func (h *memHooks) CreateFollower(_ context.Context, actor *auth.User, room *rooms.Room, src webhooks.FollowSource) (*webhooks.Webhook, error) {
 	h.next++
 	sid, rid := src.SpaceID, src.RoomID
-	w := &webhooks.Webhook{ID: 500 + h.next, Type: webhooks.TypeFollower, RoomID: room.ID, SpaceID: *room.SpaceID, SourceSpaceID: &sid, SourceRoomID: &rid, SourceDomain: src.Domain}
+	w := &webhooks.Webhook{ID: 500 + h.next, CreatorID: actor.ID, Type: webhooks.TypeFollower, RoomID: room.ID, SpaceID: *room.SpaceID, SourceSpaceID: &sid, SourceRoomID: &rid, SourceDomain: src.Domain}
 	h.hooks[w.ID] = w
 	return w, nil
 }
@@ -263,7 +276,7 @@ func TestFollowLocal(t *testing.T) {
 	if got.RoomID != annRoom || f.hooks.hooks[got.WebhookID] == nil {
 		t.Fatalf("follow answer %+v", got)
 	}
-	if fl := f.repo.followers[annRoom]; len(fl) != 1 || fl[0].Domain != "" || fl[0].TargetRoomID != target {
+	if fl := f.repo.followers[annRoom]; len(fl) != 1 || fl[0].Domain != "" || fl[0].TargetRoomID != target || fl[0].ActorID != alice {
 		t.Fatalf("followers %+v", fl)
 	}
 	if len(f.msgs.notices) != 1 || f.msgs.notices[0] != target {
@@ -310,7 +323,7 @@ func TestPublishPermissionsAndFanOut(t *testing.T) {
 	ctx := context.Background()
 	local, _ := f.svc.Follow(ctx, userAlice, annRoom, target)
 	// A follower on another instance.
-	_ = f.repo.AddFollower(ctx, &Follower{SourceRoomID: annRoom, Domain: "c.example", WebhookID: 7})
+	_ = f.repo.AddFollower(ctx, &Follower{SourceRoomID: annRoom, Domain: "c.example", WebhookID: 7, ActorID: bob})
 	f.message(1, annRoom, alice, "hello <@5>")
 	f.message(2, annRoom, alice, "alice again")
 	// Bob may publish his own message, not Alice's.
@@ -374,7 +387,7 @@ func TestEditAndDeleteReachCopies(t *testing.T) {
 	f := newFixture()
 	ctx := context.Background()
 	_, _ = f.svc.Follow(ctx, userAlice, annRoom, target)
-	_ = f.repo.AddFollower(ctx, &Follower{SourceRoomID: annRoom, Domain: "c.example", WebhookID: 7})
+	_ = f.repo.AddFollower(ctx, &Follower{SourceRoomID: annRoom, Domain: "c.example", WebhookID: 7, ActorID: bob})
 	f.message(1, annRoom, alice, "v1")
 	if _, err := f.svc.Publish(ctx, userAlice, annRoom, 1); err != nil {
 		t.Fatal(err)
@@ -403,7 +416,7 @@ func TestSourceGoneRemovesFollowers(t *testing.T) {
 	f := newFixture()
 	ctx := context.Background()
 	got, _ := f.svc.Follow(ctx, userAlice, annRoom, target)
-	_ = f.repo.AddFollower(ctx, &Follower{SourceRoomID: annRoom, Domain: "c.example", WebhookID: 7})
+	_ = f.repo.AddFollower(ctx, &Follower{SourceRoomID: annRoom, Domain: "c.example", WebhookID: 7, ActorID: bob})
 	f.svc.AnnouncementChanged(ctx, spaceA, annRoom, false)
 	if len(f.hooks.removed) != 1 || f.hooks.removed[0] != got.WebhookID {
 		t.Fatalf("removed %+v", f.hooks.removed)

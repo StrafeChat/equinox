@@ -207,19 +207,18 @@ func (s *Service) CreateSpaceRole(ctx context.Context, actorID, spaceID int64, i
 	if err != nil {
 		return nil, err
 	}
-	unlock := lockRoles(spaceID)
-	defer unlock()
-	existing, err := s.repo.ListSpaceRoles(ctx, spaceID)
+	work, existing, release, err := s.repo.BeginRoleWrite(ctx, spaceID)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	if len(existing) >= MaxRolesPerSpace {
 		return nil, ErrTooManyRoles
 	}
 	if sp.OwnerID != actorID {
 		// Position 1 is below every role at 1 or higher (placeRoles puts the new role first
 		// among equals), so this is exactly "the new role ends up below the actor".
-		highest, err := s.actorHighestPosition(ctx, spaceID, actorID, everyoneID, indexRoles(existing))
+		highest, err := s.actorHighestPosition(work, spaceID, actorID, everyoneID, indexRoles(existing))
 		if err != nil {
 			return nil, err
 		}
@@ -241,7 +240,7 @@ func (s *Service) CreateSpaceRole(ctx context.Context, actorID, spaceID int64, i
 		UpdatedAt:   now,
 	}
 	roles := append(existing, role)
-	all, err := s.applyRoleOrder(ctx, sp, everyoneID, roles, placeRoles(roles, everyoneID, map[int64]int{role.ID: 1}), role.ID, true, true)
+	all, err := s.applyRoleOrder(work, sp, everyoneID, roles, placeRoles(roles, everyoneID, map[int64]int{role.ID: 1}), role.ID, true, true)
 	if err != nil {
 		return nil, err
 	}
@@ -293,13 +292,12 @@ func (s *Service) UpdateSpaceRole(ctx context.Context, actorID, spaceID, roleID 
 	}()
 	// Held for the whole read-modify-write, not only for a move: the role's row is written
 	// whole, and a position read before another write moved it would be written back over it.
-	unlock := lockRoles(spaceID)
-	defer unlock()
-	snapBefore, _ = s.Snapshot(ctx, spaceID)
-	roles, err := s.repo.ListSpaceRoles(ctx, spaceID)
+	work, roles, release, err := s.repo.BeginRoleWrite(ctx, spaceID)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
+	snapBefore, _ = s.Snapshot(work, spaceID)
 	byID := indexRoles(roles)
 	role := byID[roleID]
 	if role == nil {
@@ -307,7 +305,7 @@ func (s *Service) UpdateSpaceRole(ctx context.Context, actorID, spaceID, roleID 
 	}
 	before := *role
 	if roleID != everyoneID && sp.OwnerID != actorID {
-		actorHighest, err := s.actorHighestPosition(ctx, spaceID, actorID, everyoneID, byID)
+		actorHighest, err := s.actorHighestPosition(work, spaceID, actorID, everyoneID, byID)
 		if err != nil {
 			return nil, err
 		}
@@ -345,7 +343,7 @@ func (s *Service) UpdateSpaceRole(ctx context.Context, actorID, spaceID, roleID 
 		// A legacy (number) write from a client that cannot hold bits 31 and up keeps the
 		// role's stored bits there (permissions.Input).
 		perms := in.Permissions.Resolve(role.Permissions)
-		if err := s.checkGrant(ctx, actorID, spaceID, perms); err != nil {
+		if err := s.checkGrant(work, actorID, spaceID, perms); err != nil {
 			return nil, err
 		}
 		role.Permissions = perms
@@ -363,7 +361,7 @@ func (s *Service) UpdateSpaceRole(ctx context.Context, actorID, spaceID, roleID 
 	if in.Position != nil {
 		placed = swapRoles(roles, everyoneID, roleID, *in.Position)
 	}
-	all, err := s.applyRoleOrder(ctx, sp, everyoneID, roles, placed, roleID, false, true)
+	all, err := s.applyRoleOrder(work, sp, everyoneID, roles, placed, roleID, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -416,13 +414,13 @@ func (s *Service) DeleteSpaceRole(ctx context.Context, actorID, spaceID, roleID 
 	}()
 	// Under the role lock: a reorder that read this role before the delete would otherwise
 	// write its position back afterwards, recreating part of the row.
-	unlock := lockRoles(spaceID)
-	defer unlock()
-	before, _ = s.Snapshot(ctx, spaceID)
-	role, err := s.repo.GetSpaceRole(ctx, spaceID, roleID)
+	work, roles, release, err := s.repo.BeginRoleWrite(ctx, spaceID)
 	if err != nil {
 		return err
 	}
+	defer release()
+	before, _ = s.Snapshot(work, spaceID)
+	role := findRole(roles, roleID)
 	if role == nil {
 		return ErrRoleNotFound
 	}
@@ -430,7 +428,7 @@ func (s *Service) DeleteSpaceRole(ctx context.Context, actorID, spaceID, roleID 
 		return ErrManagedRole
 	}
 	if sp.OwnerID != actorID {
-		_, _, actorHighest, err := s.memberRoleContext(ctx, spaceID, actorID)
+		actorHighest, err := s.actorHighestPosition(work, spaceID, actorID, everyoneID, indexRoles(roles))
 		if err != nil {
 			return err
 		}
@@ -438,7 +436,7 @@ func (s *Service) DeleteSpaceRole(ctx context.Context, actorID, spaceID, roleID 
 			return ErrRoleHierarchy
 		}
 	}
-	if err := s.repo.DeleteSpaceRole(ctx, spaceID, roleID); err != nil {
+	if err := s.repo.DeleteSpaceRole(work, spaceID, roleID); err != nil {
 		return err
 	}
 	s.invalidateSnapshot(ctx, spaceID)

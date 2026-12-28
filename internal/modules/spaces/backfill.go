@@ -498,17 +498,16 @@ func (s *Service) normalizeRolePositions(ctx context.Context, spaceID int64) (in
 	if sp == nil || sp.EveryoneRoleID == 0 {
 		return 0, nil
 	}
-	unlock := lockRoles(spaceID)
-	defer unlock()
-	roles, err := s.repo.ListSpaceRoles(ctx, spaceID)
+	work, roles, release, err := s.repo.BeginRoleWrite(ctx, spaceID)
 	if err != nil {
 		return 0, err
 	}
+	defer release()
 	placed := placeRoles(roles, sp.EveryoneRoleID, nil)
 	if len(placed) == 0 {
 		return 0, nil
 	}
-	if _, err := s.applyRoleOrder(ctx, sp, sp.EveryoneRoleID, roles, placed, 0, false, true); err != nil {
+	if _, err := s.applyRoleOrder(work, sp, sp.EveryoneRoleID, roles, placed, 0, false, true); err != nil {
 		return 0, err
 	}
 	return len(placed), nil

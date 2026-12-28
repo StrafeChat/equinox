@@ -2,7 +2,6 @@ package routes
 
 import (
 	"context"
-	"github.com/StrafeChat/equinox/internal/modules/sso"
 	"strings"
 	"time"
 
@@ -19,8 +18,10 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/relationships"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
+	"github.com/StrafeChat/equinox/internal/modules/sso"
 	"github.com/StrafeChat/equinox/internal/modules/users"
 	"github.com/StrafeChat/equinox/internal/nebula"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 	"github.com/StrafeChat/equinox/internal/safego"
 )
 
@@ -114,13 +115,22 @@ func removeBotListing(d Deps) func(ctx context.Context, a *applications.Applicat
 
 // deleteProfileImages removes a deleted account's current avatar and banner from this
 // instance's object store - only objects under its own avatars/<id>/ or banners/<id>/ keys
-// on this instance's CDN, never anything else a URL might point at. Older replaced uploads
-// are not listable and stay. Off the request goroutine, best-effort.
+// on this instance's CDN, never anything else a URL might point at. Older unindexed replacements cannot be listed. Off the request goroutine, best-effort.
 func deleteProfileImages(ctx context.Context, d Deps, u *auth.User) {
 	neb := d.Config.Nebula
-	if strings.TrimSpace(neb.BaseURL) == "" || strings.TrimSpace(neb.UploadSecret) == "" || u == nil {
+	if u == nil || u.IsRemote() {
 		return
 	}
+	// The identity deletion already committed. No in-flight local image CAS can attach
+	// to an absent account (and a new account never reuses this id).
+	store := profilemedia.Store{Config: neb, Index: profilemedia.Manifest{DB: d.Scylla}}
+	if d.Scylla.Session != nil {
+		store.Purge(ctx, u.ID, profilemedia.Avatar, profilemedia.Banner)
+	}
+	if strings.TrimSpace(neb.BaseURL) == "" || strings.TrimSpace(neb.UploadSecret) == "" {
+		return
+	}
+	// Preserve existing account-deletion behavior for the last local legacy upload.
 	bases := []string{nebula.PublicBase(neb.BaseURL, neb.PublicURL), strings.TrimRight(strings.TrimSpace(neb.BaseURL), "/")}
 	var keys []string
 	for _, url := range []string{u.Avatar, u.Banner} {

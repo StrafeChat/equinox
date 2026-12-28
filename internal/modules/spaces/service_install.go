@@ -247,13 +247,12 @@ func (s *Service) installHere(ctx context.Context, actorID, spaceID int64, bot *
 // pushes up only the run of roles directly above it. Nothing is announced here: the caller
 // sends one SPACE_UPDATE once the bot holds the role.
 func (s *Service) createBotRole(ctx context.Context, sp *Space, everyoneID int64, bot *auth.User, perms int64) (*SpaceRole, error) {
-	unlock := lockRoles(sp.ID)
-	defer unlock()
-	existing, err := s.repo.ListSpaceRoles(ctx, sp.ID)
+	work, existing, release, err := s.repo.BeginRoleWrite(ctx, sp.ID)
 	if err != nil {
 		return nil, err
 	}
-	return s.insertBotRole(ctx, sp, everyoneID, bot, perms, existing)
+	defer release()
+	return s.insertBotRole(work, sp, everyoneID, bot, perms, existing)
 }
 
 // insertBotRole is createBotRole for a caller already holding the role lock, with the space's
@@ -298,10 +297,8 @@ func (s *Service) updateBotRole(ctx context.Context, actorID int64, sp *Space, b
 	}
 	before, _ := s.Snapshot(ctx, sp.ID)
 	// The role lock covers the read and the write: the role's row is written whole.
-	unlock := lockRoles(sp.ID)
-	roles, err := s.repo.ListSpaceRoles(ctx, sp.ID)
+	work, roles, unlock, err := s.repo.BeginRoleWrite(ctx, sp.ID)
 	if err != nil {
-		unlock()
 		return 0, err
 	}
 	for i := range roles {
@@ -318,7 +315,7 @@ func (s *Service) updateBotRole(ctx context.Context, actorID int64, sp *Space, b
 		}
 		r.Permissions = granted
 		r.UpdatedAt = time.Now().UTC()
-		err := s.repo.UpdateSpaceRole(ctx, r)
+		err := s.repo.UpdateSpaceRole(work, r)
 		unlock()
 		if err != nil {
 			return 0, err
@@ -336,7 +333,7 @@ func (s *Service) updateBotRole(ctx context.Context, actorID int64, sp *Space, b
 		unlock()
 		return 0, nil
 	}
-	role, err := s.insertBotRole(ctx, sp, eid, bot, granted, roles)
+	role, err := s.insertBotRole(work, sp, eid, bot, granted, roles)
 	unlock()
 	if err != nil {
 		return 0, err
@@ -380,12 +377,11 @@ func (s *Service) afterMemberRemoved(ctx context.Context, spaceID, userID int64,
 // where they were before the bot's role pushed them up and repeated installs don't march
 // every other role's position upward. Best-effort: the member is already gone.
 func (s *Service) cleanupBotRoles(ctx context.Context, spaceID, userID int64) {
-	unlock := lockRoles(spaceID)
-	defer unlock()
-	roles, err := s.repo.ListSpaceRoles(ctx, spaceID)
+	work, roles, release, err := s.repo.BeginRoleWrite(ctx, spaceID)
 	if err != nil {
 		return
 	}
+	defer release()
 	var gone []int
 	kept := make([]SpaceRole, 0, len(roles))
 	for i := range roles {
@@ -393,7 +389,7 @@ func (s *Service) cleanupBotRoles(ctx context.Context, spaceID, userID int64) {
 			kept = append(kept, roles[i])
 			continue
 		}
-		if err := s.repo.DeleteSpaceRole(ctx, spaceID, roles[i].ID); err != nil {
+		if err := s.repo.DeleteSpaceRole(work, spaceID, roles[i].ID); err != nil {
 			kept = append(kept, roles[i])
 			continue
 		}
@@ -414,7 +410,7 @@ func (s *Service) cleanupBotRoles(ctx context.Context, spaceID, userID int64) {
 	// Each role above a removed one moves down by how many were removed below it, never past
 	// the role ranked under it (closeRoleGaps), and is written like every other position.
 	placed := closeRoleGaps(kept, sp.EveryoneRoleID, gone)
-	if _, err := s.applyRoleOrder(ctx, sp, sp.EveryoneRoleID, kept, placed, 0, false, true); err != nil {
+	if _, err := s.applyRoleOrder(work, sp, sp.EveryoneRoleID, kept, placed, 0, false, true); err != nil {
 		logger.Err("spaces", err, map[string]any{"space_id": spaceID, "step": "close the gap a bot's roles left"})
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,10 +16,48 @@ import (
 
 // memEvents is EventStore in memory. Not for concurrent use.
 type memEvents struct {
-	events map[int64]SpaceEvent
-	rsvps  map[int64]map[int64]EventRSVP
-	revs   map[int64]int
-	queue  []EventDue
+	mirrorMu sync.Mutex
+	absences map[[2]int64]MirrorEventAbsence
+	events   map[int64]SpaceEvent
+	rsvps    map[int64]map[int64]EventRSVP
+	revs     map[int64]int
+	queue    []EventDue
+}
+
+func (m *memEvents) WithMirrorEvent(ctx context.Context, spaceID, eventID int64, write func(context.Context, *SpaceEvent, *MirrorEventAbsence) error) error {
+	m.mirrorMu.Lock()
+	defer m.mirrorMu.Unlock()
+	e, err := m.GetEvent(ctx, spaceID, eventID)
+	if err != nil {
+		return err
+	}
+	if mark, ok := m.absences[[2]int64{spaceID, eventID}]; ok {
+		return write(ctx, e, &mark)
+	}
+	return write(ctx, e, nil)
+}
+
+func (m *memEvents) SetMirrorEventAbsence(_ context.Context, spaceID, eventID int64, mark *MirrorEventAbsence) error {
+	k := [2]int64{spaceID, eventID}
+	if mark == nil {
+		delete(m.absences, k)
+	} else {
+		if m.absences == nil {
+			m.absences = make(map[[2]int64]MirrorEventAbsence)
+		}
+		m.absences[k] = *mark
+	}
+	return nil
+}
+
+func (m *memEvents) DeleteMirrorEventAbsences(_ context.Context, spaceID int64) error {
+	for k := range m.absences {
+		if k[0] == spaceID {
+			delete(m.absences, k)
+			delete(m.rsvps, k[1])
+		}
+	}
+	return nil
 }
 
 func (m *memEvents) WithEventSchedule(ctx context.Context, spaceID, eventID int64, write func(context.Context, []SpaceEvent, *SpaceEvent) error) error {
@@ -77,6 +116,18 @@ func (m *memEvents) SetEventCounts(_ context.Context, _, eventID int64, c RSVPCo
 func (m *memEvents) DeleteEvent(_ context.Context, _, eventID int64) error {
 	delete(m.events, eventID)
 	delete(m.rsvps, eventID)
+	return nil
+}
+
+func (m *memEvents) DeleteEventAnswers(_ context.Context, _, eventID int64) error {
+	m.mirrorMu.Lock()
+	defer m.mirrorMu.Unlock()
+	delete(m.rsvps, eventID)
+	return nil
+}
+
+func (m *memEvents) HideMirrorEvent(_ context.Context, _, eventID int64) error {
+	delete(m.events, eventID)
 	return nil
 }
 

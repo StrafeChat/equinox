@@ -1,8 +1,10 @@
 package users
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"path"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/nebula"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 )
 
 var avatarMIME = map[string]string{
@@ -54,18 +57,47 @@ func (h *Handler) uploadProfileImage(c fiber.Ctx, target *auth.User, kind profil
 	} else {
 		upd.Avatar = &url
 	}
+	h.releaseReplaced(c.Context(), target.ID, upd)
 	updated, err := h.userRepo.UpdateProfile(c.Context(), target.ID, upd)
 	if err != nil {
+		if !errors.Is(err, profilemedia.ErrUnknown) {
+			h.media().Release(c.Context(), target.ID, profilemedia.Slot(kind), url)
+		}
+		if errors.Is(err, profilemedia.ErrBusy) {
+			_ = c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error()})
+			return nil
+		}
 		logger.Err("users", err, map[string]any{"user_id": target.ID})
 		_ = c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 		return nil
 	}
 	if updated == nil {
+		h.media().Release(c.Context(), target.ID, profilemedia.Slot(kind), url)
 		_ = c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 		return nil
 	}
 	h.broadcastUserProfile(c.Context(), updated)
 	return updated
+}
+
+func (h *Handler) SetImageIndex(index profilemedia.Index) { h.images = index }
+func (h *Handler) media() profilemedia.Store {
+	if h.cfg == nil {
+		return profilemedia.Store{}
+	}
+	return profilemedia.Store{Config: h.cfg.Nebula, Index: h.images}
+}
+func (h *Handler) releaseReplaced(ctx context.Context, id int64, p *auth.ProfileUpdate) {
+	p.Replaced = func(old map[profilemedia.Slot]string) {
+		for _, pair := range []struct {
+			slot profilemedia.Slot
+			next *string
+		}{{profilemedia.Avatar, p.Avatar}, {profilemedia.Banner, p.Banner}} {
+			if pair.next != nil && *pair.next != old[pair.slot] {
+				h.media().Release(ctx, id, pair.slot, old[pair.slot])
+			}
+		}
+	}
 }
 
 // storeImage takes the multipart "file" field (an image, at most maxBytes) and stores it on
@@ -105,6 +137,14 @@ func (h *Handler) storeImage(c fiber.Ctx, prefix string, ownerID int64, maxBytes
 	}
 	defer src.Close()
 
+	if prefix == string(imageAvatar) || prefix == string(imageBanner) {
+		url, err := h.media().Put(c.Context(), ownerID, profilemedia.Slot(prefix), ext, mime, src, fh.Size)
+		if err != nil {
+			logger.Err("users", err, map[string]any{"owner_id": ownerID})
+			_ = c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "could not store image"})
+		}
+		return url
+	}
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		logger.Err("users", err, map[string]any{"owner_id": ownerID})

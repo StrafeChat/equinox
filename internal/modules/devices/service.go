@@ -31,12 +31,12 @@ var (
 // so an unbounded body would let one account fill the keyspace or make key queries for
 // its user huge.
 const (
-	maxDeviceKeysBytes     = 16 * 1024
-	maxOneTimeKeysPerCall  = 500
+	maxDeviceKeysBytes    = 16 * 1024
+	maxOneTimeKeysPerCall = 500
 	// maxStoredOneTimeKeys caps a device's pool, newest kept. Clients top it up to 50; the
 	// engine forgets its oldest one-time keys past 5000, and clients that could not learn the
 	// count used to add 50 on every page load until the server held keys the device had lost.
-	maxStoredOneTimeKeys = 500
+	maxStoredOneTimeKeys   = 500
 	maxOneTimeKeyBytes     = 4 * 1024
 	maxKeyIDLen            = 128
 	maxToDeviceRecipients  = 2000
@@ -104,6 +104,7 @@ type Service struct {
 	redis  *redis.Client
 	cfg    *config.Config
 	router KeyRouter
+	budget keyBudget
 
 	// reach gates to-device delivery on the sender sharing a room with (and not blocking
 	// or being blocked by) each recipient; see SetRelationshipChecker.
@@ -117,7 +118,11 @@ type Service struct {
 func (s *Service) SetRelationshipChecker(r RelationshipChecker) { s.reach = r }
 
 func NewService(repo Repository, redisClient *redis.Client, cfg *config.Config) *Service {
-	return &Service{repo: repo, redis: redisClient, cfg: cfg}
+	prefix := ""
+	if cfg != nil {
+		prefix = cfg.Database.Redis.CachePrefix
+	}
+	return &Service{repo: repo, redis: redisClient, cfg: cfg, budget: redisKeyBudget(redisClient, prefix)}
 }
 
 func (s *Service) stargateRegion() string {
@@ -270,6 +275,7 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 		wanted []string
 	}
 	var local []localUser
+	weights := make(map[int64]int)
 	for userIDStr, deviceIDStrs := range req {
 		idPart, server := splitMatrixUserID(userIDStr)
 		if s.isRemoteServer(server) {
@@ -284,6 +290,10 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 			continue
 		}
 		local = append(local, localUser{userIDStr, userID, deviceIDStrs})
+		weights[userID]++ // one device-list read, independent of how many devices match
+	}
+	if err := s.reserveKeyBudget(ctx, requesterID, queryBudget, weights); err != nil {
+		return nil, err
 	}
 
 	// Other instances are asked first, each at once, so they answer while the local reads run:
@@ -373,7 +383,7 @@ func (s *Service) QueryKeys(ctx context.Context, requesterID int64, req map[stri
 			if out.Failures == nil {
 				out.Failures = map[string]json.RawMessage{}
 			}
-			out.Failures[a.domain] = json.RawMessage(`{"errcode":"M_UNAVAILABLE"}`)
+			out.Failures[a.domain] = remoteKeyFailure(a.err)
 			continue
 		}
 		sub := remote[a.domain]
@@ -454,6 +464,8 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 		userID, deviceID   int64
 	}
 	var local []claim
+	seen := make(map[[2]int64]struct{})
+	weights := make(map[int64]int)
 	for userIDStr, byDevice := range req {
 		idPart, server := splitMatrixUserID(userIDStr)
 		if s.isRemoteServer(server) {
@@ -469,9 +481,21 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 		}
 		for deviceIDStr := range byDevice {
 			if deviceID, err := id.Parse(deviceIDStr); err == nil {
+				pair := [2]int64{userID, deviceID}
+				if _, exists := seen[pair]; exists {
+					return nil, ErrDuplicateKeyClaim
+				}
+				seen[pair] = struct{}{}
 				local = append(local, claim{userIDStr, deviceIDStr, userID, deviceID})
+				weights[userID]++
 			}
 		}
+	}
+
+	// All local reservations finish before either local or remote claims start. In
+	// particular a refusal must never strand a key already consumed on a peer.
+	if err := s.reserveKeyBudget(ctx, requesterID, claimBudget, weights); err != nil {
+		return nil, err
 	}
 
 	// Taking a key is a lightweight transaction, which crosses regions however the rest of the
@@ -487,10 +511,12 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 
 	domains := domainsOf(remote)
 	answers := make([]*ClaimKeysOutput, len(domains))
+	peerErrs := make([]error, len(domains))
 	claimRemote := func() error {
 		return Concurrently(len(domains), func(i int) error {
 			res, err := s.router.ClaimRemote(ctx, domains[i], requesterID, remote[domains[i]])
 			if err != nil {
+				peerErrs[i] = err
 				logger.Err("devices", err, map[string]any{"federation_peer": domains[i], "op": "keys/claim"})
 				return nil // one instance being down leaves only its own users without a key
 			}
@@ -545,7 +571,7 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 			if out.Failures == nil {
 				out.Failures = map[string]json.RawMessage{}
 			}
-			out.Failures[domains[i]] = json.RawMessage(`{"errcode":"M_UNAVAILABLE"}`)
+			out.Failures[domains[i]] = remoteKeyFailure(peerErrs[i])
 			continue
 		}
 		for k, v := range res.OneTimeKeys {
@@ -556,6 +582,16 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 		}
 	}
 	return out, nil
+}
+
+// Keep other peers' results in mixed batches, and let the caller distinguish a
+// peer that refused the budget from one that is unreachable.
+func remoteKeyFailure(err error) json.RawMessage {
+	var limited *KeyRateLimitError
+	if errors.As(err, &limited) {
+		return json.RawMessage(`{"errcode":"M_LIMIT_EXCEEDED"}`)
+	}
+	return json.RawMessage(`{"errcode":"M_UNAVAILABLE"}`)
 }
 
 func domainsOf[T any](m map[string]T) []string {

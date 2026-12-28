@@ -3,6 +3,7 @@ package federation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/gofiber/fiber/v3"
@@ -164,7 +165,11 @@ func (s *Service) searchRemote(ctx context.Context, origin string, req SpaceSear
 			logger.Err("federation", err, map[string]any{"peer": origin, "message": ev.Message.OriginMessageID})
 			continue
 		}
-		s.storeHistory(ctx, sc, m)
+		if err := s.storeHistory(ctx, sc, m); errors.Is(err, messages.ErrMessageNotFound) {
+			continue
+		} else if err != nil {
+			return nil, nil, err
+		}
 		out = append(out, *m)
 	}
 	return &reply, out, nil

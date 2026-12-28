@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -213,6 +215,25 @@ func (h *Handler) UploadKeys(c fiber.Ctx) error {
 	return c.JSON(out)
 }
 
+// ReplyKeyBudgetError gives the local and federated key endpoints the same HTTP
+// contract. A rejection is not an empty device list: clients retain known keys.
+func ReplyKeyBudgetError(c fiber.Ctx, err error) (bool, error) {
+	var limited *KeyRateLimitError
+	switch {
+	case errors.As(err, &limited):
+		secs := max(1, int((limited.RetryAfter+time.Second-1)/time.Second))
+		c.Set(fiber.HeaderRetryAfter, strconv.Itoa(secs))
+		return true, c.Status(http.StatusTooManyRequests).JSON(fiber.Map{"error": "device key exchange rate limited", "retry_after": secs})
+	case errors.Is(err, ErrKeyBudgetUnavailable):
+		logger.Err("devices", err, map[string]any{"op": "key_budget"})
+		return true, c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "device key budget temporarily unavailable"})
+	case errors.Is(err, ErrKeyBatchTooLarge), errors.Is(err, ErrDuplicateKeyClaim):
+		return true, c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	default:
+		return false, nil
+	}
+}
+
 // QueryKeys returns device-key claims for the requested users. POST /devices/keys/query
 // Gated: every requested user must already share a PM or space with the caller.
 func (h *Handler) QueryKeys(c fiber.Ctx) error {
@@ -231,6 +252,9 @@ func (h *Handler) QueryKeys(c fiber.Ctx) error {
 	}
 	out, err := h.svc.QueryKeys(c.Context(), user.ID, filtered)
 	if err != nil {
+		if handled, e := ReplyKeyBudgetError(c, err); handled {
+			return e
+		}
 		logger.Err("devices", err, map[string]any{"user_id": user.ID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
@@ -296,6 +320,9 @@ func (h *Handler) ClaimKeys(c fiber.Ctx) error {
 	}
 	out, err := h.svc.ClaimKeys(c.Context(), user.ID, scoped)
 	if err != nil {
+		if handled, e := ReplyKeyBudgetError(c, err); handled {
+			return e
+		}
 		logger.Err("devices", err, map[string]any{"user_id": user.ID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}

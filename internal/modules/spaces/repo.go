@@ -13,6 +13,7 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/db"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 )
 
 var spacesTable = table.New(table.Metadata{
@@ -219,6 +220,10 @@ type Repository interface {
 	DenyBanAppeal(ctx context.Context, spaceID, userID, actorID int64, at time.Time) (bool, error)
 	ListBans(ctx context.Context, spaceID int64) ([]SpaceBan, error)
 
+	// BeginRoleWrite serializes changes to an origin's role list across API
+	// processes and returns the roles read at QUORUM after taking the claim.
+	// Use its bounded context for writes, and release it on every exit.
+	BeginRoleWrite(ctx context.Context, spaceID int64) (context.Context, []SpaceRole, func(), error)
 	InsertSpaceRole(ctx context.Context, r *SpaceRole) error
 	GetSpaceRole(ctx context.Context, spaceID, roleID int64) (*SpaceRole, error)
 	ListSpaceRoles(ctx context.Context, spaceID int64) ([]SpaceRole, error)
@@ -240,8 +245,8 @@ type Repository interface {
 	ListRoomUserOverrides(ctx context.Context, spaceID, roomID int64) ([]SpaceRoomUserOverride, error)
 	DeleteRoomUserOverride(ctx context.Context, spaceID, roomID, userID int64) error
 
-	UpdateSpaceIcon(ctx context.Context, spaceID int64, icon string, updatedAt time.Time) error
-	UpdateSpaceBanner(ctx context.Context, spaceID int64, banner string, updatedAt time.Time) error
+	ImageOrigin(ctx context.Context, spaceID int64) (string, error)
+	SwapSpaceImage(ctx context.Context, spaceID int64, slot profilemedia.Slot, url string, at time.Time) (string, error)
 	UpdateSpaceName(ctx context.Context, spaceID int64, name, nameAcronym string, updatedAt time.Time) error
 
 	// DeleteSpace removes the space row and every table keyed only by space_id: roles,
@@ -666,26 +671,28 @@ func (r *repo) UpdateEveryoneRoleID(ctx context.Context, spaceID, roleID int64) 
 	return err
 }
 
-func (r *repo) UpdateSpaceIcon(ctx context.Context, spaceID int64, icon string, updatedAt time.Time) error {
-	q := r.session.Session.Query(
-		"UPDATE spaces SET icon = ?, updated_at = ? WHERE id = ?",
-		icon, updatedAt, spaceID,
-	).WithContext(ctx)
-	err := q.Exec()
-	q.Release()
-	return err
-}
+func (r *repo) ImageIndex() profilemedia.Index { return profilemedia.Manifest{DB: r.session} }
 
-func (r *repo) UpdateSpaceBanner(ctx context.Context, spaceID int64, banner string, updatedAt time.Time) error {
-	q := r.session.Session.Query(
-		"UPDATE spaces SET banner = ?, updated_at = ? WHERE id = ?",
-		banner, updatedAt, spaceID,
-	).WithContext(ctx)
-	err := q.Exec()
-	q.Release()
-	return err
+// Distinguish "local" from a failed mirror lookup before allocating a disposable
+// key. A temporary database error must not grant deletion authority.
+func (r *repo) ImageOrigin(ctx context.Context, spaceID int64) (string, error) {
+	var origin string
+	q := r.session.Session.Query("SELECT origin_domain FROM federated_spaces WHERE space_id = ?", spaceID).WithContext(ctx).Consistency(gocql.Quorum)
+	defer q.Release()
+	err := q.Scan(&origin)
+	if err == gocql.ErrNotFound {
+		return "", nil
+	}
+	return origin, err
 }
-
+func (r *repo) SwapSpaceImage(ctx context.Context, spaceID int64, slot profilemedia.Slot, url string, at time.Time) (string, error) {
+	col := "icon"
+	if slot == profilemedia.SpaceBanner {
+		col = "banner"
+	}
+	old, err := profilemedia.Swap(ctx, r.session, spaceID, []profilemedia.Slot{slot}, col+" = ?, updated_at = ?", []any{url, at})
+	return old[slot], err
+}
 func (r *repo) UpdateSpaceName(ctx context.Context, spaceID int64, name, nameAcronym string, updatedAt time.Time) error {
 	q := r.session.Session.Query(
 		"UPDATE spaces SET name = ?, name_acronym = ?, updated_at = ? WHERE id = ?",
@@ -806,9 +813,23 @@ func memberProfileUpdate(spaceID, userID int64, prev *SpaceMember, p MemberProfi
 	return b.String(), args
 }
 
+func (r *repo) BeginRoleWrite(ctx context.Context, spaceID int64) (context.Context, []SpaceRole, func(), error) {
+	work, release, err := cluster.BeginListWrite(ctx, r.session, "role-order:"+strconv.FormatInt(spaceID, 10))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	roles, err := r.listSpaceRoles(work, spaceID, true)
+	if err != nil {
+		release()
+		return nil, nil, nil, err
+	}
+	return work, roles, release, nil
+}
+
 func (r *repo) InsertSpaceRole(ctx context.Context, role *SpaceRole) error {
 	stmt, names := spaceRolesTable.Insert()
 	q := r.session.Query(stmt, names).WithContext(ctx)
+	q.SetConsistency(gocql.Quorum)
 	return q.BindStruct(role).ExecRelease()
 }
 
@@ -827,8 +848,15 @@ func (r *repo) GetSpaceRole(ctx context.Context, spaceID, roleID int64) (*SpaceR
 }
 
 func (r *repo) ListSpaceRoles(ctx context.Context, spaceID int64) ([]SpaceRole, error) {
+	return r.listSpaceRoles(ctx, spaceID, false)
+}
+
+func (r *repo) listSpaceRoles(ctx context.Context, spaceID int64, forWrite bool) ([]SpaceRole, error) {
 	stmt, names := spaceRolesTable.Select()
 	q := r.session.Query(stmt, names).WithContext(ctx)
+	if forWrite {
+		q.SetConsistency(gocql.Quorum)
+	}
 	defer q.Release()
 	iter := q.Bind(spaceID).Iter()
 	defer iter.Close()
@@ -844,11 +872,18 @@ func (r *repo) ListSpaceRoles(ctx context.Context, spaceID int64) ([]SpaceRole, 
 }
 
 func (r *repo) UpdateSpaceRole(ctx context.Context, role *SpaceRole) error {
-	stmt, names := spaceRolesTable.Update(
-		"name", "permissions", "position", "color", "hoist", "mentionable", "updated_at",
-	)
-	q := r.session.Query(stmt, names).WithContext(ctx)
-	return q.BindStruct(role).ExecRelease()
+	// Even a late or stale update may not create a role. Ordinary CQL UPDATE
+	// is an upsert and would restore a deleted row without its identity fields.
+	q := r.session.Session.Query(
+		"UPDATE space_roles SET name = ?, permissions = ?, position = ?, color = ?, hoist = ?, mentionable = ?, updated_at = ? WHERE space_id = ? AND id = ? IF EXISTS",
+		role.Name, role.Permissions, role.Position, role.Color, role.Hoist, role.Mentionable, role.UpdatedAt, role.SpaceID, role.ID,
+	).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial)
+	defer q.Release()
+	applied, err := q.MapScanCAS(map[string]any{})
+	if err == nil && !applied {
+		return ErrRoleNotFound
+	}
+	return err
 }
 
 func (r *repo) ForEachSpaceRole(ctx context.Context, fn func(spaceID, roleID int64, name string, permissions, botID int64) error) error {
@@ -868,11 +903,13 @@ func (r *repo) ForEachSpaceRole(ctx context.Context, fn func(spaceID, roleID int
 
 func (r *repo) UpdateSpaceRolePermissions(ctx context.Context, spaceID, roleID int64, permissions int64, updatedAt time.Time) error {
 	q := r.session.Session.Query(
-		"UPDATE space_roles SET permissions = ?, updated_at = ? WHERE space_id = ? AND id = ?",
+		"UPDATE space_roles SET permissions = ?, updated_at = ? WHERE space_id = ? AND id = ? IF EXISTS",
 		permissions, updatedAt, spaceID, roleID,
-	).WithContext(ctx)
+	).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial)
 	defer q.Release()
-	return q.Exec()
+	// A role deleted since the migration scan needs no update.
+	_, err := q.MapScanCAS(map[string]any{})
+	return err
 }
 
 func (r *repo) ClaimDataMigration(ctx context.Context, name string) (bool, error) {
@@ -898,10 +935,12 @@ func (r *repo) ReleaseDataMigration(ctx context.Context, name string) error {
 }
 
 func (r *repo) DeleteSpaceRole(ctx context.Context, spaceID, roleID int64) error {
-	stmt, names := spaceRolesTable.Delete()
-	q := r.session.Query(stmt, names).WithContext(ctx)
+	// Participate in the same Paxos order as IF EXISTS role updates.
+	q := r.session.Session.Query("DELETE FROM space_roles WHERE space_id = ? AND id = ? IF EXISTS", spaceID, roleID).
+		WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial)
 	defer q.Release()
-	return q.Bind(spaceID, roleID).Exec()
+	_, err := q.MapScanCAS(map[string]any{})
+	return err
 }
 
 func (r *repo) UpsertRoomRoleOverride(ctx context.Context, o *SpaceRoomRoleOverride) error {
@@ -1148,6 +1187,10 @@ func (r *repo) DeleteSpace(ctx context.Context, spaceID int64) error {
 			return err
 		}
 	}
-	stmt, names := spacesTable.Delete()
-	return r.session.Query(stmt, names).WithContext(ctx).Bind(spaceID).ExecRelease()
+	// This is the final cascade step: serialize the row deletion with slot swaps,
+	// without making an otherwise usable space read-only if an earlier step failed.
+	q := r.session.Session.Query("DELETE FROM spaces WHERE id = ? IF EXISTS", spaceID).WithContext(ctx).SerialConsistency(gocql.Serial).Consistency(gocql.Quorum)
+	defer q.Release()
+	_, err := q.MapScanCAS(map[string]any{})
+	return err
 }

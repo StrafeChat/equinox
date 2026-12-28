@@ -212,7 +212,7 @@ func (s *Service) clearMirror(ctx context.Context, room *rooms.RoomWithParticipa
 		return
 	}
 	for i := range states {
-		s.publishState(ctx, room, &states[i], true)
+		s.publishState(ctx, room, &states[i], StateChange{Reason: Left})
 	}
 	if had, err := s.store.GetCall(ctx, room.ID); err == nil && had != nil {
 		s.endMirrorCall(ctx, room, had)
@@ -279,7 +279,7 @@ func (s *Service) applyOriginAnswer(ctx context.Context, room *rooms.RoomWithPar
 				logger.Err("voice", err, map[string]any{"room_id": room.ID, "user_id": st.UserID})
 				continue
 			}
-			s.publishState(ctx, room, st, true)
+			s.publishState(ctx, room, st, StateChange{Reason: Left})
 		}
 	}
 	for i := range a.states {
@@ -293,7 +293,7 @@ func (s *Service) applyOriginAnswer(ctx context.Context, room *rooms.RoomWithPar
 		case !ok && a.before[st.UserID]:
 			continue // gone since: a left relay beat the answer
 		}
-		if err := s.mirrorState(ctx, room, st); err != nil {
+		if err := s.mirrorState(ctx, room, st, StateChange{Reason: Synced}); err != nil {
 			logger.Err("voice", err, map[string]any{"room_id": room.ID, "user_id": st.UserID})
 		}
 	}
@@ -328,7 +328,7 @@ func sameTime(a, b *time.Time) bool {
 // does not own, and nothing ends one in a room hosted here, which answers to LiveKit; there the
 // copy is written and the pointer stays, so moderation still finds them, until their state in
 // that room ends on its own.
-func (s *Service) mirrorState(ctx context.Context, room *rooms.RoomWithParticipants, st *State) error {
+func (s *Service) mirrorState(ctx context.Context, room *rooms.RoomWithParticipants, st *State, change StateChange) error {
 	cur, ok, err := s.store.UserRoom(ctx, st.UserID)
 	if err != nil {
 		return err
@@ -361,7 +361,7 @@ func (s *Service) mirrorState(ctx context.Context, room *rooms.RoomWithParticipa
 				if err := s.store.DeleteState(ctx, cur, st.UserID); err != nil {
 					return err
 				}
-				s.publishState(ctx, otherRoom, other, true)
+				s.publishState(ctx, otherRoom, other, StateChange{Reason: Left})
 			}
 		}
 	}
@@ -372,7 +372,7 @@ func (s *Service) mirrorState(ctx context.Context, room *rooms.RoomWithParticipa
 	if err := put(ctx, st); err != nil {
 		return err
 	}
-	s.publishState(ctx, room, st, false)
+	s.publishState(ctx, room, st, change)
 	return nil
 }
 

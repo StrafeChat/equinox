@@ -231,9 +231,9 @@ func TestAVoiceStateInAPrivateRoomStaysOutOfPeersWithoutAViewer(t *testing.T) {
 	w := vsOrigin(t)
 	log := recordRelays(w.s)
 	room, _ := w.s.roomSvc.LoadRoom(context.Background(), vsSecret)
-	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpHigh, RoomID: vsSecret}, false)
+	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpHigh, RoomID: vsSecret}, voice.StateChange{Reason: voice.Updated})
 	w.viewerOn("c.example", 90, 900)
-	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpHigh, RoomID: vsSecret}, true)
+	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpHigh, RoomID: vsSecret}, voice.StateChange{Reason: voice.Left})
 	settled(t, w.s, "b.example", "c.example")
 	if len(log.sent["b.example"]) != 0 || len(log.sent["c.example"]) != 1 {
 		t.Fatalf("sent %v", log.sent)
@@ -246,7 +246,7 @@ func TestAVoiceStateAlwaysReachesItsUsersHome(t *testing.T) {
 	w := vsOrigin(t)
 	log := recordRelays(w.s)
 	room, _ := w.s.roomSvc.LoadRoom(context.Background(), vsSecret)
-	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpMember, RoomID: vsSecret}, true)
+	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpMember, RoomID: vsSecret}, voice.StateChange{Reason: voice.Left})
 	settled(t, w.s, "b.example", "c.example")
 	if len(log.sent["b.example"]) != 1 || len(log.sent["c.example"]) != 0 {
 		t.Fatalf("sent %v", log.sent)
@@ -258,7 +258,7 @@ func TestAVoiceStateDoesNotReachAHomeOutsideTheSpace(t *testing.T) {
 	log := recordRelays(w.s)
 	w.users.byID[90] = shadowUser(90, 900, "d.example")
 	room, _ := w.s.roomSvc.LoadRoom(context.Background(), vsSecret)
-	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: 90, RoomID: vsSecret}, true)
+	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: 90, RoomID: vsSecret}, voice.StateChange{Reason: voice.Left})
 	settled(t, w.s, "b.example", "c.example", "d.example")
 	if len(log.sent) != 0 {
 		t.Fatalf("sent %v", log.sent)
@@ -497,7 +497,11 @@ func (msgRooms) SetMentionCountBaseline(context.Context, int64, int64, int64) er
 
 type msgFedRepo struct {
 	*mirrorFedRepo
-	mapped map[int64]*MessageMapping
+	mapped       map[int64]*MessageMapping
+	messageWrite sync.Mutex
+	deletionMu   sync.RWMutex
+	deletions    map[messageKey]bool
+	deletionErr  error
 }
 
 func (r *msgFedRepo) GetMessageByOrigin(_ context.Context, _ string, originID int64) (*MessageMapping, error) {
@@ -1278,5 +1282,25 @@ func TestEncryptedMirrorTakesABotsAnswer(t *testing.T) {
 	m, ev = answer(t, false)
 	if _, err := m.s.messageFromEvent(ctx, "a.example", m.sc, ev); !errors.Is(err, messages.ErrInvalidInput) {
 		t.Errorf("a person's: %v", err)
+	}
+}
+
+func TestMoveArrivalNamesTheSourceOnlyToPeersWithViewers(t *testing.T) {
+	w := vsOrigin(t)
+	log := recordRelays(w.s)
+	w.viewerOn("c.example", 90, 900)
+	st := &voice.State{UserID: rpHigh, RoomID: vsLounge}
+	w.s.AfterVoiceStateChanged(t.Context(), hostedLounge(w), st, voice.StateChange{Reason: voice.Moved, PreviousRoomID: vsSecret})
+	settled(t, w.s, "b.example", "c.example")
+	if len(log.sent["b.example"]) != 1 || len(log.sent["c.example"]) != 1 {
+		t.Fatalf("sent %v", log.sent)
+	}
+	blind := log.sent["b.example"][0].(VoiceStateEvent)
+	sighted := log.sent["c.example"][0].(VoiceStateEvent)
+	if blind.Reason != voice.Joined || blind.PreviousRoom != nil || blind.Left {
+		t.Errorf("private source leaked: %+v", blind)
+	}
+	if sighted.Reason != voice.Moved || sighted.PreviousRoom == nil || sighted.PreviousRoom.OriginRoomID != id.Format(vsSecret) || sighted.Left {
+		t.Errorf("missing permitted source: %+v", sighted)
 	}
 }

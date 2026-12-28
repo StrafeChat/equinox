@@ -314,7 +314,7 @@ func (s *Service) Exchange(ctx context.Context, clientID int64, clientSecret, ra
 			return nil, ErrInvalidGrant
 		}
 	}
-	return s.issue(ctx, code.UserID, app.ID, code.Scopes)
+	return s.issue(ctx, code.UserID, app.ID, code.Scopes, "")
 }
 
 // validPKCEString is RFC 7636's grammar for both the verifier and an S256 challenge:
@@ -340,37 +340,63 @@ func (s *Service) Refresh(ctx context.Context, clientID int64, clientSecret, raw
 	if err != nil {
 		return nil, err
 	}
-	oldHash, row, err := s.repo.FindByRefresh(ctx, hashToken(rawRefresh))
+	refreshHash := hashToken(rawRefresh)
+	if refreshHash == "" {
+		return nil, ErrInvalidGrant
+	}
+	oldHash, row, err := s.repo.FindByRefresh(ctx, refreshHash)
 	if err != nil {
 		return nil, err
 	}
-	if row == nil || row.ApplicationID != app.ID {
+	if row == nil || oldHash == "" || row.ApplicationID != app.ID || row.RefreshHash != refreshHash ||
+		!time.Now().Before(row.CreatedAt.Add(RefreshTTL)) {
 		return nil, ErrInvalidGrant
 	}
-	_ = s.repo.DeleteToken(ctx, oldHash)
-	return s.issue(ctx, row.UserID, app.ID, row.Scopes)
+	return s.issue(ctx, row.UserID, app.ID, row.Scopes, oldHash)
 }
 
 // issue mints an access+refresh pair and records the grant. One live pair per (user,
 // app): the pair a previous authorisation issued is invalidated, so "revoke" in the
 // user's Authorized Apps always means the whole application, never just its newest token.
-func (s *Service) issue(ctx context.Context, userID, appID int64, scopes []string) (*TokenResult, error) {
-	prev, _ := s.repo.GrantTokenHash(ctx, userID, appID)
+func (s *Service) issue(ctx context.Context, userID, appID int64, scopes []string, replacing string) (*TokenResult, error) {
 	access, accessHash := newToken()
 	refresh, refreshHash := newToken()
-	exp := time.Now().UTC().Add(AccessTTL)
+	now := time.Now().UTC()
+	// Persist the pair first. Its secret is not returned, nor its access token
+	// accepted, until the grant points at it. Index rows expire even if a
+	// process stops here or the outcome of the grant write is unknown.
 	if err := s.repo.SaveToken(ctx, accessHash, tokenRow{
-		UserID: userID, ApplicationID: appID, Scopes: scopes, RefreshHash: refreshHash, ExpiresAt: exp,
+		UserID: userID, ApplicationID: appID, Scopes: scopes, RefreshHash: refreshHash,
+		ExpiresAt: now.Add(AccessTTL), CreatedAt: now,
 	}); err != nil {
 		return nil, err
 	}
-	if err := s.repo.SaveGrant(ctx, userID, appID, scopes, accessHash, time.Now().UTC()); err != nil {
-		return nil, err
+	for {
+		prev := replacing
+		if prev == "" {
+			// A fresh consent can replace any existing grant. Refresh, on the
+			// other hand, must never replace a different or revoked grant.
+			var err error
+			prev, err = s.repo.GrantTokenHash(ctx, userID, appID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		applied, err := s.repo.SwapGrant(ctx, userID, appID, prev, accessHash, scopes, now)
+		if err != nil {
+			return nil, err
+		}
+		if applied {
+			if prev != "" {
+				_ = s.repo.DeleteToken(ctx, prev) // no longer authoritative
+			}
+			return &TokenResult{AccessToken: access, RefreshToken: refresh, Scopes: scopes, ExpiresIn: int(AccessTTL.Seconds())}, nil
+		}
+		if replacing != "" {
+			_ = s.repo.DeleteToken(ctx, accessHash)
+			return nil, ErrInvalidGrant
+		}
 	}
-	if prev != "" && prev != accessHash {
-		_ = s.repo.DeleteToken(ctx, prev)
-	}
-	return &TokenResult{AccessToken: access, RefreshToken: refresh, Scopes: scopes, ExpiresIn: int(AccessTTL.Seconds())}, nil
 }
 
 // Revoke is RFC 7009: the client hands back an access or refresh token it holds and the
@@ -398,13 +424,12 @@ func (s *Service) Revoke(ctx context.Context, clientID int64, clientSecret, rawT
 	if row.ApplicationID != app.ID {
 		return nil
 	}
-	if err := s.repo.DeleteToken(ctx, tokenHash); err != nil {
+	// Never revoke a newer authorization just because the older index row
+	// still exists. Removal of the pointer invalidates both credentials.
+	if _, err := s.repo.SwapGrant(ctx, row.UserID, app.ID, tokenHash, "", nil, time.Time{}); err != nil {
 		return err
 	}
-	if cur, _ := s.repo.GrantTokenHash(ctx, row.UserID, app.ID); cur == tokenHash {
-		_, _ = s.repo.RevokeGrant(ctx, row.UserID, app.ID)
-	}
-	return nil
+	return s.repo.DeleteToken(ctx, tokenHash)
 }
 
 // TokenInfo describes a live access token: for GET /oauth2/@me.
@@ -420,11 +445,11 @@ func (s *Service) Introspect(ctx context.Context, rawToken string) (*TokenInfo, 
 	if h == "" {
 		return nil, ErrInvalidGrant
 	}
-	row, err := s.repo.ResolveToken(ctx, h)
+	row, err := s.activeToken(ctx, h)
 	if err != nil {
 		return nil, err
 	}
-	if row == nil || time.Now().UTC().After(row.ExpiresAt) {
+	if row == nil {
 		return nil, ErrInvalidGrant
 	}
 	app, err := s.apps.GetByID(ctx, row.ApplicationID)
@@ -456,12 +481,9 @@ func (s *Service) resolveTokenRow(ctx context.Context, rawToken string) (*auth.U
 	if h == "" {
 		return nil, nil, nil
 	}
-	row, err := s.repo.ResolveToken(ctx, h)
+	row, err := s.activeToken(ctx, h)
 	if err != nil || row == nil {
 		return nil, nil, err
-	}
-	if time.Now().UTC().After(row.ExpiresAt) {
-		return nil, nil, nil
 	}
 	if s.bans != nil {
 		if banned, _, err := s.bans.BanReason(ctx, row.UserID); err != nil || banned {
@@ -483,6 +505,20 @@ func (s *Service) resolveTokenRow(ctx context.Context, rawToken string) (*auth.U
 		return nil, nil, nil
 	}
 	return u, row, nil
+}
+
+// A token row is only an index. Old or partially issued pairs must stop
+// authorizing access even if a best-effort index cleanup was interrupted.
+func (s *Service) activeToken(ctx context.Context, hash string) (*tokenRow, error) {
+	row, err := s.repo.ResolveToken(ctx, hash)
+	if err != nil || row == nil || !time.Now().Before(row.ExpiresAt) {
+		return nil, err
+	}
+	current, err := s.repo.GrantTokenHash(ctx, row.UserID, row.ApplicationID)
+	if err != nil || current != hash {
+		return nil, err
+	}
+	return row, nil
 }
 
 // PurgeUser revokes every grant a deleted account gave (each grant's live access token and
@@ -530,14 +566,21 @@ func (s *Service) ListGrants(ctx context.Context, userID int64) ([]GrantView, er
 }
 
 func (s *Service) RevokeGrant(ctx context.Context, userID, appID int64) error {
-	tokenHash, err := s.repo.RevokeGrant(ctx, userID, appID)
-	if err != nil {
-		return err
+	for {
+		current, err := s.repo.GrantTokenHash(ctx, userID, appID)
+		if err != nil || current == "" {
+			return err
+		}
+		applied, err := s.repo.SwapGrant(ctx, userID, appID, current, "", nil, time.Time{})
+		if err != nil {
+			return err
+		}
+		if applied {
+			return s.repo.DeleteToken(ctx, current)
+		}
+		// A refresh won first; the account owner is revoking the grant,
+		// not just the obsolete pair. Retry against the new live pair.
 	}
-	if tokenHash != "" {
-		_ = s.repo.DeleteToken(ctx, tokenHash)
-	}
-	return nil
 }
 
 // AddSpaceMember is the `spaces.join` scope in action: the caller (a bot with Create

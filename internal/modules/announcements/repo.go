@@ -16,6 +16,7 @@ type Follower struct {
 	SourceRoomID  int64     `db:"source_room_id"`
 	Domain        string    `db:"domain"`
 	WebhookID     int64     `db:"webhook_id"`
+	ActorID       int64     `db:"actor_id"` // The follower as known on the source instance; zero on legacy rows.
 	TargetRoomID  int64     `db:"target_room_id"`
 	TargetSpaceID int64     `db:"target_space_id"`
 	CreatedAt     time.Time `db:"created_at"`
@@ -40,6 +41,7 @@ type Repository interface {
 	AddFollower(ctx context.Context, f *Follower) error
 	RemoveFollower(ctx context.Context, sourceRoomID int64, domain string, webhookID int64) error
 	ListFollowers(ctx context.Context, sourceRoomID int64) ([]Follower, error)
+	ListPeerFollowers(ctx context.Context, sourceRoomID int64, domain string) ([]Follower, error)
 	DeleteFollowers(ctx context.Context, sourceRoomID int64) error
 	PutCopy(ctx context.Context, c *CopyRow) error
 	ListCopies(ctx context.Context, source string) ([]CopyRow, error)
@@ -55,8 +57,8 @@ func (r *repo) AddFollower(ctx context.Context, f *Follower) error {
 	if f.CreatedAt.IsZero() {
 		f.CreatedAt = time.Now().UTC()
 	}
-	return r.session.Query(`INSERT INTO announcement_followers (source_room_id, domain, webhook_id, target_room_id, target_space_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`, nil).
-		WithContext(ctx).Bind(f.SourceRoomID, f.Domain, f.WebhookID, f.TargetRoomID, f.TargetSpaceID, f.CreatedAt).ExecRelease()
+	return r.session.Query(`INSERT INTO announcement_followers (source_room_id, domain, webhook_id, target_room_id, target_space_id, actor_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, nil).
+		WithContext(ctx).Bind(f.SourceRoomID, f.Domain, f.WebhookID, f.TargetRoomID, f.TargetSpaceID, f.ActorID, f.CreatedAt).ExecRelease()
 }
 
 func (r *repo) RemoveFollower(ctx context.Context, sourceRoomID int64, domain string, webhookID int64) error {
@@ -64,9 +66,18 @@ func (r *repo) RemoveFollower(ctx context.Context, sourceRoomID int64, domain st
 		WithContext(ctx).Bind(sourceRoomID, domain, webhookID).ExecRelease()
 }
 
+const selectFollowers = `SELECT source_room_id, domain, webhook_id, target_room_id, target_space_id, actor_id, created_at FROM announcement_followers WHERE source_room_id = ?`
+
+func (r *repo) ListPeerFollowers(ctx context.Context, sourceRoomID int64, domain string) ([]Follower, error) {
+	var out []Follower
+	err := r.session.Query(selectFollowers+" AND domain = ?", nil).
+		WithContext(ctx).Bind(sourceRoomID, domain).SelectRelease(&out)
+	return out, err
+}
+
 func (r *repo) ListFollowers(ctx context.Context, sourceRoomID int64) ([]Follower, error) {
 	var out []Follower
-	err := r.session.Query(`SELECT source_room_id, domain, webhook_id, target_room_id, target_space_id, created_at FROM announcement_followers WHERE source_room_id = ?`, nil).
+	err := r.session.Query(selectFollowers, nil).
 		WithContext(ctx).Bind(sourceRoomID).SelectRelease(&out)
 	return out, err
 }

@@ -45,12 +45,13 @@ type SpaceEventWire struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// SpaceEventEvent: POST /spaces/events - the origin reports an event. A delete carries only
-// its id, and also means "not yours to see any more".
+// SpaceEventEvent: POST /spaces/events - a removal carries no private event
+// contents. Older mirrors ignore the extra ordering fields and still delete.
 type SpaceEventEvent struct {
-	Space  SpaceRef       `json:"space"`
-	Action string         `json:"action"` // upsert | delete
-	Event  SpaceEventWire `json:"event"`
+	Space    SpaceRef       `json:"space"`
+	Action   string         `json:"action"` // upsert | delete
+	Event    SpaceEventWire `json:"event"`
+	Terminal bool           `json:"terminal,omitempty"` // true only for a permanent origin deletion
 }
 
 type manageEvent struct {
@@ -97,7 +98,7 @@ func (s *Service) AfterSpaceEventChanged(ctx context.Context, e *spaces.SpaceEve
 	if len(all) == 0 {
 		return
 	}
-	gone := SpaceEventEvent{Space: s.spaceRef(ctx, e.SpaceID), Action: "delete", Event: SpaceEventWire{ID: id.Format(e.ID)}}
+	gone := SpaceEventEvent{Space: s.spaceRef(ctx, e.SpaceID), Action: "delete", Terminal: deleted, Event: SpaceEventWire{ID: id.Format(e.ID), UpdatedAt: e.UpdatedAt}}
 	if deleted {
 		// To everyone: an instance may hold it from before it lost its last viewer.
 		s.fanOut(ctx, all, http.MethodPost, "/spaces/events", gone)
@@ -235,25 +236,29 @@ func (s *Service) eventFromWire(ctx context.Context, origin string, spaceID int6
 	return e, nil
 }
 
-func (s *Service) applyEvent(ctx context.Context, origin string, spaceID int64, w SpaceEventWire) (*spaces.SpaceEvent, error) {
+func (s *Service) applyEvent(ctx context.Context, origin string, spaceID int64, w SpaceEventWire, asked time.Time) (*spaces.SpaceEvent, error) {
 	e, err := s.eventFromWire(ctx, origin, spaceID, w)
 	if err != nil {
 		return nil, err
 	}
-	return e, s.spaceSvc.ApplyMirrorEvent(ctx, e)
+	ok, err := s.spaceSvc.ApplyMirrorEventAt(ctx, e, asked)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return e, nil
 }
 
 func (s *Service) applySpaceEvent(ctx context.Context, m *SpaceMapping, body SpaceEventEvent) error {
 	switch body.Action {
 	case "upsert":
-		_, err := s.applyEvent(ctx, m.OriginDomain, m.SpaceID, body.Event)
+		_, err := s.applyEvent(ctx, m.OriginDomain, m.SpaceID, body.Event, time.Time{})
 		return err
 	case "delete":
 		eid, err := id.Parse(body.Event.ID)
 		if err != nil {
 			return ErrInvalidFID
 		}
-		return s.spaceSvc.DropMirrorEvent(ctx, m.SpaceID, eid)
+		return s.spaceSvc.WithdrawMirrorEvent(ctx, m.SpaceID, eid, body.Event.UpdatedAt, body.Terminal)
 	}
 	return errUnknownAction
 }
@@ -273,8 +278,8 @@ func eventBefore(endA time.Time, repeatA string, endB time.Time, repeatB string,
 }
 
 // applySnapshotEvents brings a mirror's events in line with a snapshot. What the snapshot does
-// not have goes, if it was already here before asked (zero: nothing goes): dropping an event
-// drops the answers and reminders of this instance's people with it.
+// not have is hidden if it was already here before asked (zero: nothing goes).
+// Omission is not proof of deletion. Local answers stay hidden with the event.
 func (s *Service) applySnapshotEvents(ctx context.Context, origin string, spaceID int64, snap *SpaceSnapshot, asked time.Time) {
 	report := func(err error) {
 		if err != nil {
@@ -295,7 +300,7 @@ func (s *Service) applySnapshotEvents(ctx context.Context, origin string, spaceI
 	have := map[string]bool{}
 	for _, w := range events {
 		have[w.ID] = true
-		_, err := s.applyEvent(ctx, origin, spaceID, w)
+		_, err := s.applyEvent(ctx, origin, spaceID, w, asked)
 		report(err)
 	}
 	if asked.IsZero() || truncated || !snap.EventsComplete {
@@ -305,7 +310,7 @@ func (s *Service) applySnapshotEvents(ctx context.Context, origin string, spaceI
 	report(err)
 	for i := range list {
 		if !have[id.Format(list[i].ID)] && list[i].UpdatedAt.Before(asked.Add(-time.Minute)) {
-			report(s.spaceSvc.DropMirrorEvent(ctx, spaceID, list[i].ID))
+			report(s.spaceSvc.PruneMirrorEvent(ctx, spaceID, list[i].ID, list[i].UpdatedAt))
 		}
 	}
 }
@@ -335,10 +340,13 @@ func (s *Service) changeEvent(ctx context.Context, origin string, spaceID int64,
 	if err := s.askEvent(ctx, origin, spaceID, user, op, eventID, p, &w); err != nil {
 		return nil, err
 	}
-	e, err := s.applyEvent(ctx, origin, spaceID, w)
+	e, err := s.applyEvent(ctx, origin, spaceID, w, time.Time{})
 	if err != nil {
 		logger.Err("federation", err, map[string]any{"peer": origin, "space_id": spaceID, "op": op})
 		return nil, spaces.ErrOriginUnavailable
+	}
+	if e == nil {
+		return nil, spaces.ErrEventNotFound
 	}
 	return e, nil
 }
@@ -363,7 +371,7 @@ func (s *Service) RemoteDeleteEvent(ctx context.Context, origin string, spaceID 
 	if err := s.askEvent(ctx, origin, spaceID, user, "event.delete", eventID, manageEvent{}, nil); err != nil {
 		return err
 	}
-	return s.spaceSvc.DropMirrorEvent(ctx, spaceID, eventID)
+	return s.spaceSvc.WithdrawMirrorEvent(ctx, spaceID, eventID, time.Time{}, true)
 }
 
 func (s *Service) RemoteEventPeople(ctx context.Context, origin string, spaceID int64, user *auth.User, eventID int64, status, after string) ([]*auth.User, string, error) {

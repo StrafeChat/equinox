@@ -18,6 +18,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/spacelayout"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/modules/users"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 )
 
 // relationshipResolver adapts federation's handle lookup to the relationships handler,
@@ -75,6 +76,9 @@ func SetupUsersRoutes(d Deps) {
 
 	roomsRepo := rooms.NewRepository(d.Scylla, rooms.WithMessagePreviewRecovery(d.Config.Stargate.RoomPreviewRecovery))
 	usersHandler := users.NewHandler(userRepo, roomsRepo, d.Redis, d.Config)
+	imageIndex := profilemedia.Manifest{DB: d.Scylla}
+	usersHandler.SetImageIndex(imageIndex)
+	profilemedia.Store{Config: d.Config.Nebula, Index: imageIndex}.StartRetries(context.Background(), imageIndex)
 	if d.Federation != nil {
 		usersHandler.SetFederator(d.Federation)
 	}

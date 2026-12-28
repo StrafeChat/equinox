@@ -124,7 +124,11 @@ Go identifiers, error strings, docs:
   reproduces the failure against a reversed read.
 - **Federation hooks**: services that touch cross-instance state implement a small
   `Federator` interface (`AfterMessageCreated`, etc.) — calls are best-effort and must
-  never block or fail the local request.
+  never block or fail the local request. Received message deletes leave permanent, content-free
+  markers keyed by federated room identity, origin instance and origin message id (migration 090). Every
+  mirror path that stores message content, including a history/search/pin read, must respect
+  them. Apply the migration before updating API replicas. This does not reconcile a delete
+  the peer never received; the outgoing relay queue still has a seven-day retention period.
 - **Fiber gotcha**: `UnescapePath` is off (the default) — a route param that can contain
   non-ASCII (e.g. a unicode emoji) arrives at `c.Params()` still percent-encoded. Decode
   it explicitly with `url.PathUnescape` in the handler; don't flip the app-wide config.
@@ -521,3 +525,41 @@ The five default roles, each label named after its role: `needs-triage`, `needs-
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repository root, created when a term or decision is settled. See `docs/agents/domain.md`.
+
+### Mirrored space event removals
+
+An origin's permanent deletion wins over every upsert of that id. Moving an
+event out of view instead withdraws the description at its `updated_at`
+revision and preserves local RSVPs/reminders; a newer visible edition restores
+it. A legacy id-only delete cannot distinguish these cases, so the mirror
+waits for a snapshot requested after the removal before showing it again.
+An absent event is never listed and cannot send a reminder. Absence markers
+contain no event content and persist until the mirror is removed. Apply the
+additive migration 091 and upgrade all API workers together; old receivers
+cannot enforce these fences.
+
+### Disposable profile images
+
+Apply migration 093 and upgrade **all API and Stargate writers together** before
+accepting image updates. Older binaries rewrite untouched profile columns and
+cannot honor the cleanup fence. New local user/bot avatars and banners and
+origin-hosted space icons and banners get a fresh object under `profile-media/`,
+indexed by owner and slot before upload. A URL is not ownership: never backfill
+from existing URLs, attach a managed URL by PATCH or federation, or enumerate
+Nebula looking for candidates. An echoed current user URL is a no-op. Legacy
+files (including those shared before the upgrade) and URLs forwarded by mirrors
+are not collected on replacement. Account deletion retains its pre-upgrade cleanup
+of the last matching local legacy avatar/banner, not a scan of historical URLs.
+
+Only the actual predecessor displaced by a Scylla conditional update is retired.
+A rejected upload is removed; an uncertain write retains its file and manifest
+entry rather than breaking an active image. The final space-row deletion is conditional,
+so a failed earlier cascade step does not lock its images. The account-delete
+fence is set directly before its final identity batch, after authorization has
+already been revoked. If that batch's result is ambiguous, retry the deletion
+rather than re-opening a possibly deleted identity. The confirmed owner's
+manifest can then be drained. Explicit retirements are retried after Nebula errors.
+An interruption before retirement is recorded can leave a file in the owner's
+manifest until teardown. Deleting from Nebula invalidates the origin URL, not
+copies already downloaded, or responses cached by a browser or external CDN
+until its cache TTL expires.

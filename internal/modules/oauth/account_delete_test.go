@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,22 +16,29 @@ import (
 
 type memTokens struct {
 	Repository
+	mu      sync.Mutex
 	tokens  map[string]*tokenRow
 	grants  map[int64]map[int64]string // user -> app -> token hash
 	deleted []string
 }
 
 func (m *memTokens) ResolveToken(_ context.Context, h string) (*tokenRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.tokens[h], nil
 }
 
 func (m *memTokens) DeleteToken(_ context.Context, h string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.tokens, h)
 	m.deleted = append(m.deleted, h)
 	return nil
 }
 
 func (m *memTokens) ListGrants(_ context.Context, userID int64) ([]Grant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var out []Grant
 	for appID := range m.grants[userID] {
 		out = append(out, Grant{ApplicationID: appID})
@@ -38,10 +46,45 @@ func (m *memTokens) ListGrants(_ context.Context, userID int64) ([]Grant, error)
 	return out, nil
 }
 
-func (m *memTokens) RevokeGrant(_ context.Context, userID, appID int64) (string, error) {
-	h := m.grants[userID][appID]
-	delete(m.grants[userID], appID)
-	return h, nil
+func (m *memTokens) SaveToken(_ context.Context, h string, row tokenRow) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tokens[h] = &row
+	return nil
+}
+
+func (m *memTokens) FindByRefresh(_ context.Context, hash string) (string, *tokenRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, row := range m.tokens {
+		if row.RefreshHash == hash {
+			return k, row, nil
+		}
+	}
+	return "", nil, nil
+}
+
+func (m *memTokens) GrantTokenHash(_ context.Context, userID, appID int64) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.grants[userID][appID], nil
+}
+
+func (m *memTokens) SwapGrant(_ context.Context, userID, appID int64, expected, next string, _ []string, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.grants[userID][appID] != expected {
+		return false, nil
+	}
+	if next == "" {
+		delete(m.grants[userID], appID)
+	} else {
+		if m.grants[userID] == nil {
+			m.grants[userID] = make(map[int64]string)
+		}
+		m.grants[userID][appID] = next
+	}
+	return true, nil
 }
 
 type memApps struct {
@@ -63,7 +106,7 @@ func TestResolveTokenRefusesDeletedApplication(t *testing.T) {
 	ctx := context.Background()
 	raw := "0a0b0c0d"
 	h := hashToken(raw)
-	tokens := &memTokens{tokens: map[string]*tokenRow{
+	tokens := &memTokens{grants: map[int64]map[int64]string{7: {40: h}}, tokens: map[string]*tokenRow{
 		h: {UserID: 7, ApplicationID: 40, Scopes: []string{ScopeIdentify}, ExpiresAt: time.Now().Add(time.Hour)},
 	}}
 	apps := memApps{apps: map[int64]*applications.Application{40: {ID: 40, Name: "Helper"}}}

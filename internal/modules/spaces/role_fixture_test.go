@@ -26,11 +26,12 @@ var errListFailed = errors.New("scylla: list failed")
 // panics through the nil embedded interface - an unexpected call is a bug.
 type orderRepo struct {
 	Repository
-	mu      sync.Mutex
-	spaces  map[int64]*Space
-	roles   map[int64]map[int64]SpaceRole    // space -> role id -> role
-	members map[int64]map[int64]*SpaceMember // space -> user -> member
-	audits  []SpaceAuditEntry
+	roleMutex sync.Mutex // shared by all replica fixtures backed by this repository
+	mu        sync.Mutex
+	spaces    map[int64]*Space
+	roles     map[int64]map[int64]SpaceRole    // space -> role id -> role
+	members   map[int64]map[int64]*SpaceMember // space -> user -> member
+	audits    []SpaceAuditEntry
 	// What was written, in order: role ids through UpdateSpaceRole / InsertSpaceRole, and member
 	// role writes as "set:<user>", "add:<user>:<role>", "remove:<user>:<role>".
 	roleUpdates  []int64
@@ -68,6 +69,16 @@ func (r *orderRepo) GetByID(_ context.Context, spaceID int64) (*Space, error) {
 	}
 	cp := *sp
 	return &cp, nil
+}
+
+func (r *orderRepo) BeginRoleWrite(ctx context.Context, spaceID int64) (context.Context, []SpaceRole, func(), error) {
+	r.roleMutex.Lock()
+	roles, err := r.ListSpaceRoles(ctx, spaceID)
+	if err != nil {
+		r.roleMutex.Unlock()
+		return nil, nil, nil, err
+	}
+	return ctx, roles, r.roleMutex.Unlock, nil
 }
 
 // ListSpaceRoles answers in id order, the table's clustering order.
@@ -108,9 +119,6 @@ func (r *orderRepo) InsertSpaceRole(_ context.Context, role *SpaceRole) error {
 	return nil
 }
 
-// UpdateSpaceRole writes the columns the real UPDATE does - and, like it, writes a row that is
-// not there (without bot_id or created_at), which is what a position written back onto a
-// deleted role would do.
 func (r *orderRepo) UpdateSpaceRole(_ context.Context, role *SpaceRole) error {
 	r.pause()
 	if r.onUpdate != nil {
@@ -122,10 +130,10 @@ func (r *orderRepo) UpdateSpaceRole(_ context.Context, role *SpaceRole) error {
 	if r.failUpdateAt != 0 && r.updateCalls == r.failUpdateAt {
 		return errUpdateFailed
 	}
-	if r.roles[role.SpaceID] == nil {
-		r.roles[role.SpaceID] = map[int64]SpaceRole{}
+	cur, exists := r.roles[role.SpaceID][role.ID]
+	if !exists {
+		return ErrRoleNotFound
 	}
-	cur := r.roles[role.SpaceID][role.ID]
 	cur.SpaceID, cur.ID = role.SpaceID, role.ID
 	cur.Name, cur.Permissions, cur.Position = role.Name, role.Permissions, role.Position
 	cur.Color, cur.Hoist, cur.Mentionable, cur.UpdatedAt = role.Color, role.Hoist, role.Mentionable, role.UpdatedAt

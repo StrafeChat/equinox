@@ -546,6 +546,9 @@ func (s *Service) purgeAccount(ctx context.Context, actorID int64, u *auth.User,
 	if err := s.mod.Users.DeleteAccount(ctx, u); err != nil {
 		return &DeletionStageError{Stage: "identity", Err: err}
 	}
+	if s.del.DeleteProfileImages != nil {
+		s.del.DeleteProfileImages(ctx, u)
+	}
 	if err := s.mod.Sessions.DeleteAllForUser(ctx, u.ID); err != nil {
 		warn("sessions_delete", err)
 	}
@@ -667,9 +670,6 @@ func (s *Service) purgeAccountData(ctx context.Context, actorID int64, u *auth.U
 		}
 	}
 	s.closeReportsAbout(ctx, actorID, u.ID, warn)
-	if s.del.DeleteProfileImages != nil {
-		s.del.DeleteProfileImages(ctx, u)
-	}
 }
 
 // closeReportsAbout resolves every open report about a deleted account (resolution

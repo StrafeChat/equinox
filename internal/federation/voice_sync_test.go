@@ -265,7 +265,7 @@ func TestVoiceRelayReachesTheInstanceThatAsked(t *testing.T) {
 	log := recordRelays(w.s)
 	ctx, capture := WithRelayCapture(context.Background(), "b.example")
 	st := &voice.State{UserID: rpMember, RoomID: vsLounge, SessionID: "s1"}
-	w.s.AfterVoiceStateChanged(ctx, hostedLounge(w), st, true)
+	w.s.AfterVoiceStateChanged(ctx, hostedLounge(w), st, voice.StateChange{Reason: voice.Left})
 	log.wait(t, 2)
 	if len(log.sent["b.example"]) != 1 || len(log.sent["c.example"]) != 1 {
 		t.Errorf("sent %v", log.sent)
@@ -322,7 +322,7 @@ func TestMoveNamesTheRoomInTheOriginsIDs(t *testing.T) {
 func TestPlainChangeNamesNoDestination(t *testing.T) {
 	w := vsOrigin(t)
 	log := recordRelays(w.s)
-	w.s.AfterVoiceStateChanged(context.Background(), hostedLounge(w), &voice.State{UserID: rpMember, RoomID: vsLounge}, true)
+	w.s.AfterVoiceStateChanged(context.Background(), hostedLounge(w), &voice.State{UserID: rpMember, RoomID: vsLounge}, voice.StateChange{Reason: voice.Left})
 	log.wait(t, 2)
 	ev := log.sent["b.example"][0].(VoiceStateEvent)
 	if ev.MovedTo != nil {
