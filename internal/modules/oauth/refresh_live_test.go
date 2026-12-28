@@ -94,6 +94,36 @@ func TestLiveRefreshRotation(t *testing.T) {
 	if current, err := r.GrantTokenHash(ctx, 7, 42); err != nil || current != hashToken(next.AccessToken) {
 		t.Fatalf("wrong grant after rotation: %v", err)
 	}
+	// Verify the storage contract with two conditional replacements of the
+	// same grant. The test only uses opaque synthetic hashes in a scratch DB.
+	type claim struct {
+		hash    string
+		applied bool
+		err     error
+	}
+	out := make(chan claim, 2)
+	for _, h := range []string{"new-version-a", "new-version-b"} {
+		go func() {
+			ok, err := r.SwapGrant(ctx, 7, 42, hashToken(next.AccessToken), h, []string{ScopeIdentify}, time.Now())
+			out <- claim{h, ok, err}
+		}()
+	}
+	var winner string
+	for range 2 {
+		res := <-out
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		if res.applied {
+			if winner != "" {
+				t.Fatal("two conditional swaps succeeded")
+			}
+			winner = res.hash
+		}
+	}
+	if current, err := r.GrantTokenHash(ctx, 7, 42); err != nil || winner == "" || current != winner {
+		t.Fatalf("wrong grant after conditional swap: %v", err)
+	}
 	if err := s.RevokeGrant(ctx, 7, 42); err != nil {
 		t.Fatal(err)
 	}
