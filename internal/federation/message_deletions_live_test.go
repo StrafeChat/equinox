@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/config"
+	"github.com/StrafeChat/equinox/internal/modules/messages"
 	"github.com/gocql/gocql"
+	"github.com/gofiber/fiber/v3"
 	"github.com/scylladb/gocqlx/v3"
 )
 
@@ -70,6 +73,14 @@ func TestLiveMessageDeletionSurvivesWriterAndFencesOtherClient(t *testing.T) {
 	for _, stmt := range []string{
 		"CREATE TABLE cluster_leases (name text PRIMARY KEY, owner_token text, generation bigint, lease_expires_at timestamp, updated_at timestamp)",
 		string(migration),
+		`CREATE TABLE messages (
+			room_id bigint, id bigint, sender_id bigint, sender_device_id bigint, ciphertext text,
+			plaintext text, reply_to_id bigint, mentions set<bigint>, mention_everyone boolean,
+			mention_roles set<bigint>, system_type text, system_payload text, attachments text,
+			embeds text, created_at timestamp, updated_at timestamp, deleted_at timestamp,
+			pinned_at timestamp, pinned_by bigint, thread_id bigint, webhook_id bigint, masquerade text,
+			flags int, reference text, snapshot text, interaction text, components text,
+			PRIMARY KEY (room_id, id)) WITH CLUSTERING ORDER BY (id DESC)`,
 		"CREATE TABLE federated_messages (room_id bigint, message_id bigint, origin_domain text, origin_message_id bigint, PRIMARY KEY (room_id, message_id))",
 		"CREATE TABLE federated_messages_by_origin (origin_domain text, origin_message_id bigint, room_id bigint, message_id bigint, PRIMARY KEY (origin_domain, origin_message_id))",
 	} {
@@ -124,5 +135,35 @@ func TestLiveMessageDeletionSurvivesWriterAndFencesOtherClient(t *testing.T) {
 	}
 	if got, err := a.GetMessageMapping(ctx, want.RoomID, want.MessageID); err != nil || got == nil || *got != *want {
 		t.Fatalf("forward mapping: %+v, %v", got, err)
+	}
+
+	// Run both delivery orders through independent service and storage clients,
+	// then inspect the actual message row (not just the deletion ledger).
+	copyService := func(db gocqlx.Session) *mirrorMsgs {
+		m := msgMirror(t, fiber.New())
+		m.s.repo = &repo{session: db}
+		m.s.msgRepo = messages.NewRepository(db)
+		m.s.msgSvc = messages.NewService(m.s.msgRepo, m.s.roomRepo, m.s.users, nil, &config.Config{}, m.s.spaceSvc)
+		return m
+	}
+	cache, del := copyService(writer), copyService(reader)
+	for i, seeded := range []bool{false, true} {
+		key := messageKey{cache.sc.room.ID, cache.sc.mapping.OriginDomain, int64(8100 + i)}
+		msg := &messages.Message{ID: key.originID, RoomID: key.roomID, SenderID: rpMemberB, Plaintext: "do not replay"}
+		if seeded {
+			if err := cache.s.storeHistory(ctx, cache.sc, msg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := del.s.deleteMessageCopy(ctx, del.sc, key); err != nil {
+			t.Fatal(err)
+		}
+		if err := cache.s.storeHistory(ctx, cache.sc, msg); !errors.Is(err, messages.ErrMessageNotFound) {
+			t.Fatalf("seeded=%t: late history returned %v", seeded, err)
+		}
+		stored, err := cache.s.msgRepo.GetByID(ctx, key.roomID, key.originID)
+		if err != nil || (!seeded && stored != nil) || (seeded && (stored == nil || stored.DeletedAt == nil || stored.DeletedAt.IsZero() || stored.Plaintext != "")) {
+			t.Fatalf("seeded=%t: persisted row %+v, %v", seeded, stored, err)
+		}
 	}
 }
