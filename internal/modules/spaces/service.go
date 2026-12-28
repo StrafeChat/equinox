@@ -69,7 +69,9 @@ type Service struct {
 	botCache botCache
 	// trust keeps what was approved and reported of each bot, bots what they ask for (bot_trust.go).
 	trust BotTrustStore
-	bots  BotDirectory
+	// timeouts is nil only in tests whose repository has none.
+	timeouts TimeoutStore
+	bots     BotDirectory
 	// now is time.Now; tests set it.
 	now func() time.Time
 	// memberRemoved: see SetMemberRemovedHook.
@@ -200,6 +202,7 @@ func NewService(repo Repository, roomRepo rooms.Repository, userRepo auth.UserRe
 	s.events, _ = repo.(EventStore)
 	s.commands, _ = repo.(CommandStore)
 	s.trust, _ = repo.(BotTrustStore)
+	s.timeouts, _ = repo.(TimeoutStore)
 	return s
 }
 
@@ -1067,11 +1070,20 @@ func (s *Service) KickMember(ctx context.Context, actorID, spaceID, targetUserID
 	return nil
 }
 
-// BanMember removes a member (if present) and blocks them from rejoining via invite until unbanned.
-func (s *Service) BanMember(ctx context.Context, actorID, spaceID, targetUserID int64, reason string) error {
+// BanMember removes a member (if present) and blocks them from rejoining via invite until
+// unbanned, or for d unless that is 0. Banning someone who is banned replaces the reason and
+// how long it lasts.
+func (s *Service) BanMember(ctx context.Context, actorID, spaceID, targetUserID int64, d time.Duration, reason string) error {
+	if d != 0 && (d < MinBan || d > MaxBan) {
+		return ErrInvalidBanDuration
+	}
+	reason = cleanReason(reason)
 	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
 		return err
 	} else if origin != "" {
+		if d != 0 {
+			return s.fed.RemoteTempBan(ctx, origin, spaceID, actor, targetUserID, d, reason)
+		}
 		return s.fed.RemoteModerate(ctx, origin, spaceID, actor, "ban", targetUserID, reason)
 	}
 	wasMember := true
@@ -1101,16 +1113,18 @@ func (s *Service) BanMember(ctx context.Context, actorID, spaceID, targetUserID 
 		}
 		wasMember = false
 	}
-	reason = strings.TrimSpace(reason)
-	if r := []rune(reason); len(r) > MaxBanReasonRunes {
-		reason = string(r[:MaxBanReasonRunes])
-	}
 	ban := &SpaceBan{
 		SpaceID:   spaceID,
 		UserID:    targetUserID,
 		Reason:    reason,
 		BannedBy:  actorID,
 		CreatedAt: time.Now().UTC(),
+	}
+	changes := map[string]change{}
+	if d != 0 {
+		until := ban.CreatedAt.Add(d).Truncate(time.Millisecond)
+		ban.ExpiresAt = &until
+		changes["until"] = change{New: until}
 	}
 	if err := s.repo.CreateBan(ctx, ban); err != nil {
 		return err
@@ -1123,7 +1137,7 @@ func (s *Service) BanMember(ctx context.Context, actorID, spaceID, targetUserID 
 		}
 		s.afterMemberRemoved(ctx, spaceID, targetUserID, "banned")
 	}
-	s.audit(ctx, spaceID, actorID, AuditMemberBanAdd, id.Format(targetUserID), nil, reason)
+	s.audit(ctx, spaceID, actorID, AuditMemberBanAdd, id.Format(targetUserID), changes, reason)
 	if wasMember {
 		s.announceLeave(ctx, spaceID, targetUserID, "banned")
 	}

@@ -88,7 +88,7 @@ func (s *Service) CheckCommandRoom(ctx context.Context, userID, roomID int64, pr
 		return nil, nil, err
 	}
 	if press {
-		return room, participants, nil
+		return room, participants, s.refuseTimedOut(ctx, userID, room)
 	}
 	if err := s.enforceVerificationLevel(ctx, userID, s.sendPolicy(ctx, userID, roomID, room)); err != nil {
 		return nil, nil, err

@@ -237,6 +237,8 @@ type SpaceBan struct {
 	Reason    string    `db:"reason" json:"reason,omitempty"`
 	BannedBy  int64     `db:"banned_by" json:"banned_by"`
 	CreatedAt time.Time `db:"created_at" json:"created_at"`
+	// ExpiresAt is when the ban lifts itself; nil for one that stays.
+	ExpiresAt *time.Time `db:"expires_at" json:"expires_at,omitempty"`
 
 	// The banned person's one appeal against this ban (service_appeals.go).
 	AppealText      string     `db:"appeal_text" json:"-"`

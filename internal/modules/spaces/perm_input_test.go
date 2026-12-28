@@ -64,8 +64,8 @@ func TestRoleWritesKeepHighBitsFromLegacyClients(t *testing.T) {
 	}
 
 	// Unknown bits in the string form never decode.
-	if err := json.Unmarshal([]byte(`{"permissions": "17179869184"}`), &body); !permissions.IsInputError(err) {
-		t.Errorf("1<<34 as a string decoded: %v", err)
+	if err := json.Unmarshal([]byte(`{"permissions": "34359738368"}`), &body); !permissions.IsInputError(err) {
+		t.Errorf("1<<35 as a string decoded: %v", err)
 	}
 }
 

@@ -111,6 +111,7 @@ func SetupFederationRoutes(d Deps) {
 	g.Post("/spaces/rooms", s2s, h.SpaceRooms)
 	g.Post("/spaces/emoji", s2s, h.SpaceEmoji)
 	g.Post("/spaces/events", s2s, h.SpaceEvents)
+	g.Post("/spaces/timeouts", s2s, h.SpaceTimeouts)
 	g.Post("/spaces/threads/members", s2s, h.SpaceThreadMembers)
 	g.Post("/spaces/commands", s2s, h.SpaceCommands)
 	g.Post("/spaces/delete", s2s, h.SpaceDelete)

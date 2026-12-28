@@ -56,6 +56,14 @@ const (
 // changes {"appeal": {"old": "open", "new": "accepted"}}.
 const AuditMemberBanAppealDeny = "member_ban_appeal_deny"
 
+// Timeouts (service_timeouts.go); the target is the member. Changes are {"until": {"old", "new"}}:
+// when it would have ended, if there was one, and when it does. A ban that lifts itself has
+// {"until": {"new"}} too. Nothing is logged when either runs out.
+const (
+	AuditMemberTimeout    = "member_timeout"
+	AuditMemberTimeoutEnd = "member_timeout_end"
+)
+
 // Moderator notes (service_notes.go); the target is the person the note is on. The text is
 // never logged: the audit log is read by people the notes are not for.
 const (
@@ -116,6 +124,8 @@ var userTargetActions = map[string]bool{
 	AuditMemberBanAdd:          true,
 	AuditMemberBanRemove:       true,
 	AuditMemberBanAppealDeny:   true,
+	AuditMemberTimeout:         true,
+	AuditMemberTimeoutEnd:      true,
 	AuditMemberNoteAdd:         true,
 	AuditMemberNoteDelete:      true,
 	AuditMemberRolesUpdate:     true,

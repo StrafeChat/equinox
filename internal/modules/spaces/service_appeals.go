@@ -40,6 +40,8 @@ var (
 type OwnBan struct {
 	Banned bool       `json:"banned"`
 	Since  *time.Time `json:"since,omitempty"`
+	// Until is when it lifts itself; absent for a ban that stays.
+	Until *time.Time `json:"until,omitempty"`
 	// Appeal is "" (none sent yet), "open" or "denied".
 	Appeal   string     `json:"appeal,omitempty"`
 	AppealAt *time.Time `json:"appeal_at,omitempty"`
@@ -50,7 +52,7 @@ func ownBan(b *SpaceBan) *OwnBan {
 		return &OwnBan{}
 	}
 	since := b.CreatedAt
-	return &OwnBan{Banned: true, Since: &since, Appeal: b.AppealStatus, AppealAt: b.AppealAt}
+	return &OwnBan{Banned: true, Since: &since, Until: b.ExpiresAt, Appeal: b.AppealStatus, AppealAt: b.AppealAt}
 }
 
 // cleanBanAppeal trims an appeal and checks its length.
@@ -171,7 +173,7 @@ func (s *Service) AppealBan(ctx context.Context, userID, spaceID int64, text str
 		return nil, ErrAlreadyAppealed
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	ok, err := s.repo.OpenBanAppeal(ctx, spaceID, userID, text, now)
+	ok, err := s.repo.OpenBanAppeal(ctx, ban, text, now)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +202,14 @@ func (s *Service) DenyBanAppeal(ctx context.Context, actorID, spaceID, targetUse
 	if err := s.assertCanBan(ctx, actorID, spaceID); err != nil {
 		return err
 	}
-	ok, err := s.repo.DenyBanAppeal(ctx, spaceID, targetUserID, actorID, time.Now().UTC())
+	ban, err := s.repo.GetBan(ctx, spaceID, targetUserID)
+	if err != nil {
+		return err
+	}
+	if ban == nil {
+		return ErrNoOpenBanAppeal
+	}
+	ok, err := s.repo.DenyBanAppeal(ctx, ban, actorID, time.Now().UTC())
 	if err != nil {
 		return err
 	}

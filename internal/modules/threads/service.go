@@ -188,6 +188,21 @@ func (s *Service) viewerPerms(ctx context.Context, userID int64, room *rooms.Roo
 	return p, nil
 }
 
+// actorPerms is viewerPerms for changing a thread or who is in it, which its creator and its
+// members may do with no more than View Room: refused to someone who is timed out.
+func (s *Service) actorPerms(ctx context.Context, userID int64, room *rooms.Room) (int64, error) {
+	p, err := s.viewerPerms(ctx, userID, room)
+	if err != nil {
+		return 0, err
+	}
+	if out, err := s.spaces.IsTimedOut(ctx, *room.SpaceID, userID); err != nil {
+		return 0, err
+	} else if out {
+		return 0, ErrMissingPerm
+	}
+	return p, nil
+}
+
 func validName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if n := utf8.RuneCountInString(name); n == 0 || n > MaxThreadNameRunes {
@@ -368,7 +383,7 @@ func (s *Service) Update(ctx context.Context, actorID, threadID int64, in Update
 	if err := s.assertLocal(ctx, *room.SpaceID); err != nil {
 		return nil, err
 	}
-	p, err := s.viewerPerms(ctx, actorID, room)
+	p, err := s.actorPerms(ctx, actorID, room)
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +532,7 @@ func (s *Service) Delete(ctx context.Context, actorID, threadID int64) error {
 	if err := s.assertLocal(ctx, *room.SpaceID); err != nil {
 		return err
 	}
-	p, err := s.viewerPerms(ctx, actorID, room)
+	p, err := s.actorPerms(ctx, actorID, room)
 	if err != nil {
 		return err
 	}
@@ -579,7 +594,7 @@ func (s *Service) AddMember(ctx context.Context, actorID, threadID, targetID int
 	if err != nil {
 		return err
 	}
-	p, err := s.viewerPerms(ctx, actorID, room)
+	p, err := s.actorPerms(ctx, actorID, room)
 	if err != nil {
 		return err
 	}
@@ -615,7 +630,7 @@ func (s *Service) RemoveMember(ctx context.Context, actorID, threadID, targetID 
 	if err != nil {
 		return err
 	}
-	p, err := s.viewerPerms(ctx, actorID, room)
+	p, err := s.actorPerms(ctx, actorID, room)
 	if err != nil {
 		return err
 	}

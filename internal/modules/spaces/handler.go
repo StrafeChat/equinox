@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -101,6 +102,7 @@ func HTTPError(err error) (status int, message string, ok bool) {
 	case errors.Is(err, ErrFederationOff), errors.Is(err, ErrNotRemoteSpace), errors.Is(err, ErrInvalidBanAppeal),
 		errors.Is(err, ErrInvalidSpaceRef), errors.Is(err, ErrAppealUnsupported),
 		errors.Is(err, ErrInvalidMemberNote), errors.Is(err, ErrTooManyMemberNotes),
+		errors.Is(err, ErrInvalidTimeout), errors.Is(err, ErrInvalidBanDuration),
 		errors.Is(err, ErrEventTitle), errors.Is(err, ErrEventDescription), errors.Is(err, ErrEventTimes), errors.Is(err, ErrEventTimezone),
 		errors.Is(err, ErrEventRecurrence), errors.Is(err, ErrEventLocation), errors.Is(err, ErrEventCapacity),
 		errors.Is(err, ErrInvalidBotReport), errors.Is(err, ErrTooManyEvents), errors.Is(err, ErrInvalidRSVP):
@@ -111,7 +113,7 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusNotFound, "invite not found", true
 	case errors.Is(err, ErrNotOfficialSpace):
 		return http.StatusForbidden, err.Error(), true
-	case errors.Is(err, ErrVanityTaken), errors.Is(err, ErrAlreadyAppealed), errors.Is(err, ErrNoOpenBanAppeal), errors.Is(err, ErrNotBanned),
+	case errors.Is(err, ErrVanityTaken), errors.Is(err, ErrAlreadyAppealed), errors.Is(err, ErrNoOpenBanAppeal), errors.Is(err, ErrNotBanned), errors.Is(err, ErrNotTimedOut),
 		errors.Is(err, ErrEventFull), errors.Is(err, ErrEventOver):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, ErrInvalidVanityCode), errors.Is(err, ErrVanityReserved):
@@ -129,7 +131,7 @@ func HTTPError(err error) (status int, message string, ok bool) {
 	case errors.Is(err, ErrMemberProfileChanged):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, ErrNotMember), errors.Is(err, ErrMissingPerm), errors.Is(err, ErrRoleHierarchy),
-		errors.Is(err, ErrCannotModerateOwner), errors.Is(err, ErrNotSpaceOwner), errors.Is(err, ErrPermissionEscalation),
+		errors.Is(err, ErrCannotModerateOwner), errors.Is(err, ErrCannotTimeoutAdmin), errors.Is(err, ErrNotSpaceOwner), errors.Is(err, ErrPermissionEscalation),
 		errors.Is(err, ErrInsufficientSpacePermission), errors.Is(err, ErrBanned), errors.Is(err, ErrNotNoteAuthor), errors.Is(err, ErrBotRSVP),
 		errors.Is(err, ErrCannotChangeNickname), errors.Is(err, ErrCannotChangeOwnerNickname), errors.Is(err, ErrNotOwnProfile),
 		errors.Is(err, ErrCannotResetOwnerProfile):
@@ -234,6 +236,9 @@ func (h *Handler) spaceWithRoles(c fiber.Ctx, space *Space) fiber.Map {
 	m := spaceToJSON(space)
 	if roles, err := h.svc.SpaceRoles(c.Context(), space.ID); err == nil {
 		m["roles"] = RoleMaps(roles)
+	}
+	if user := auth.GetUser(c); user != nil {
+		h.svc.AttachOwnTimeout(c.Context(), m, space.ID, user.ID)
 	}
 	return m
 }
@@ -585,9 +590,11 @@ func (h *Handler) KickMember(c fiber.Ctx) error {
 
 type banMemberRequest struct {
 	Reason string `json:"reason,omitempty"`
+	// Duration is how many seconds the ban lasts; left out, it stays until somebody lifts it.
+	Duration *int64 `json:"duration,omitempty"`
 }
 
-// BanMember POST /spaces/:id/bans/:userId. Body: { "reason": "..." } (optional).
+// BanMember POST /spaces/:id/bans/:userId. Body (optional): { "reason": "...", "duration": seconds }.
 func (h *Handler) BanMember(c fiber.Ctx) error {
 	user := auth.GetUser(c)
 	if user == nil {
@@ -607,7 +614,14 @@ func (h *Handler) BanMember(c fiber.Ctx) error {
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
 		}
 	}
-	if err := h.svc.BanMember(c.Context(), user.ID, spaceID, targetUserID, body.Reason); err != nil {
+	var lasts time.Duration
+	if body.Duration != nil {
+		// 0 is not "for good": whoever sent it meant a ban that ends.
+		if lasts = Seconds(*body.Duration); lasts == 0 {
+			lasts = -1
+		}
+	}
+	if err := h.svc.BanMember(c.Context(), user.ID, spaceID, targetUserID, lasts, body.Reason); err != nil {
 		return spaceError(c, err, map[string]any{"space_id": spaceID})
 	}
 	return c.SendStatus(http.StatusNoContent)
@@ -654,6 +668,9 @@ func (h *Handler) ListBans(c fiber.Ctx) error {
 			"reason":     bans[i].Reason,
 			"banned_by":  id.Format(bans[i].BannedBy),
 			"created_at": bans[i].CreatedAt,
+		}
+		if bans[i].ExpiresAt != nil {
+			m["expires_at"] = bans[i].ExpiresAt
 		}
 		if u := users[bans[i].UserID]; u != nil {
 			m["user"] = userSummary(u)

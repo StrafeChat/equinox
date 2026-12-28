@@ -327,6 +327,16 @@ func (s *Service) applyRelay(ctx context.Context, origin string, ev RelayEvent) 
 			return err
 		}
 		return s.applySpaceEvent(ctx, m, b)
+	case "/spaces/timeouts":
+		var b SpaceTimeoutEvent
+		if err := json.Unmarshal(ev.Body, &b); err != nil {
+			return err
+		}
+		m, err := s.mirrorOf(ctx, origin, b.Space)
+		if err != nil {
+			return err
+		}
+		return s.applySpaceTimeout(ctx, m, b)
 	case "/spaces/threads/members":
 		var b SpaceThreadMembersEvent
 		if err := json.Unmarshal(ev.Body, &b); err != nil {
@@ -686,6 +696,8 @@ type manageBan struct {
 	Reason    string    `json:"reason,omitempty"`
 	BannedBy  *Profile  `json:"banned_by,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+	// ExpiresAt is when it lifts itself; absent for a ban that stays.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	// The banned person's appeal, if they sent one.
 	Appeal *manageBanAppeal `json:"appeal,omitempty"`
 }
@@ -986,7 +998,7 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		case "member.kick":
 			return nil, svc.KickMember(ctx, actor.ID, spaceID, target)
 		case "member.ban":
-			return nil, svc.BanMember(ctx, actor.ID, spaceID, target, p.Reason)
+			return nil, svc.BanMember(ctx, actor.ID, spaceID, target, 0, p.Reason)
 		case "member.appeal_deny":
 			return nil, svc.DenyBanAppeal(ctx, actor.ID, spaceID, target)
 		default:
@@ -1091,6 +1103,8 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			return nil, err
 		}
 		return manageAdded{Added: added}, nil
+	case "timeout.set", "timeout.end", "timeout.list", "member.tempban":
+		return s.runTimeoutOp(ctx, op, actor, spaceID, params)
 	case "note.list", "note.add", "note.delete", "note.counts":
 		return s.runNoteOp(ctx, op, actor, spaceID, params)
 	case "event.create", "event.update", "event.cover", "event.delete", "event.answer", "event.people":
@@ -1112,7 +1126,7 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			if u == nil {
 				continue
 			}
-			row := manageBan{User: s.ProfileOf(u), Reason: b.Reason, CreatedAt: b.CreatedAt}
+			row := manageBan{User: s.ProfileOf(u), Reason: b.Reason, CreatedAt: b.CreatedAt, ExpiresAt: b.ExpiresAt}
 			if by := users[b.BannedBy]; by != nil {
 				p := s.ProfileOf(by)
 				row.BannedBy = &p
@@ -1717,7 +1731,7 @@ func (s *Service) RemoteListBans(ctx context.Context, origin string, spaceID int
 			continue
 		}
 		users[u.ID] = u
-		row := spaces.SpaceBan{SpaceID: spaceID, UserID: u.ID, Reason: b.Reason, CreatedAt: b.CreatedAt}
+		row := spaces.SpaceBan{SpaceID: spaceID, UserID: u.ID, Reason: b.Reason, CreatedAt: b.CreatedAt, ExpiresAt: b.ExpiresAt}
 		if b.BannedBy != nil {
 			if by, err := s.resolveProfile(ctx, *b.BannedBy, origin); err == nil {
 				users[by.ID] = by
@@ -2090,6 +2104,7 @@ func (s *Service) ResyncMirror(ctx context.Context, m *SpaceMapping) error {
 	s.applySnapshotEvents(ctx, origin, m.SpaceID, &snap, asked)
 	s.applySnapshotThreads(ctx, origin, m.SpaceID, &snap)
 	s.applySnapshotCommands(ctx, origin, m.SpaceID, snap.Commands)
+	s.applySnapshotTimeouts(ctx, origin, m.SpaceID, snap.Timeouts, asked)
 	s.dropMirrorIfEmpty(ctx, m)
 	s.applyVoiceRooms(ctx, origin, snap.VoiceRooms, asked) // nothing to apply to if it just went
 	return nil

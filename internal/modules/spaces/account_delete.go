@@ -115,6 +115,11 @@ func (s *Service) RemoveAccount(ctx context.Context, userID, spaceID int64) (str
 	}
 	s.dropAccountOverrides(ctx, spaceID, userID)
 	s.dropAccountInvites(ctx, sp, userID)
+	if s.timeouts != nil {
+		if err := s.timeouts.DeleteTimeout(ctx, spaceID, userID); err != nil {
+			logger.Err("spaces", err, map[string]any{"stage": "account_delete_timeout", "space_id": spaceID})
+		}
+	}
 	return "", nil
 }
 

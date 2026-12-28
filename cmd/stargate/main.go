@@ -199,7 +199,9 @@ func (p *readyDataProvider) GetReadyData(ctx context.Context, userID int64) (*st
 				if err != nil {
 					continue
 				}
-				spacesList = append(spacesList, spaceToReadyMap(space, snap))
+				ready := spaceToReadyMap(space, snap)
+				p.spaceSvc.AttachOwnTimeout(ctx, ready, space.ID, userID)
+				spacesList = append(spacesList, ready)
 				addChannel(stargate.InSpace(space.ID))
 				for _, r := range roomListForSpace {
 					visible[r.ID] = struct{}{}

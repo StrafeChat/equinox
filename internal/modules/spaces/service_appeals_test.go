@@ -31,7 +31,7 @@ func (r *appealRepo) GetBan(_ context.Context, spaceID, userID int64) (*SpaceBan
 
 func (r *appealRepo) DeleteBan(context.Context, int64, int64) error { r.ban = nil; return nil }
 
-func (r *appealRepo) OpenBanAppeal(_ context.Context, _, _ int64, text string, at time.Time) (bool, error) {
+func (r *appealRepo) OpenBanAppeal(_ context.Context, _ *SpaceBan, text string, at time.Time) (bool, error) {
 	if r.ban == nil || r.ban.AppealStatus != "" {
 		return false, nil
 	}
@@ -39,7 +39,7 @@ func (r *appealRepo) OpenBanAppeal(_ context.Context, _, _ int64, text string, a
 	return true, nil
 }
 
-func (r *appealRepo) DenyBanAppeal(_ context.Context, _, _, actorID int64, at time.Time) (bool, error) {
+func (r *appealRepo) DenyBanAppeal(_ context.Context, _ *SpaceBan, actorID int64, at time.Time) (bool, error) {
 	if r.ban == nil || r.ban.AppealStatus != BanAppealOpen {
 		return false, nil
 	}

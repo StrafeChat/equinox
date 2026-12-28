@@ -48,12 +48,15 @@ func TestPermissions(t *testing.T) {
 	if got := Permissions(in); got != want {
 		t.Fatalf("Permissions = %b, want %b", got, want)
 	}
-	// Bits with no counterpart vanish: View Audit Log, Send TTS, Moderate Members.
-	if got := Permissions(1<<7 | 1<<12 | 1<<40); got != 0 {
+	// Bits with no counterpart vanish: View Audit Log, Send TTS, Send Polls.
+	if got := Permissions(1<<7 | 1<<12 | 1<<49); got != 0 {
 		t.Fatalf("unmapped bits came through: %b", got)
 	}
 	if got := Permissions(1 << 33); got != permissions.PermManageEvents {
 		t.Fatalf("Manage Events = %b", got)
+	}
+	if got := Permissions(1 << 40); got != permissions.PermTimeoutMembers {
+		t.Fatalf("Time Out Members = %b", got)
 	}
 	if Permissions(^uint64(0))&permissions.PermMasquerade != 0 {
 		t.Fatal("a template must never grant Masquerade")

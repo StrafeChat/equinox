@@ -34,7 +34,7 @@ func TestEveryRemovalTellsTheWebhooksModule(t *testing.T) {
 	cases := map[string]func(s *Service) error{
 		"leave": func(s *Service) error { return s.LeaveSpace(ctx, rfPlainID, rfSpace) },
 		"kick":  func(s *Service) error { return s.KickMember(ctx, rfOwnerID, rfSpace, rfPlainID) },
-		"ban":   func(s *Service) error { return s.BanMember(ctx, rfOwnerID, rfSpace, rfPlainID, "spam") },
+		"ban":   func(s *Service) error { return s.BanMember(ctx, rfOwnerID, rfSpace, rfPlainID, 0, "spam") },
 		"account deletion": func(s *Service) error {
 			_, err := s.RemoveAccount(ctx, rfPlainID, rfSpace)
 			return err

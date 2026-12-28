@@ -194,6 +194,9 @@ type SpaceSnapshot struct {
 	ThreadMembers *[]SpaceThreadMembers `json:"thread_members,omitempty"`
 	// Commands is who may use which bots' commands (commands.go).
 	Commands *[]CommandSettingsWire `json:"commands,omitempty"`
+	// Timeouts is which of the asking instance's people are timed out. Nil when it could not be
+	// told, and from an older origin (space_timeouts.go).
+	Timeouts *[]SpaceTimeoutWire `json:"timeouts,omitempty"`
 }
 
 // SpaceJoinRequest: POST /spaces/join - a user on the requesting instance redeems an
@@ -602,6 +605,7 @@ func (s *Service) snapshot(ctx context.Context, sp *spaces.Space, peer string) (
 	out.Events, out.EventsComplete = s.snapshotEvents(ctx, sp.ID, peer)
 	out.ThreadMembers = s.snapshotThreadMembers(ctx, sp.ID, peer, roomList)
 	out.Commands = s.snapshotCommands(ctx, sp.ID)
+	out.Timeouts = s.snapshotTimeouts(ctx, sp.ID, peer)
 	return out, nil
 }
 
@@ -1193,7 +1197,7 @@ func (s *Service) JoinRemoteSpace(ctx context.Context, domain, code string, user
 // snapshot. Shared by the invite join and the Discover (listed-space) join, which differ
 // only in how the origin was asked.
 func (s *Service) applyJoinSnapshot(ctx context.Context, domain string, user *auth.User, snapPtr *SpaceSnapshot) (*spaces.Space, error) {
-	snap := *snapPtr
+	snap, now := *snapPtr, time.Now()
 	originSpaceID, err := id.Parse(snap.Space.OriginSpaceID)
 	if err != nil || snap.Space.OriginDomain != domain {
 		return nil, spaces.ErrOriginUnavailable
@@ -1242,6 +1246,7 @@ func (s *Service) applyJoinSnapshot(ctx context.Context, domain string, user *au
 		// The newcomer may see events nobody here could before.
 		s.applySnapshotEvents(ctx, domain, m.SpaceID, &snap, time.Time{})
 		s.applySnapshotThreads(ctx, domain, m.SpaceID, &snap)
+		s.applySnapshotTimeouts(ctx, domain, m.SpaceID, snap.Timeouts, now)
 		return s.spaceSvc.GetSpace(ctx, m.SpaceID)
 	}
 	s.completeSnapshot(ctx, domain, &snap)
@@ -1259,6 +1264,7 @@ func (s *Service) applyJoinSnapshot(ctx context.Context, domain string, user *au
 	s.applySnapshotEvents(ctx, domain, spec.Space.ID, &snap, time.Time{})
 	s.applySnapshotThreads(ctx, domain, spec.Space.ID, &snap)
 	s.applySnapshotCommands(ctx, domain, spec.Space.ID, snap.Commands)
+	s.applySnapshotTimeouts(ctx, domain, spec.Space.ID, snap.Timeouts, now)
 	s.spaceSvc.AnnounceMirrorMember(ctx, spec.Space.ID, user.ID)
 	s.touchPeer(ctx, domain)
 	return spec.Space, nil

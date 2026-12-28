@@ -8,7 +8,8 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 )
 
-// EffectiveChannelPermissions returns merged space role bits plus room allow/deny overwrites.
+// EffectiveChannelPermissions returns merged space role bits plus room allow/deny overwrites,
+// and only reading for someone who is timed out (service_timeouts.go).
 // Space owner gets full channel permissions (bypasses room denies). Administrator bit bypasses room denies.
 //
 // Roles and overrides come from the space snapshot (one Redis read when cached); the only
@@ -29,7 +30,12 @@ func (s *Service) EffectiveChannelPermissions(ctx context.Context, userID, space
 		member, err := s.roomRepo.IsThreadMember(ctx, roomID, uid)
 		return err == nil && member
 	}
-	return snap.roomPermissions(roomID, userID, snap.basePermissions(roleIDs), roleIDs, inThread), nil
+	base := snap.basePermissions(roleIDs)
+	perms := snap.roomPermissions(roomID, userID, base, roleIDs, inThread)
+	if permissions.Has(base, permissions.PermAdministrator) {
+		return perms, nil
+	}
+	return s.underTimeout(ctx, spaceID, userID, perms)
 }
 
 func resolveEffectiveRoomPermissions(
@@ -120,7 +126,7 @@ func (s *Service) SpacePermissionBase(ctx context.Context, userID, spaceID int64
 	if permissions.Has(base, permissions.PermAdministrator) {
 		return permissions.AllSpace, nil
 	}
-	return base, nil
+	return s.underTimeout(ctx, spaceID, userID, base)
 }
 
 func (s *Service) ensureEveryoneRoleID(ctx context.Context, sp *Space) (int64, error) {

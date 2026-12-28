@@ -14,7 +14,7 @@ import (
 
 // moderationBits are the bits that make a member staff for the masquerade name rule.
 const moderationBits = permissions.PermAdministrator | permissions.PermManageSpace | permissions.PermManageRoles |
-	permissions.PermKickMembers | permissions.PermBanMembers | permissions.PermManageMessages | permissions.PermManageWebhooks
+	permissions.PermKickMembers | permissions.PermBanMembers | permissions.PermTimeoutMembers | permissions.PermManageMessages | permissions.PermManageWebhooks
 
 // MasqueradeNames are a space's staff and role names, for masquerade.Rules.
 type MasqueradeNames struct {

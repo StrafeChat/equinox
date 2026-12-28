@@ -430,7 +430,7 @@ func TestTargetRankStillGuardsModeration(t *testing.T) {
 		if err := s.KickMember(ctx, rfModID, rfSpace, target); !errors.Is(err, ErrRoleHierarchy) {
 			t.Errorf("kick %d: %v", target, err)
 		}
-		if err := s.BanMember(ctx, rfModID, rfSpace, target, ""); !errors.Is(err, ErrRoleHierarchy) {
+		if err := s.BanMember(ctx, rfModID, rfSpace, target, 0, ""); !errors.Is(err, ErrRoleHierarchy) {
 			t.Errorf("ban %d: %v", target, err)
 		}
 		if err := s.canModerateMember(ctx, rfSpace, rfModID, target, permissions.PermKickMembers); !errors.Is(err, ErrRoleHierarchy) {

@@ -4,7 +4,7 @@ import "github.com/StrafeChat/equinox/internal/modules/permissions"
 
 // discordToStrafe maps each Discord permission bit that has a Strafe counterpart. Discord
 // permissions with no counterpart (audit log, insights, TTS, stickers, activities,
-// timeouts, slash commands, soundboard, polls...) are dropped; Strafe's own Masquerade is
+// slash commands, soundboard, polls...) are dropped; Strafe's own Masquerade is
 // never granted by a template, since Discord has nothing it could come from.
 var discordToStrafe = []struct {
 	discord uint64
@@ -43,6 +43,7 @@ var discordToStrafe = []struct {
 	{1 << 35, permissions.PermCreatePublicThreads},
 	{1 << 36, permissions.PermCreatePrivateThreads},
 	{1 << 38, permissions.PermSendMessagesInThreads},
+	{1 << 40, permissions.PermTimeoutMembers},
 }
 
 // Permissions converts a Discord permission bitfield into Strafe's.

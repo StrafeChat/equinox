@@ -87,6 +87,7 @@ func (s *Service) publishSpaceCreate(ctx context.Context, sp *Space, userID int6
 	if sp.EveryoneRoleID != 0 {
 		space["everyone_role_id"] = id.Format(sp.EveryoneRoleID)
 	}
+	s.AttachOwnTimeout(ctx, space, sp.ID, userID)
 	opens := []int64{sp.ID}
 	if roomMaps, list, _, err := s.ViewerSpaceRooms(ctx, userID, sp.ID, s.LoadReadState(ctx, userID)); err == nil {
 		space["rooms"] = roomMaps

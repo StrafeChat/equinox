@@ -702,6 +702,29 @@ func (s *Service) checkChannelPerms(ctx context.Context, userID, roomID int64, r
 	return nil
 }
 
+// timeoutReader is the spaces service's answer to whether a member may only read for now.
+type timeoutReader interface {
+	IsTimedOut(ctx context.Context, spaceID, userID int64) (bool, error)
+}
+
+// refuseTimedOut is for what a person may do with no more than View Room, such as editing their
+// own message: a timeout takes every permission to write, but there is none here to take.
+func (s *Service) refuseTimedOut(ctx context.Context, userID int64, room *rooms.Room) error {
+	if room.SpaceID == nil {
+		return nil
+	}
+	t, ok := s.spaceAuth.(timeoutReader)
+	if !ok {
+		return nil
+	}
+	if out, err := t.IsTimedOut(ctx, *room.SpaceID, userID); err != nil {
+		return err
+	} else if out {
+		return ErrForbidden
+	}
+	return nil
+}
+
 // threadNeeds translates a channel permission list for a thread: sending there is Send
 // Messages In Threads, not Send Messages (Discord's rule); everything else is the same bit.
 func threadNeeds(need []int64) []int64 {
@@ -1521,6 +1544,9 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	}
 	room, participants, err := s.authorize(ctx, userID, roomID, need...)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.refuseTimedOut(ctx, userID, room); err != nil {
 		return nil, err
 	}
 	// What a bot edits is in the clear, in an encrypted room of a space too (answer.go).

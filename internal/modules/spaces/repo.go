@@ -123,7 +123,7 @@ var spaceVanityByCodeTable = table.New(table.Metadata{
 
 var spaceBansTable = table.New(table.Metadata{
 	Name:    "space_bans",
-	Columns: []string{"space_id", "user_id", "reason", "banned_by", "created_at", "appeal_text", "appeal_status", "appeal_at", "appeal_decided_by", "appeal_decided_at"},
+	Columns: []string{"space_id", "user_id", "reason", "banned_by", "created_at", "expires_at", "appeal_text", "appeal_status", "appeal_at", "appeal_decided_by", "appeal_decided_at"},
 	PartKey: []string{"space_id"},
 	SortKey: []string{"user_id"},
 })
@@ -215,8 +215,8 @@ type Repository interface {
 	DeleteBan(ctx context.Context, spaceID, userID int64) error
 	// OpenBanAppeal records the one appeal a ban may have; false when there is no such ban or
 	// it has been appealed already. DenyBanAppeal closes an open one; false when there is none.
-	OpenBanAppeal(ctx context.Context, spaceID, userID int64, text string, at time.Time) (bool, error)
-	DenyBanAppeal(ctx context.Context, spaceID, userID, actorID int64, at time.Time) (bool, error)
+	OpenBanAppeal(ctx context.Context, ban *SpaceBan, text string, at time.Time) (bool, error)
+	DenyBanAppeal(ctx context.Context, ban *SpaceBan, actorID int64, at time.Time) (bool, error)
 	ListBans(ctx context.Context, spaceID int64) ([]SpaceBan, error)
 
 	InsertSpaceRole(ctx context.Context, r *SpaceRole) error
@@ -975,11 +975,34 @@ func (r *repo) DeleteRoomUserOverride(ctx context.Context, spaceID, roomID, user
 	return q.Bind(spaceID, roomID, userID).Exec()
 }
 
-// CreateBan writes the ban's own columns only: banning someone who is already banned changes
-// the reason but is still the same ban, so an appeal it has stands.
+// liveBan is whether a row counts: not one that has run out, nor the appeal a ban left behind
+// when its own columns, which may go earlier, were already gone.
+func liveBan(b *SpaceBan) bool {
+	return !b.CreatedAt.IsZero() && (b.ExpiresAt == nil || b.ExpiresAt.After(time.Now()))
+}
+
+// banTTL is the TTL of what is written for a ban: 0, for good, unless it runs out.
+func banTTL(b *SpaceBan) int {
+	if b == nil || b.ExpiresAt == nil {
+		return 0
+	}
+	return ttlUntil(*b.ExpiresAt)
+}
+
+// CreateBan writes the ban's own columns only when there is one already: banning someone who is
+// banned changes the reason and how long it lasts but is still the same ban, so an appeal it has
+// stands. A new ban starts without what an earlier one that ran out may have left.
 func (r *repo) CreateBan(ctx context.Context, ban *SpaceBan) error {
-	return r.session.Query("INSERT INTO space_bans (space_id, user_id, reason, banned_by, created_at) VALUES (?, ?, ?, ?, ?)", nil).
-		WithContext(ctx).Bind(ban.SpaceID, ban.UserID, ban.Reason, ban.BannedBy, ban.CreatedAt).ExecRelease()
+	was, err := r.GetBan(ctx, ban.SpaceID, ban.UserID)
+	if err != nil {
+		return err
+	}
+	appeal := ""
+	if was == nil {
+		appeal = ", appeal_text = null, appeal_status = null, appeal_at = null, appeal_decided_by = null, appeal_decided_at = null"
+	}
+	return r.cql(ctx, "UPDATE space_bans USING TTL ? SET reason = ?, banned_by = ?, created_at = ?, expires_at = ?"+appeal+" WHERE space_id = ? AND user_id = ?",
+		banTTL(ban), ban.Reason, ban.BannedBy, ban.CreatedAt, ban.ExpiresAt, ban.SpaceID, ban.UserID).Exec()
 }
 
 func (r *repo) GetBan(ctx context.Context, spaceID, userID int64) (*SpaceBan, error) {
@@ -993,6 +1016,9 @@ func (r *repo) GetBan(ctx context.Context, spaceID, userID int64) (*SpaceBan, er
 		}
 		return nil, err
 	}
+	if !liveBan(&ban) {
+		return nil, nil
+	}
 	return &ban, nil
 }
 
@@ -1004,14 +1030,14 @@ func (r *repo) DeleteBan(ctx context.Context, spaceID, userID int64) error {
 	return err
 }
 
-func (r *repo) OpenBanAppeal(ctx context.Context, spaceID, userID int64, text string, at time.Time) (bool, error) {
-	return r.session.Query("UPDATE space_bans SET appeal_text = ?, appeal_status = ?, appeal_at = ? WHERE space_id = ? AND user_id = ? IF created_at != null AND appeal_status = null", nil).
-		WithContext(ctx).Bind(text, BanAppealOpen, at, spaceID, userID).ExecCASRelease()
+func (r *repo) OpenBanAppeal(ctx context.Context, ban *SpaceBan, text string, at time.Time) (bool, error) {
+	return r.session.Query("UPDATE space_bans USING TTL ? SET appeal_text = ?, appeal_status = ?, appeal_at = ? WHERE space_id = ? AND user_id = ? IF created_at != null AND appeal_status = null", nil).
+		WithContext(ctx).Bind(banTTL(ban), text, BanAppealOpen, at, ban.SpaceID, ban.UserID).ExecCASRelease()
 }
 
-func (r *repo) DenyBanAppeal(ctx context.Context, spaceID, userID, actorID int64, at time.Time) (bool, error) {
-	return r.session.Query("UPDATE space_bans SET appeal_status = ?, appeal_decided_by = ?, appeal_decided_at = ? WHERE space_id = ? AND user_id = ? IF appeal_status = ?", nil).
-		WithContext(ctx).Bind(BanAppealDenied, actorID, at, spaceID, userID, BanAppealOpen).ExecCASRelease()
+func (r *repo) DenyBanAppeal(ctx context.Context, ban *SpaceBan, actorID int64, at time.Time) (bool, error) {
+	return r.session.Query("UPDATE space_bans USING TTL ? SET appeal_status = ?, appeal_decided_by = ?, appeal_decided_at = ? WHERE space_id = ? AND user_id = ? IF appeal_status = ?", nil).
+		WithContext(ctx).Bind(banTTL(ban), BanAppealDenied, actorID, at, ban.SpaceID, ban.UserID, BanAppealOpen).ExecCASRelease()
 }
 
 func (r *repo) ListBans(ctx context.Context, spaceID int64) ([]SpaceBan, error) {
@@ -1023,7 +1049,9 @@ func (r *repo) ListBans(ctx context.Context, spaceID int64) ([]SpaceBan, error) 
 	var out []SpaceBan
 	var row SpaceBan
 	for iter.StructScan(&row) {
-		out = append(out, row)
+		if liveBan(&row) {
+			out = append(out, row)
+		}
 	}
 	if err := iter.Close(); err != nil {
 		return nil, err
@@ -1151,6 +1179,7 @@ func (r *repo) DeleteSpace(ctx context.Context, spaceID int64) error {
 		"DELETE FROM space_members WHERE space_id = ?",
 		"DELETE FROM space_roles WHERE space_id = ?",
 		"DELETE FROM space_bans WHERE space_id = ?",
+		"DELETE FROM space_timeouts WHERE space_id = ?",
 		"DELETE FROM space_invites WHERE space_id = ?",
 		"DELETE FROM space_emoji WHERE space_id = ?",
 		"DELETE FROM space_audit_log WHERE space_id = ?",

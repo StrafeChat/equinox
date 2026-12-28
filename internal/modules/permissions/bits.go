@@ -102,6 +102,10 @@ const (
 // deletes the space's events. Answering one needs only seeing it.
 const PermManageEvents int64 = 1 << 33
 
+// PermTimeoutMembers (space-scoped, off for @everyone, so no data migration) holds a member
+// ranked below to reading for a while (spaces/service_timeouts.go).
+const PermTimeoutMembers int64 = 1 << 34
+
 // AllThreads is every thread bit; DefaultThreads is what @everyone gets: start public
 // threads and talk in threads.
 const (
@@ -134,7 +138,7 @@ const AllRoom = PermViewRoom | PermSendMessages | PermReadMessageHistory |
 // Administrator resolves to for SpacePermissionBase.
 const AllSpace = AllRoom | PermManageRoles | PermManageRooms | PermKickMembers |
 	PermBanMembers | PermAdministrator | PermManageSpace | PermCreateInvite | PermManageEmojis |
-	PermChangeNickname | PermManageNicknames | PermManageEvents
+	PermChangeNickname | PermManageNicknames | PermManageEvents | PermTimeoutMembers
 
 // ApplyOverwrites applies Discord-style allow/deny overwrites in order (each step: clear deny, then set allow).
 func ApplyOverwrites(base int64, overwrites []struct{ Allow, Deny int64 }) int64 {

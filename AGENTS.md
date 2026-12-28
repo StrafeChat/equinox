@@ -322,6 +322,12 @@ Go identifiers, error strings, docs:
   Accepting is `UnbanMember`. A banned person asks about themselves only
   (`/spaces/:ref/bans/@me`, `:ref` being `id` or `id@domain` because their instance drops its
   mirror with its last member) and is never shown the ban's reason or who decided.
+- **Timeouts (`spaces/service_timeouts.go`)** mask permissions down to View Room and Read Message
+  History in `EffectiveChannelPermissions` and `SpacePermissionBase`; visibility never asks about
+  them. Whatever needs no more than View Room (editing one's own message, changing one's thread,
+  pressing a button) has to ask `IsTimedOut`. They are kept at the origin; a mirror stores only its
+  own people's, without the reason. Timeouts and temporary bans (`space_bans.expires_at`) end by the
+  clock, with a TTL behind it: nothing announces the end.
 - **Moderator notes (`spaces/service_notes.go`)** live at the origin (`space_member_notes`), for
   holders of Kick or Ban Members, on people they outrank only (so never on themselves). They
   outlast the membership but go with the account (`PurgeAccountNotes`, through
