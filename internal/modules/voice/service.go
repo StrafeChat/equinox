@@ -405,7 +405,11 @@ func (s *Service) Join(ctx context.Context, user *auth.User, roomID int64, in Jo
 	if err := s.store.PutState(ctx, st); err != nil {
 		return nil, err
 	}
-	s.publishState(ctx, room, st, false)
+	if prev == nil {
+		s.publishChange(ctx, room, st, StateChange{Reason: "joined", ArrivalID: st.SessionID})
+	} else {
+		s.publishChange(ctx, room, st, StateChange{Reason: "reconnected"})
+	}
 
 	roomName := RoomName(roomID)
 	if err := lk.EnsureRoom(ctx, roomName); err != nil {
@@ -488,7 +492,7 @@ func (s *Service) OnSpaceMemberRemoved(ctx context.Context, spaceID, userID int6
 	case s.remoteOrigin(room) != "":
 		// The origin already ended the connection; leave() would ask it to, in the name of a
 		// user who may not be this instance's to speak for.
-		if err := s.ApplyRemoteVoiceState(ctx, room, st, true, 0); err != nil {
+		if err := s.ApplyRemoteVoiceState(ctx, room, st, StateChange{Reason: "left"}, 0); err != nil {
 			logger.Err("voice", err, map[string]any{"user_id": userID, "room_id": cur, "stage": "mirror member removed"})
 		}
 		return
@@ -608,7 +612,7 @@ func (s *Service) applyPerms(ctx context.Context, room *rooms.RoomWithParticipan
 		logger.Err("voice", err, map[string]any{"user_id": st.UserID, "room_id": room.ID, "stage": "permissions changed"})
 		return
 	}
-	s.publishState(ctx, room, st, false)
+	s.publishChange(ctx, room, st, StateChange{Reason: "permissions"})
 }
 
 // OnRoomAccessLost is what the spaces module calls with members who can no longer view a room
@@ -780,7 +784,7 @@ func (s *Service) UpdateSelf(ctx context.Context, user *auth.User, in SelfInput)
 	if err := s.store.PutState(ctx, st); err != nil {
 		return nil, err
 	}
-	s.publishState(ctx, room, st, false)
+	s.publishChange(ctx, room, st, StateChange{Reason: "self"})
 	if origin := s.remoteOrigin(room); origin != "" {
 		// The origin owns the state; it applies the same flags and tells everyone else.
 		s.fed.UpdateRemoteVoiceSelf(ctx, origin, room, user, in)
@@ -873,7 +877,7 @@ func (s *Service) Moderate(ctx context.Context, actor *auth.User, spaceID, targe
 			logger.Warn("voice", "persist moderation flags for %d: %v", targetID, err)
 		}
 		s.pushGrant(ctx, room, st, targetPerms, mute && st.Mute, false)
-		s.publishState(ctx, room, st, false)
+		s.publishChange(ctx, room, st, StateChange{Reason: "moderation"})
 		if mute {
 			s.spaces.RecordAudit(ctx, spaceID, actor.ID, spaces.AuditMemberVoiceMute, id.Format(targetID), map[string]spaces.AuditChange{
 				"mute": {Old: !st.Mute, New: st.Mute},
@@ -948,7 +952,11 @@ func (s *Service) move(ctx context.Context, st *State, from, dest *rooms.RoomWit
 		_ = lk.RemoveParticipant(ctx, RoomName(from.ID), old.Identity())
 	}
 	s.releaseRouteIfEmpty(ctx, from.ID)
-	s.publishState(ctx, dest, st, false)
+	change := StateChange{Reason: "moved", ArrivalID: newSessionID()}
+	if from.SpaceID != nil && s.spaces.OpenToEveryone(ctx, *from.SpaceID, from.ID) {
+		change.PreviousRoomID = from.ID
+	}
+	s.publishChange(ctx, dest, st, change)
 	return nil
 }
 
@@ -1231,16 +1239,24 @@ func (s *Service) systemMessage(ctx context.Context, room *rooms.RoomWithPartici
 // other instances in the room. A leave carries left=true with the room it left, so clients
 // can drop it.
 func (s *Service) publishState(ctx context.Context, room *rooms.RoomWithParticipants, st *State, left bool) {
-	s.publishLocal(ctx, room, st, left, 0)
+	change := StateChange{}
+	if left {
+		change.Reason = "left"
+	}
+	s.publishChange(ctx, room, st, change)
+}
+
+func (s *Service) publishChange(ctx context.Context, room *rooms.RoomWithParticipants, st *State, change StateChange) {
+	s.publishLocal(ctx, room, st, change, 0)
 	if s.hosting(room) {
-		s.fed.AfterVoiceStateChanged(ctx, room, st, left)
+		s.fed.AfterVoiceStateChanged(ctx, room, st, change)
 	}
 }
 
 // publishMove is publishState's left for a moderator's move: it also names the room the user
 // was moved to, in each instance's own ids.
 func (s *Service) publishMove(ctx context.Context, room *rooms.RoomWithParticipants, st *State, dest *rooms.RoomWithParticipants) {
-	s.publishLocal(ctx, room, st, true, dest.ID)
+	s.publishLocal(ctx, room, st, StateChange{Reason: "left"}, dest.ID)
 	if s.hosting(room) {
 		s.fed.AfterVoiceStateMoved(ctx, room, st, dest)
 	}
@@ -1254,12 +1270,20 @@ func (s *Service) publishMove(ctx context.Context, room *rooms.RoomWithParticipa
 // went is the destination's occupancy, so it goes in the room's event only when everyone may
 // see the destination; otherwise the user alone hears it, first, so their client rejoins
 // there before the plain left reaches it.
-func (s *Service) publishLocal(ctx context.Context, room *rooms.RoomWithParticipants, st *State, left bool, movedTo int64) {
+func (s *Service) publishLocal(ctx context.Context, room *rooms.RoomWithParticipants, st *State, change StateChange, movedTo int64) {
 	if s.redis == nil {
 		return
 	}
 	data := stateMap(st)
-	if left {
+	data["change"] = change.reason()
+	if (change.Reason == "joined" || change.Reason == "moved") && change.ArrivalID != "" {
+		data["arrival_id"] = change.ArrivalID
+	}
+	if change.Reason == "moved" && change.PreviousRoomID != 0 && room.SpaceID != nil && s.spaces.OpenToEveryone(ctx, *room.SpaceID, change.PreviousRoomID) {
+		data["previous_room_id"] = id.Format(change.PreviousRoomID)
+	}
+	if change.Reason == "left" {
+		data["change"] = "left"
 		data["left"] = true
 	}
 	sc := stargate.InRoom(room.SpaceID, room.ID)
@@ -1418,7 +1442,7 @@ func (s *Service) HandleWebhook(ctx context.Context, ev *livekit.WebhookEvent) {
 					s.pushGrant(ctx, room, st, perms, false, false)
 				}
 			}
-			s.publishState(ctx, room, st, false)
+			s.publishChange(ctx, room, st, StateChange{Reason: "media"})
 		}
 	}
 }

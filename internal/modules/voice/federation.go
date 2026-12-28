@@ -55,7 +55,7 @@ type Federator interface {
 
 	// From the origin to every other instance with a participant in the room. A move is a
 	// left that names where the user went.
-	AfterVoiceStateChanged(ctx context.Context, room *rooms.RoomWithParticipants, st *State, left bool)
+	AfterVoiceStateChanged(ctx context.Context, room *rooms.RoomWithParticipants, st *State, change StateChange)
 	AfterVoiceStateMoved(ctx context.Context, room *rooms.RoomWithParticipants, st *State, dest *rooms.RoomWithParticipants)
 	AfterCallChanged(ctx context.Context, room *rooms.RoomWithParticipants, event string, call *Call, starter *auth.User, rerung bool)
 }
@@ -214,9 +214,9 @@ func (s *Service) LiveStates(ctx context.Context, roomIDs []int64) (map[int64][]
 
 // ApplyRemoteVoiceState mirrors a state change the origin relayed. movedTo is this
 // instance's id for the room a moderator moved the user to, when it knows one.
-func (s *Service) ApplyRemoteVoiceState(ctx context.Context, room *rooms.RoomWithParticipants, st *State, left bool, movedTo int64) error {
-	if !left {
-		return s.mirrorState(ctx, room, st)
+func (s *Service) ApplyRemoteVoiceState(ctx context.Context, room *rooms.RoomWithParticipants, st *State, change StateChange, movedTo int64) error {
+	if change.Reason != "left" {
+		return s.mirrorState(ctx, room, st, change)
 	}
 	existing, err := s.store.GetState(ctx, room.ID, st.UserID)
 	if err != nil || existing == nil {
@@ -230,7 +230,7 @@ func (s *Service) ApplyRemoteVoiceState(ctx context.Context, room *rooms.RoomWit
 	if err := s.store.DeleteState(ctx, room.ID, st.UserID); err != nil {
 		return err
 	}
-	s.publishLocal(ctx, room, st, true, movedTo)
+	s.publishLocal(ctx, room, st, StateChange{Reason: "left"}, movedTo)
 	return nil
 }
 

@@ -105,7 +105,7 @@ func TestSpaceStateIsRelayedWhenHostedHere(t *testing.T) {
 
 func TestMirrorDoesNotRelayStates(t *testing.T) {
 	w := newWorld(t).mirror()
-	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), w.state(wLounge, wCarol, "s1"), false, 0); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), w.state(wLounge, wCarol, "s1"), StateChange{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if len(w.fed.relays) != 0 {
@@ -134,7 +134,7 @@ func TestMoveNamesTheDestination(t *testing.T) {
 func TestLeftForAnOlderSessionLeavesTheNewOneAlone(t *testing.T) {
 	w := newWorld(t).mirror()
 	w.put(w.state(wLounge, wAlice, "new"))
-	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), w.state(wLounge, wAlice, "old"), true, 0); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), w.state(wLounge, wAlice, "old"), StateChange{Reason: "left"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.held(wLounge); !eq(got, []string{"2:new"}) {
@@ -148,7 +148,7 @@ func TestLeftForAnOlderSessionLeavesTheNewOneAlone(t *testing.T) {
 func TestLeftCarriesTheLocalDestination(t *testing.T) {
 	w := newWorld(t).mirror()
 	w.put(w.state(wLounge, wAlice, "s1"))
-	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), w.state(wLounge, wAlice, "s1"), true, wStage); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), w.state(wLounge, wAlice, "s1"), StateChange{Reason: "left"}, wStage); err != nil {
 		t.Fatal(err)
 	}
 	got := w.voiceEvents(wLounge)
@@ -163,7 +163,7 @@ func TestLeftCarriesTheLocalDestination(t *testing.T) {
 func TestLeftWithNoKnownDestinationStillApplies(t *testing.T) {
 	w := newWorld(t).mirror()
 	w.put(w.state(wLounge, wAlice, "s1"))
-	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), w.state(wLounge, wAlice, "s1"), true, 0); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), w.state(wLounge, wAlice, "s1"), StateChange{Reason: "left"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	got := w.voiceEvents(wLounge)
@@ -177,7 +177,7 @@ func TestLeftWithNoKnownDestinationStillApplies(t *testing.T) {
 func TestRelayMovesAUserOutOfTheirOldRoom(t *testing.T) {
 	w := newWorld(t).mirror()
 	w.put(w.state(wLounge, wRemote, "s1"))
-	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wStage), w.state(wStage, wRemote, "s2"), false, 0); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wStage), w.state(wStage, wRemote, "s2"), StateChange{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.held(wLounge); len(got) != 0 {
@@ -201,7 +201,7 @@ func TestOlderRelayLosesToTheRoomTheUserIsIn(t *testing.T) {
 	w.put(newer)
 	stale := w.state(wLounge, wRemote, "s1")
 	stale.JoinedAt = newer.JoinedAt.Add(-time.Minute)
-	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), stale, false, 0); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), stale, StateChange{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.held(wStage); !eq(got, []string{"4:s2"}) {
@@ -218,7 +218,7 @@ func TestLateRelayDoesNotRepointOurOwnUser(t *testing.T) {
 	w := newWorld(t).mirror()
 	w.put(w.state(wStage, wCarol, "s2"))
 	late := w.state(wLounge, wCarol, "s1")
-	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), late, false, 0); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), late, StateChange{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.held(wLounge); len(got) != 0 {
@@ -236,7 +236,7 @@ func TestStalePointerDoesNotBlockARelay(t *testing.T) {
 	if _, err := w.store.rdb.HDel(context.Background(), w.store.roomKey(wStage), "3").Result(); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), w.state(wLounge, wCarol, "s2"), false, 0); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wLounge), w.state(wLounge, wCarol, "s2"), StateChange{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.held(wLounge); !eq(got, []string{"3:s2"}) {
@@ -251,7 +251,7 @@ func TestRelayLeavesARoomHostedHereAlone(t *testing.T) {
 	w.info.origin[wLounge] = "a.local"
 	w.info.origin[wStage] = "b.local"
 	w.put(w.state(wLounge, wRemote, "here"))
-	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wStage), w.state(wStage, wRemote, "there"), false, 0); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wStage), w.state(wStage, wRemote, "there"), StateChange{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.held(wLounge); !eq(got, []string{"4:here"}) {
@@ -275,7 +275,7 @@ func TestARelayDoesNotEndAnotherOriginsState(t *testing.T) {
 	w.put(w.state(wLounge, wRemote, "s1"))
 	forged := w.state(wStage, wRemote, "s2")
 	forged.JoinedAt = time.Now().AddDate(70, 0, 0)
-	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wStage), forged, false, 0); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(context.Background(), w.room(wStage), forged, StateChange{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.held(wLounge); !eq(got, []string{"4:s1"}) {
@@ -442,7 +442,7 @@ func TestPullDoesNotOverwriteARelayThatLandedMeanwhile(t *testing.T) {
 		st := w.state(wLounge, wAlice, "s1")
 		st.Mute = true
 		time.Sleep(time.Millisecond)
-		if err := w.svc.ApplyRemoteVoiceState(ctx, list[0], st, false, 0); err != nil {
+		if err := w.svc.ApplyRemoteVoiceState(ctx, list[0], st, StateChange{}, 0); err != nil {
 			t.Fatal(err)
 		}
 		return answerWith(map[int64][]State{wLounge: {*w.state(wLounge, wAlice, "s1")}})(list)
@@ -461,7 +461,7 @@ func TestPullDoesNotDropAJoinThatLandedMeanwhile(t *testing.T) {
 	w.put(w.state(wLounge, wAlice, "s1"))
 	w.fed.answer = func(list []*rooms.RoomWithParticipants) ([]RoomSync, error) {
 		time.Sleep(time.Millisecond)
-		if err := w.svc.ApplyRemoteVoiceState(ctx, list[0], w.state(wLounge, wCarol, "s2"), false, 0); err != nil {
+		if err := w.svc.ApplyRemoteVoiceState(ctx, list[0], w.state(wLounge, wCarol, "s2"), StateChange{}, 0); err != nil {
 			t.Fatal(err)
 		}
 		return answerWith(map[int64][]State{wLounge: {*w.state(wLounge, wAlice, "s1")}})(list)
@@ -479,7 +479,7 @@ func TestPullDoesNotResurrectWhoLeftMeanwhile(t *testing.T) {
 	w := newWorld(t).mirror()
 	w.put(w.state(wLounge, wAlice, "s1"))
 	w.fed.answer = func(list []*rooms.RoomWithParticipants) ([]RoomSync, error) {
-		if err := w.svc.ApplyRemoteVoiceState(ctx, list[0], w.state(wLounge, wAlice, "s1"), true, 0); err != nil {
+		if err := w.svc.ApplyRemoteVoiceState(ctx, list[0], w.state(wLounge, wAlice, "s1"), StateChange{Reason: "left"}, 0); err != nil {
 			t.Fatal(err)
 		}
 		return answerWith(map[int64][]State{wLounge: {*w.state(wLounge, wAlice, "s1")}})(list)
@@ -701,7 +701,7 @@ func TestCallKeepsTheRoomListedWhenItsLastStateGoes(t *testing.T) {
 	if err := w.store.PutCall(ctx, &Call{RoomID: wLounge, StartedBy: wAlice, StartedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.svc.ApplyRemoteVoiceState(ctx, w.room(wLounge), w.state(wLounge, wAlice, "s1"), true, 0); err != nil {
+	if err := w.svc.ApplyRemoteVoiceState(ctx, w.room(wLounge), w.state(wLounge, wAlice, "s1"), StateChange{Reason: "left"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if !w.active(wLounge) {
@@ -853,7 +853,7 @@ func TestJoinReplyDoesNotResurrectWhoLeft(t *testing.T) {
 	mine := w.state(wLounge, wCarol, "mine")
 	w.fed.join = func() (*RemoteJoin, error) {
 		// The left relay reaches this instance ahead of the reply that still names her.
-		if err := w.svc.ApplyRemoteVoiceState(ctx, w.room(wLounge), gone, true, 0); err != nil {
+		if err := w.svc.ApplyRemoteVoiceState(ctx, w.room(wLounge), gone, StateChange{Reason: "left"}, 0); err != nil {
 			t.Fatal(err)
 		}
 		return &RemoteJoin{Result: &JoinResult{State: mine, States: []State{*gone, *mine}}}, nil
@@ -876,7 +876,7 @@ func TestJoinReplyDoesNotOverwriteARelay(t *testing.T) {
 		muted := w.state(wLounge, wAlice, "s1")
 		muted.Mute = true
 		time.Sleep(time.Millisecond)
-		if err := w.svc.ApplyRemoteVoiceState(ctx, w.room(wLounge), muted, false, 0); err != nil {
+		if err := w.svc.ApplyRemoteVoiceState(ctx, w.room(wLounge), muted, StateChange{}, 0); err != nil {
 			t.Fatal(err)
 		}
 		return &RemoteJoin{Result: &JoinResult{State: mine, States: []State{*w.state(wLounge, wAlice, "s1"), *mine}}}, nil
@@ -909,7 +909,7 @@ func TestJoinReplyAlwaysWritesTheCaller(t *testing.T) {
 	mine := w.state(wLounge, wCarol, "new")
 	w.fed.join = func() (*RemoteJoin, error) {
 		time.Sleep(time.Millisecond)
-		if err := w.svc.ApplyRemoteVoiceState(ctx, w.room(wLounge), w.state(wLounge, wCarol, "relayed"), false, 0); err != nil {
+		if err := w.svc.ApplyRemoteVoiceState(ctx, w.room(wLounge), w.state(wLounge, wCarol, "relayed"), StateChange{}, 0); err != nil {
 			t.Fatal(err)
 		}
 		return &RemoteJoin{Result: &JoinResult{State: mine, States: []State{*mine}}}, nil

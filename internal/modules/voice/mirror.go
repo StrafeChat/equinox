@@ -293,7 +293,7 @@ func (s *Service) applyOriginAnswer(ctx context.Context, room *rooms.RoomWithPar
 		case !ok && a.before[st.UserID]:
 			continue // gone since: a left relay beat the answer
 		}
-		if err := s.mirrorState(ctx, room, st); err != nil {
+		if err := s.mirrorState(ctx, room, st, StateChange{}); err != nil {
 			logger.Err("voice", err, map[string]any{"room_id": room.ID, "user_id": st.UserID})
 		}
 	}
@@ -328,7 +328,7 @@ func sameTime(a, b *time.Time) bool {
 // does not own, and nothing ends one in a room hosted here, which answers to LiveKit; there the
 // copy is written and the pointer stays, so moderation still finds them, until their state in
 // that room ends on its own.
-func (s *Service) mirrorState(ctx context.Context, room *rooms.RoomWithParticipants, st *State) error {
+func (s *Service) mirrorState(ctx context.Context, room *rooms.RoomWithParticipants, st *State, change StateChange) error {
 	cur, ok, err := s.store.UserRoom(ctx, st.UserID)
 	if err != nil {
 		return err
@@ -372,7 +372,7 @@ func (s *Service) mirrorState(ctx context.Context, room *rooms.RoomWithParticipa
 	if err := put(ctx, st); err != nil {
 		return err
 	}
-	s.publishState(ctx, room, st, false)
+	s.publishLocal(ctx, room, st, change, 0)
 	return nil
 }
 

@@ -231,9 +231,9 @@ func TestAVoiceStateInAPrivateRoomStaysOutOfPeersWithoutAViewer(t *testing.T) {
 	w := vsOrigin(t)
 	log := recordRelays(w.s)
 	room, _ := w.s.roomSvc.LoadRoom(context.Background(), vsSecret)
-	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpHigh, RoomID: vsSecret}, false)
+	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpHigh, RoomID: vsSecret}, voice.StateChange{})
 	w.viewerOn("c.example", 90, 900)
-	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpHigh, RoomID: vsSecret}, true)
+	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpHigh, RoomID: vsSecret}, voice.StateChange{Reason: "left"})
 	settled(t, w.s, "b.example", "c.example")
 	if len(log.sent["b.example"]) != 0 || len(log.sent["c.example"]) != 1 {
 		t.Fatalf("sent %v", log.sent)
@@ -246,7 +246,7 @@ func TestAVoiceStateAlwaysReachesItsUsersHome(t *testing.T) {
 	w := vsOrigin(t)
 	log := recordRelays(w.s)
 	room, _ := w.s.roomSvc.LoadRoom(context.Background(), vsSecret)
-	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpMember, RoomID: vsSecret}, true)
+	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: rpMember, RoomID: vsSecret}, voice.StateChange{Reason: "left"})
 	settled(t, w.s, "b.example", "c.example")
 	if len(log.sent["b.example"]) != 1 || len(log.sent["c.example"]) != 0 {
 		t.Fatalf("sent %v", log.sent)
@@ -258,7 +258,7 @@ func TestAVoiceStateDoesNotReachAHomeOutsideTheSpace(t *testing.T) {
 	log := recordRelays(w.s)
 	w.users.byID[90] = shadowUser(90, 900, "d.example")
 	room, _ := w.s.roomSvc.LoadRoom(context.Background(), vsSecret)
-	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: 90, RoomID: vsSecret}, true)
+	w.s.AfterVoiceStateChanged(context.Background(), room, &voice.State{UserID: 90, RoomID: vsSecret}, voice.StateChange{Reason: "left"})
 	settled(t, w.s, "b.example", "c.example", "d.example")
 	if len(log.sent) != 0 {
 		t.Fatalf("sent %v", log.sent)

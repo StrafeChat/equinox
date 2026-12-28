@@ -154,9 +154,9 @@ func (f *recordingFed) RemoteVoiceStates(_ context.Context, _ string, list []*ro
 	return f.answer(list)
 }
 
-func (f *recordingFed) AfterVoiceStateChanged(_ context.Context, room *rooms.RoomWithParticipants, st *State, left bool) {
+func (f *recordingFed) AfterVoiceStateChanged(_ context.Context, room *rooms.RoomWithParticipants, st *State, change StateChange) {
 	what := "state:"
-	if left {
+	if change.Reason == "left" {
 		what = "left:"
 	}
 	f.mu.Lock()

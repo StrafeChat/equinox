@@ -86,10 +86,13 @@ type VoiceJoinReply struct {
 // gone when Left). MovedTo, on a Left, is where a moderator moved the user: the client's cue
 // to rejoin there. Room ids differ per instance, hence a ref and not an id.
 type VoiceStateEvent struct {
-	Room    RoomRef    `json:"room"`
-	State   VoiceState `json:"state"`
-	Left    bool       `json:"left,omitempty"`
-	MovedTo *RoomRef   `json:"moved_to,omitempty"`
+	Room         RoomRef    `json:"room"`
+	State        VoiceState `json:"state"`
+	Left         bool       `json:"left,omitempty"`
+	ArrivalID    string     `json:"arrival_id,omitempty"`
+	Change       string     `json:"change,omitempty"`
+	PreviousRoom *RoomRef   `json:"previous_room,omitempty"`
+	MovedTo      *RoomRef   `json:"moved_to,omitempty"`
 }
 
 // VoiceStatesRequest: POST /rooms/voice/states - who is in these rooms hosted here. A mirror
@@ -621,15 +624,15 @@ func (s *Service) applyVoiceRooms(ctx context.Context, origin string, list []Voi
 	}
 }
 
-func (s *Service) AfterVoiceStateChanged(ctx context.Context, room *rooms.RoomWithParticipants, st *voice.State, left bool) {
-	s.relayVoiceState(ctx, room, st, left, nil)
+func (s *Service) AfterVoiceStateChanged(ctx context.Context, room *rooms.RoomWithParticipants, st *voice.State, change voice.StateChange) {
+	s.relayVoiceState(ctx, room, st, change, nil)
 }
 
 func (s *Service) AfterVoiceStateMoved(ctx context.Context, room *rooms.RoomWithParticipants, st *voice.State, dest *rooms.RoomWithParticipants) {
-	s.relayVoiceState(ctx, room, st, true, dest)
+	s.relayVoiceState(ctx, room, st, voice.StateChange{Reason: "left"}, dest)
 }
 
-func (s *Service) relayVoiceState(ctx context.Context, room *rooms.RoomWithParticipants, st *voice.State, left bool, dest *rooms.RoomWithParticipants) {
+func (s *Service) relayVoiceState(ctx context.Context, room *rooms.RoomWithParticipants, st *voice.State, change voice.StateChange, dest *rooms.RoomWithParticipants) {
 	targets := s.voiceTargets(ctx, room, st)
 	if len(targets) == 0 {
 		return
@@ -643,7 +646,12 @@ func (s *Service) relayVoiceState(ctx context.Context, room *rooms.RoomWithParti
 		logger.Err("federation", err, map[string]any{"room_id": room.ID, "user_id": st.UserID})
 		return
 	}
-	ev := VoiceStateEvent{Room: ref, State: w, Left: left}
+	ev := VoiceStateEvent{Room: ref, State: w, Left: change.Reason == "left", Change: change.Reason, ArrivalID: change.ArrivalID}
+	if change.PreviousRoomID != 0 {
+		if previous, err := s.roomRef(ctx, change.PreviousRoomID); err == nil {
+			ev.PreviousRoom = &previous
+		}
+	}
 	ctx = withoutExcludedPeer(ctx)
 	if dest != nil {
 		// Where they went is the destination's occupancy, so it goes only where that may be
@@ -947,11 +955,19 @@ func (h *Handler) VoiceState(c fiber.Ctx) error {
 	if err != nil {
 		return fail(c, err, map[string]any{"room_id": room.ID})
 	}
+	change := voice.StateChange{Reason: body.Change, ArrivalID: body.ArrivalID}
 	var movedTo int64
 	if body.Left {
+		change.Reason = "left"
 		movedTo = h.svc.movedToLocal(ctx, RequesterDomain(c), body.MovedTo)
 	}
-	if err := h.svc.voice.ApplyRemoteVoiceState(ctx, room, st, body.Left, movedTo); err != nil {
+	if !body.Left && change.Reason == "left" {
+		change.Reason = ""
+	}
+	if change.Reason == "moved" {
+		change.PreviousRoomID = h.svc.movedToLocal(ctx, RequesterDomain(c), body.PreviousRoom)
+	}
+	if err := h.svc.voice.ApplyRemoteVoiceState(ctx, room, st, change, movedTo); err != nil {
 		return fail(c, err, map[string]any{"room_id": room.ID})
 	}
 	return c.SendStatus(http.StatusNoContent)

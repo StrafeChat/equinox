@@ -184,7 +184,7 @@ func (s *Service) Stage(ctx context.Context, actor *auth.User, roomID, targetID 
 		// Before the event, so a client told it is on stage can publish at once.
 		s.pushGrant(ctx, room, st, perms, false, false)
 	}
-	s.publishState(ctx, room, st, false)
+	s.publishChange(ctx, room, st, StateChange{Reason: "stage"})
 
 	if !self {
 		changes := map[string]spaces.AuditChange{"room_id": {New: id.Format(room.ID)}}

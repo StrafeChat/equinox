@@ -35,7 +35,7 @@ func (f *fakeFed) RingRemoteCall(context.Context, string, *rooms.RoomWithPartici
 }
 func (f *fakeFed) DeclineRemoteCall(context.Context, string, *rooms.RoomWithParticipants, *auth.User) {
 }
-func (f *fakeFed) AfterVoiceStateChanged(context.Context, *rooms.RoomWithParticipants, *State, bool) {
+func (f *fakeFed) AfterVoiceStateChanged(context.Context, *rooms.RoomWithParticipants, *State, StateChange) {
 }
 func (f *fakeFed) AfterCallChanged(context.Context, *rooms.RoomWithParticipants, string, *Call, *auth.User, bool) {
 }
