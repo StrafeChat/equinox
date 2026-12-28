@@ -89,6 +89,16 @@ Permission snapshots are read from Scylla per operation. Upgrade every API and S
 process together: older nodes retain the permission cache race. See the deploy repository's
 release progress and upgrade notes before upgrading.
 
+## Federation discovery
+
+If the client API runs on a parent of `FEDERATION_DOMAIN` (for example,
+`FEDERATION_PUBLIC_URL=https://example.org/api` and `FEDERATION_DOMAIN=app.example.org`),
+serve `/.well-known/strafe` and proxy `/api/federation/v1/*` directly on
+`app.example.org` without redirects. Omit `/api` from the proxy path if the
+public URL has no path. Equinox advertises the identity host for signed requests
+and keeps the parent URL for clients. Development instances with
+`FEDERATION_ALLOW_INSECURE=true` retain the configured API address.
+
 ## Federation request limits
 
 The API allows 1,200 requests per minute per address under `/federation/v1` (IPv6

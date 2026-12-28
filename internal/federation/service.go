@@ -487,6 +487,22 @@ func (s *Service) spaceDomainsForUser(ctx context.Context, u *auth.User) map[str
 func (s *Service) Enabled() bool  { return s.fcfg.Enabled }
 func (s *Service) Domain() string { return s.fcfg.Domain }
 
+// When the client API moves to a parent domain, keep signed requests on
+// the identity host. Discovery does not grant authority over a parent.
+// Development proxies may be pinned to the exact configured API address.
+func advertisedFederationURL(cfg config.FederationConfig) string {
+	base := cfg.PublicURL
+	if !cfg.AllowInsecure {
+		host, _, _ := strings.Cut(cfg.Domain, ":")
+		u, err := url.Parse(base)
+		if err == nil && u.Scheme == "https" && strings.HasSuffix(host, "."+strings.ToLower(u.Hostname())) {
+			u.Host = cfg.Domain
+			base = u.String()
+		}
+	}
+	return base + BasePath
+}
+
 // Info is this instance's /.well-known/strafe document.
 func (s *Service) Info() *InstanceInfo {
 	return &InstanceInfo{
@@ -494,7 +510,7 @@ func (s *Service) Info() *InstanceInfo {
 		Version:       1,
 		APIURL:        s.fcfg.PublicURL,
 		GatewayURL:    s.fcfg.GatewayURL,
-		FederationURL: s.fcfg.PublicURL + BasePath,
+		FederationURL: advertisedFederationURL(s.fcfg),
 		KeyID:         s.signer.KeyID,
 		PublicKey:     s.signer.PublicKeyBase64(),
 		Software:      SoftwareInfo{Name: "strafe-equinox", Version: s.cfg.App.Version},

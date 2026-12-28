@@ -85,6 +85,8 @@ func TestDiscoveryFederationURL(t *testing.T) {
 		{strict, "b.example", "https://b.example/federation/v1", true},
 		{strict, "b.example", "https://API.b.example:443/api/federation/v1/", true},
 		{strict, "b.example:8443", "https://api.b.example:8443/api/federation/v1", true},
+		{strict, "app.example.org", "https://example.org/api/federation/v1", false},
+		{strict, "tenant.example.co.uk", "https://co.uk/api/federation/v1", false},
 		{strict, "b.example", "https://unrelated.example/api/federation/v1", false},
 		{strict, "b.example", "https://otherb.example/api/federation/v1", false},
 		{strict, "b.example", "https://b.example.other.example/api/federation/v1", false},
@@ -115,5 +117,45 @@ func TestDiscoveryFederationURL(t *testing.T) {
 				t.Fatal("cached a rejected endpoint")
 			}
 		})
+	}
+}
+
+func TestDiscoveryWithParentAPI(t *testing.T) {
+	cfg := config.FederationConfig{
+		Domain: "app.example.org", PublicURL: "https://example.org/api",
+		GatewayURL: "wss://example.org/gateway",
+	}
+	s := &Service{cfg: &config.Config{}, fcfg: cfg, signer: testSigner(t)}
+	app := fiber.New()
+	app.Get(WellKnownPath, NewHandler(s).Instance)
+	d := NewDiscovery(config.FederationConfig{})
+	d.httpClientFor(cfg.Domain).Transport = appTransport{app}
+	info, err := d.Lookup(t.Context(), cfg.Domain, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FederationURL != "https://app.example.org/api"+BasePath ||
+		info.APIURL != cfg.PublicURL || info.GatewayURL != cfg.GatewayURL ||
+		info.Domain != cfg.Domain || info.PublicKey != s.signer.PublicKeyBase64() {
+		t.Fatalf("unexpected discovery document: %+v", info)
+	}
+}
+
+func TestAdvertisedFederationURL(t *testing.T) {
+	for _, tc := range []struct {
+		domain, api string
+		insecure    bool
+		want        string
+	}{
+		{"app.example.org:8443", "https://EXAMPLE.org", false, "https://app.example.org:8443"},
+		{"example.org", "https://example.org/api", false, "https://example.org/api"},
+		{"example.org", "https://api.example.org", false, "https://api.example.org"},
+		{"myexample.org", "https://example.org", false, "https://example.org"},
+		{"app.example.org", "http://example.org:4100", true, "http://example.org:4100"},
+	} {
+		cfg := config.FederationConfig{Domain: tc.domain, PublicURL: tc.api, AllowInsecure: tc.insecure}
+		if got := advertisedFederationURL(cfg); got != tc.want+BasePath {
+			t.Errorf("domain %s, API %s: got %s, want %s", tc.domain, tc.api, got, tc.want+BasePath)
+		}
 	}
 }
