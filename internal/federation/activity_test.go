@@ -474,7 +474,7 @@ func TestActivityAudienceAndRelayRevocation(t *testing.T) {
 		queues[domain] = make(chan func(), 8)
 	}
 	got := map[string]PresenceEvent{}
-	s := &Service{fcfg: config.FederationConfig{Domain: "home.example"}, users: users, roomRepo: rr, repo: repo,
+	s := &Service{fcfg: config.FederationConfig{Domain: "home.example", Enabled: true}, users: users, roomRepo: rr, repo: repo,
 		outQueues: queues, deliver: func(_ context.Context, domain, method, path string, body any) error {
 			if method != http.MethodPost || path != "/users/presence" {
 				t.Fatalf("unexpected %s %s", method, path)
@@ -552,7 +552,7 @@ func TestActivityAudienceFailsClosed(t *testing.T) {
 	users := &adUsers{byID: map[int64]*auth.User{1: local, 2: peer}}
 	// A stale read-state row exists for a PM where the user is no longer a participant.
 	rr := activityStaleRooms{&adRooms{byID: map[int64]*rooms.Room{10: {ID: 10, Type: rooms.TypePM}}, participants: map[int64][]int64{10: {2}}}}
-	s := &Service{fcfg: config.FederationConfig{Domain: "home.example"}, users: users, roomRepo: rr}
+	s := &Service{fcfg: config.FederationConfig{Domain: "home.example", Enabled: true}, users: users, roomRepo: rr}
 	if got := s.activityAudience(ctx, local); len(got) != 0 {
 		t.Fatalf("stale PM exposed activity: %v", got)
 	}
