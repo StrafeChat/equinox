@@ -47,6 +47,8 @@ func errorStatus(err error) (int, string) {
 		return http.StatusForbidden, "sso_identity_blocked"
 	case errors.Is(err, ErrIdentityTaken):
 		return http.StatusConflict, "sso_identity_taken"
+	case errors.Is(err, ErrRegistering):
+		return http.StatusConflict, "sso_registering"
 	case errors.Is(err, ErrAlreadyLinked):
 		return http.StatusConflict, "sso_already_linked"
 	case errors.Is(err, ErrNotLinked):

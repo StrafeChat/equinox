@@ -38,6 +38,12 @@ type ExternalRegisterInput struct {
 	Email       string
 	Username    string
 	DateOfBirth time.Time
+	// Claim ties the provider's identity to the id the account is about to get, once nothing
+	// but storing it is left to do; an error means no account is created. The other order
+	// left an account nobody could sign in to whenever the identity turned out to be taken.
+	Claim func(ctx context.Context, userID int64) error
+	// Release gives the identity back when the account was not created after all.
+	Release func(ctx context.Context, userID int64)
 }
 
 // SSOBackend is implemented by the service NewService returns.
@@ -45,7 +51,8 @@ type SSOBackend interface {
 	// SignInExternal is Login after the password: the ban check, the account's own second
 	// factor (an MFA challenge, as from Login), then a session.
 	SignInExternal(ctx context.Context, u *User, ip, userAgent string) (*LoginResult, error)
-	// RegisterExternal is Register without a password.
+	// RegisterExternal is Register without a password: either an account that holds its
+	// identity comes out of it, or no account at all.
 	RegisterExternal(ctx context.Context, in ExternalRegisterInput) (*User, error)
 	// LoginLinkingSSO is Login for a person who has just proven an SSO identity and is
 	// signing in with their password to link it: on an SSO-only instance it is the one
@@ -61,7 +68,7 @@ func (s *service) SignInExternal(ctx context.Context, u *User, ip, userAgent str
 }
 
 func (s *service) RegisterExternal(ctx context.Context, in ExternalRegisterInput) (*User, error) {
-	return s.register(ctx, RegisterInput{Email: in.Email, Username: in.Username, DateOfBirth: in.DateOfBirth}, true)
+	return s.register(ctx, RegisterInput{Email: in.Email, Username: in.Username, DateOfBirth: in.DateOfBirth}, &in)
 }
 
 func (s *service) LoginLinkingSSO(ctx context.Context, email, password, ip, userAgent string) (*LoginResult, error) {

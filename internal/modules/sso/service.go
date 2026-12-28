@@ -42,6 +42,7 @@ var (
 	ErrNoAccount        = errors.New("no account on this instance uses this sign-in, and new accounts can't be created through it")
 	ErrIdentityBlocked  = errors.New("this sign-in can no longer be used on this instance")
 	ErrIdentityTaken    = errors.New("this sign-in is already linked to another account")
+	ErrRegistering      = errors.New("an account for this sign-in is being created right now, try again in a minute")
 	ErrAlreadyLinked    = errors.New("this account is already linked to a different sign-in, disconnect it first")
 	ErrNotLinked        = errors.New("this account is not linked to single sign-on")
 	ErrIdentityMismatch = errors.New("that is not the sign-in linked to this account")
@@ -52,10 +53,13 @@ var (
 )
 
 const (
-	stateTTL        = 10 * time.Minute
-	ticketTTL       = 15 * time.Minute
-	stepUpTTL       = 5 * time.Minute
-	reauthMaxAge    = 10 * time.Minute
+	stateTTL     = 10 * time.Minute
+	ticketTTL    = 15 * time.Minute
+	stepUpTTL    = 5 * time.Minute
+	reauthMaxAge = 10 * time.Minute
+	// How long an identity claimed for an account that is not there yet counts as one being
+	// registered. Far longer than storing an account takes.
+	registeringFor  = time.Minute
 	clientWeb       = "web"
 	clientMobile    = "mobile"
 	clientDesktop   = "desktop"
@@ -388,8 +392,13 @@ func (s *Service) completeLogin(ctx context.Context, v *verified, ip, userAgent 
 		if u != nil {
 			return s.signIn(ctx, u, ip, userAgent)
 		}
-		// The account is gone and its deletion did not release the identity (a crash
-		// mid-way): release it now and treat the identity as new.
+		// Claimed a moment ago: another window is registering the account this very second
+		// (Register claims first). Releasing it would leave that account without its identity.
+		if s.now().Sub(ident.LinkedAt) < registeringFor {
+			return nil, ErrRegistering
+		}
+		// The account is gone and its deletion did not release the identity, or registering it
+		// stopped half-way (a crash): release it now and treat the identity as new.
 		if err := s.repo.Release(ctx, v.issuer, v.subject, ident.UserID); err != nil {
 			return nil, err
 		}
@@ -575,17 +584,24 @@ func (s *Service) Register(ctx context.Context, in RegisterInput, ip, userAgent 
 	} else if ident != nil {
 		return nil, ErrIdentityTaken
 	}
-	u, err := s.accounts.RegisterExternal(ctx, auth.ExternalRegisterInput{Email: tk.Email, Username: in.Username, DateOfBirth: in.DateOfBirth})
+	u, err := s.accounts.RegisterExternal(ctx, auth.ExternalRegisterInput{
+		Email: tk.Email, Username: in.Username, DateOfBirth: in.DateOfBirth,
+		// Two registrations can race for one identity: the one that loses here creates nothing.
+		Claim: func(ctx context.Context, userID int64) error {
+			_, err := s.link(ctx, &verified{issuer: tk.Issuer, subject: tk.Subject, email: tk.Email}, userID)
+			return err
+		},
+		Release: func(ctx context.Context, userID int64) {
+			if err := s.repo.Release(ctx, tk.Issuer, tk.Subject, userID); err != nil {
+				// Not stuck: the next sign-in after registeringFor finds no account and frees it.
+				logger.Err("sso", err, map[string]any{"stage": "register_release", "user_id": userID})
+			}
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
 	_ = s.store.Del(ctx, regKeyPrefix+hashHex(in.Ticket))
-	if _, err := s.link(ctx, &verified{issuer: tk.Issuer, subject: tk.Subject, email: tk.Email}, u.ID); err != nil {
-		// Two registrations raced for one identity and this one lost: the account exists
-		// but is not linked. Say so rather than sign it in as if it were.
-		logger.Err("sso", err, map[string]any{"stage": "register_link", "user_id": u.ID})
-		return nil, err
-	}
 	return s.accounts.SignInExternal(ctx, u, ip, userAgent)
 }
 

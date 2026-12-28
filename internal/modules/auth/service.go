@@ -158,13 +158,14 @@ func (s *service) Register(ctx context.Context, in RegisterInput) (*User, error)
 	if s.cfg.SSO.Required() {
 		return nil, ErrSSORequired
 	}
-	return s.register(ctx, in, false)
+	return s.register(ctx, in, nil)
 }
 
-// register is both kinds of registration. external is an SSO one: the provider vouched for
+// register is both kinds of registration. sso is set for an SSO one: the provider vouched for
 // the email and admitted the person, so there is no password and no invite to spend (the
 // first-account claim still applies), and the address is stored verified.
-func (s *service) register(ctx context.Context, in RegisterInput, external bool) (*User, error) {
+func (s *service) register(ctx context.Context, in RegisterInput, sso *ExternalRegisterInput) (*User, error) {
+	external := sso != nil
 	// Without the instance module there is no way to redeem an invite, so invite-only can
 	// only mean "closed" - what the flag did before invites existed.
 	if s.cfg.Flags.InviteOnly && s.gate == nil && !external {
@@ -289,6 +290,20 @@ func (s *service) register(ctx context.Context, in RegisterInput, external bool)
 		},
 		DateOfBirth: in.DateOfBirth,
 		Locale:      "en-US",
+	}
+
+	if external && sso.Claim != nil {
+		defer func() {
+			if !registered && sso.Release != nil {
+				// Even when the request itself is what gave up.
+				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer cancel()
+				sso.Release(rctx, userID)
+			}
+		}()
+		if err := sso.Claim(ctx, userID); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := s.repo.Create(ctx, u); err != nil {

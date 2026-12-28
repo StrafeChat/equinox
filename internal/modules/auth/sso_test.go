@@ -136,3 +136,62 @@ func (openGate) ClaimBootstrap(context.Context, int64) (bool, error) { return fa
 func (openGate) ReleaseBootstrap(context.Context) error              { return nil }
 func (openGate) Consume(context.Context, string) (bool, error)       { return false, nil }
 func (openGate) SetInstanceAdmin(context.Context, int64, bool) error { return nil }
+
+// firstGate is an instance nobody has registered on yet.
+type firstGate struct {
+	openGate
+	claimed  int64
+	released bool
+	admin    int64
+}
+
+func (g *firstGate) IsBootstrapped(context.Context) (bool, error) { return false, nil }
+func (g *firstGate) ClaimBootstrap(_ context.Context, id int64) (bool, error) {
+	g.claimed = id
+	return true, nil
+}
+func (g *firstGate) ReleaseBootstrap(context.Context) error { g.released = true; return nil }
+func (g *firstGate) SetInstanceAdmin(_ context.Context, id int64, _ bool) error {
+	g.admin = id
+	return nil
+}
+
+func TestRegisterExternalCreatesNoAccountWithoutItsIdentity(t *testing.T) {
+	ctx := context.Background()
+	taken := errors.New("identity taken")
+	s, users := ssoTestService(t, config.SSOModeRequired)
+	gate := &firstGate{}
+	s.gate = gate
+	var claimedFor, releasedFor int64
+	in := ExternalRegisterInput{
+		Email: "ada@example.org", Username: "ada", DateOfBirth: time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC),
+		Claim: func(_ context.Context, id int64) error {
+			if row, _ := users.GetByID(ctx, id); row != nil {
+				t.Error("claimed after the account was stored")
+			}
+			claimedFor = id
+			return taken
+		},
+		Release: func(_ context.Context, id int64) { releasedFor = id },
+	}
+	if _, err := s.RegisterExternal(ctx, in); !errors.Is(err, taken) {
+		t.Fatal(err)
+	}
+	if used, _ := users.EmailExists(ctx, in.Email); used {
+		t.Fatal("the email is held by an account nobody can sign in to")
+	}
+	if !gate.released || gate.admin != 0 {
+		t.Fatalf("the instance's first account was used up: %+v", gate)
+	}
+	if releasedFor == 0 || releasedFor != claimedFor {
+		t.Fatalf("claimed for %d, released for %d", claimedFor, releasedFor)
+	}
+
+	// Free again: the same registration goes through, and keeps what it claimed.
+	releasedFor = 0
+	in.Claim = func(_ context.Context, id int64) error { claimedFor = id; return nil }
+	u, err := s.RegisterExternal(ctx, in)
+	if err != nil || u.ID != claimedFor || releasedFor != 0 || gate.admin != u.ID {
+		t.Fatalf("%+v %v, claimed for %d, released for %d, admin %d", u, err, claimedFor, releasedFor, gate.admin)
+	}
+}

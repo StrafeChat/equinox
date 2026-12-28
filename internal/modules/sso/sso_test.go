@@ -170,6 +170,10 @@ type fakeAccounts struct {
 	next   int64
 	mfa    map[int64]bool
 	banned map[int64]bool
+	// beforeClaim runs once everything about a registration checked out, createErr is what
+	// storing the account then answers.
+	beforeClaim func()
+	createErr   error
 }
 
 func newFakeAccounts() *fakeAccounts {
@@ -226,6 +230,20 @@ func (a *fakeAccounts) SignInExternal(_ context.Context, u *auth.User, _, _ stri
 func (a *fakeAccounts) RegisterExternal(ctx context.Context, in auth.ExternalRegisterInput) (*auth.User, error) {
 	if t, _ := a.UsernameTaken(ctx, in.Username); t {
 		return nil, auth.ErrUsernameTaken
+	}
+	if a.beforeClaim != nil {
+		a.beforeClaim()
+	}
+	a.mu.Lock()
+	next := a.next + 1 // what add hands out
+	a.mu.Unlock()
+	if err := in.Claim(ctx, next); err != nil {
+		in.Release(ctx, next)
+		return nil, err
+	}
+	if a.createErr != nil {
+		in.Release(ctx, next)
+		return nil, a.createErr
 	}
 	return a.add(in.Email, in.Username, "", true), nil
 }
@@ -540,11 +558,75 @@ func TestDeletionReleasesOrBlocks(t *testing.T) {
 	}
 	// An account whose deletion never released its identity (a crash mid-way).
 	carol := h.accts.add("carol@example.org", "carol", "", true)
-	_, _ = h.repo.Claim(ctx, h.cfg.SSO.Issuer, "sub-carol", carol.ID, time.Now())
+	_, _ = h.repo.Claim(ctx, h.cfg.SSO.Issuer, "sub-carol", carol.ID, time.Now().Add(-2*registeringFor))
 	delete(h.accts.byID, carol.ID)
 	if out, err := h.roundTrip(t, "", 0, person("sub-carol", "carol@example.org")); err != nil || out.Kind != OutcomeRegister {
 		t.Fatalf("orphan: %+v %v", out, err)
 	}
+}
+
+// A registration that does not get its identity must not leave an account behind: it would hold
+// the email and the username, and nobody could sign in to it.
+func TestRegistrationWithoutItsIdentityCreatesNothing(t *testing.T) {
+	ctx := context.Background()
+	in := func(ticket string) RegisterInput {
+		return RegisterInput{Ticket: ticket, Username: "ada", DateOfBirth: time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)}
+	}
+	ticketFor := func(h *harness) string {
+		out, err := h.roundTrip(t, "", 0, person("sub-1", "ada@example.org"))
+		if err != nil || out.Kind != OutcomeRegister {
+			t.Fatalf("%+v %v", out, err)
+		}
+		return out.Ticket
+	}
+
+	t.Run("another registration got there first", func(t *testing.T) {
+		h := newHarness(t, nil)
+		ticket := ticketFor(h)
+		h.accts.beforeClaim = func() { _, _ = h.repo.Claim(ctx, h.cfg.SSO.Issuer, "sub-1", 7, time.Now()) }
+		if _, err := h.svc.Register(ctx, in(ticket), "", ""); !errors.Is(err, ErrIdentityTaken) {
+			t.Fatal(err)
+		}
+		if len(h.accts.byID) != 0 {
+			t.Fatalf("an account was left behind: %+v", h.accts.byID)
+		}
+		if id, _ := h.repo.Get(ctx, h.cfg.SSO.Issuer, "sub-1"); id == nil || id.UserID != 7 {
+			t.Fatalf("the winner lost its identity: %+v", id)
+		}
+	})
+	t.Run("the account could not be stored", func(t *testing.T) {
+		h := newHarness(t, nil)
+		ticket := ticketFor(h)
+		h.accts.createErr = auth.ErrEmailInUse
+		if _, err := h.svc.Register(ctx, in(ticket), "", ""); !errors.Is(err, auth.ErrEmailInUse) {
+			t.Fatal(err)
+		}
+		if id, _ := h.repo.Get(ctx, h.cfg.SSO.Issuer, "sub-1"); id != nil {
+			t.Fatalf("the identity stayed claimed: %+v", id)
+		}
+		// Nothing is used up: the same ticket works once the reason is gone.
+		h.accts.createErr = nil
+		if res, err := h.svc.Register(ctx, in(ticket), "", ""); err != nil || res.Token == "" {
+			t.Fatalf("%+v %v", res, err)
+		}
+	})
+	t.Run("a sign-in while the account is being stored", func(t *testing.T) {
+		h := newHarness(t, nil)
+		now := time.Now()
+		h.svc.now = func() time.Time { return now }
+		_, _ = h.repo.Claim(ctx, h.cfg.SSO.Issuer, "sub-1", 7, now)
+		if _, err := h.roundTrip(t, "", 0, person("sub-1", "ada@example.org")); !errors.Is(err, ErrRegistering) {
+			t.Fatal(err)
+		}
+		if id, _ := h.repo.Get(ctx, h.cfg.SSO.Issuer, "sub-1"); id == nil {
+			t.Fatal("the identity was taken from an account being created")
+		}
+		// Registering it stopped half-way: a minute later the person starts afresh.
+		now = now.Add(registeringFor + time.Second)
+		if out, err := h.roundTrip(t, "", 0, person("sub-1", "ada@example.org")); err != nil || out.Kind != OutcomeRegister {
+			t.Fatalf("%+v %v", out, err)
+		}
+	})
 }
 
 func TestBannedAccountIsRefused(t *testing.T) {
