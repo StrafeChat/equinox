@@ -359,6 +359,11 @@ Go identifiers, error strings, docs:
   go out debounced. Which reminder someone asked for stays on their own instance and is never
   relayed; `StartEventWorker` sends them as a PM from the official account. Changing events is
   **Manage Events** (bit 33, space-scoped) and audit-logged; answering needs only seeing one.
+- **Who is in a thread (`threads/members.go`, `federation/space_threads.go`)** is the space's
+  origin's to say; a mirror asks it (`thread.*` in `/spaces/manage`) and keeps a copy, which
+  the view rule, notifications and badges read. Change it only through `changeMembers`, which
+  writes, tells the clients and reports what to relay. An instance is told who is in a private
+  thread only while someone there can view it.
 - **Commands (`internal/modules/commands`, `docs/pages/04c-commands.md` in the web repo)**: an
   application declares them, the person's instance and the bot's each check a use (`check`) by
   their own copy of the space, and the space's origin keeps who may use what

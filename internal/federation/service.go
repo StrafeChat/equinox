@@ -25,6 +25,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/relationships"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
+	"github.com/StrafeChat/equinox/internal/modules/threads"
 	"github.com/StrafeChat/equinox/internal/modules/voice"
 	"github.com/StrafeChat/equinox/internal/safego"
 	"github.com/StrafeChat/equinox/internal/stargate"
@@ -51,6 +52,8 @@ type Service struct {
 	// spaceSvc applies what peers say about spaces and serves their members' requests
 	// (SetSpaces hands in the API's fully wired instance; until then an internal one).
 	spaceSvc *spaces.Service
+	// threads is the API's threads service (SetThreads); nil in a process without it.
+	threads *threads.Service
 	// voice is the API's voice service (SetVoice); nil in a process without voice, where
 	// relayed calls are acknowledged and ignored.
 	voice *voice.Service
@@ -181,6 +184,9 @@ func (s *Service) SetSpaces(svc *spaces.Service) {
 func (s *Service) SetThreadHooks(h messages.ThreadHooks) {
 	s.msgSvc.SetThreadHooks(peerThreadHooks{h})
 }
+
+// SetThreads hands in the threads module for who is in a thread (space_threads.go).
+func (s *Service) SetThreads(t *threads.Service) { s.threads = t }
 
 // SetMediaSigner hands in the instance's image proxy. This engine serves messages through its
 // own messages service (a mirror's history, a peer's write coming back as MESSAGE_CREATE), and

@@ -14,6 +14,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/messages"
+	"github.com/StrafeChat/equinox/internal/modules/spaces"
 )
 
 type Handler struct {
@@ -30,24 +31,37 @@ func badID(c fiber.Ctx, what string) error {
 	return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid " + what + " id"})
 }
 
-func fail(c fiber.Ctx, err error, fields map[string]any) error {
+// HTTPError is the status and body a refusal is answered with, here and to another instance
+// asking for one of its members; ok is false for what is not theirs to know.
+func HTTPError(err error) (status int, body fiber.Map, ok bool) {
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrMessageNotFound):
-		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+		return http.StatusNotFound, fiber.Map{"error": err.Error()}, true
 	case errors.Is(err, ErrSlowmode):
-		return c.Status(http.StatusTooManyRequests).JSON(fiber.Map{"error": err.Error(), "code": "slowmode"})
+		return http.StatusTooManyRequests, fiber.Map{"error": err.Error(), "code": "slowmode"}, true
 	case errors.Is(err, ErrModeratedTag):
-		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "moderated_tag"})
+		return http.StatusForbidden, fiber.Map{"error": err.Error(), "code": "moderated_tag"}, true
 	case errors.Is(err, ErrTagRequired), errors.Is(err, ErrTooManyPostTags), errors.Is(err, ErrUnknownTag),
 		errors.Is(err, ErrNotForum), errors.Is(err, ErrNotPost):
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": postErrorCode(err)})
+		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": postErrorCode(err)}, true
 	case errors.Is(err, ErrMissingPerm), errors.Is(err, ErrNotMember), errors.Is(err, ErrNotInvitable), errors.Is(err, ErrLocked):
-		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error()})
+		return http.StatusForbidden, fiber.Map{"error": err.Error()}, true
 	case errors.Is(err, ErrNotThread), errors.Is(err, ErrNotTextChannel), errors.Is(err, ErrInvalidName),
 		errors.Is(err, ErrInvalidAutoArchive), errors.Is(err, ErrAlreadyThread), errors.Is(err, ErrTooManyThreads),
 		errors.Is(err, ErrArchived), errors.Is(err, ErrRemoteSpace), errors.Is(err, ErrCannotViewParent),
 		errors.Is(err, ErrInvalidSlowmode), errors.Is(err, ErrSystemMessageThread):
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return http.StatusBadRequest, fiber.Map{"error": err.Error()}, true
+	}
+	// What a mirrored space's origin answered, or that it did not.
+	if status, msg, ok := spaces.HTTPError(err); ok {
+		return status, fiber.Map{"error": msg}, true
+	}
+	return 0, nil, false
+}
+
+func fail(c fiber.Ctx, err error, fields map[string]any) error {
+	if status, body, ok := HTTPError(err); ok {
+		return c.Status(status).JSON(body)
 	}
 	logger.Err("threads", err, fields)
 	return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})

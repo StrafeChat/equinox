@@ -346,9 +346,16 @@ func (s *Service) republishMemberVisibility(ctx context.Context, spaceID, userID
 		}
 	}
 	for _, roomID := range lost {
-		stargate.PublishToUserIn(ctx, s.redis, userID, stargate.InSpace(spaceID).About(roomID), "SPACE_ROOM_DELETE", map[string]interface{}{"room_id": id.Format(roomID), "space_id": id.Format(spaceID)}, s.stargateRegion())
-		s.lostAccess(ctx, spaceID, roomID, []int64{userID})
+		s.RoomClosedTo(ctx, spaceID, roomID, userID)
 	}
+}
+
+// RoomClosedTo tells someone that a room they could view is gone for them.
+func (s *Service) RoomClosedTo(ctx context.Context, spaceID, roomID, userID int64) {
+	if s.redis != nil {
+		stargate.PublishToUserIn(ctx, s.redis, userID, stargate.InSpace(spaceID).About(roomID), "SPACE_ROOM_DELETE", map[string]interface{}{"room_id": id.Format(roomID), "space_id": id.Format(spaceID)}, s.stargateRegion())
+	}
+	s.lostAccess(ctx, spaceID, roomID, []int64{userID})
 }
 
 // publishRoomCreate sends SPACE_ROOM_CREATE to members who can view a room. The payload names

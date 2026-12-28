@@ -18,6 +18,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
+	"github.com/StrafeChat/equinox/internal/modules/threads"
 	"github.com/StrafeChat/equinox/internal/modules/voice"
 	"github.com/StrafeChat/equinox/internal/safego"
 )
@@ -326,6 +327,16 @@ func (s *Service) applyRelay(ctx context.Context, origin string, ev RelayEvent) 
 			return err
 		}
 		return s.applySpaceEvent(ctx, m, b)
+	case "/spaces/threads/members":
+		var b SpaceThreadMembersEvent
+		if err := json.Unmarshal(ev.Body, &b); err != nil {
+			return err
+		}
+		m, err := s.mirrorOf(ctx, origin, b.Space)
+		if err != nil {
+			return err
+		}
+		return s.applyThreadMembers(ctx, m, b)
 	case "/spaces/commands":
 		var b SpaceCommandsEvent
 		if err := json.Unmarshal(ev.Body, &b); err != nil {
@@ -770,6 +781,11 @@ func (h *Handler) SpaceManage(c fiber.Ctx) error {
 		if strings.HasPrefix(body.Op, "voice.") {
 			return voiceFail(c, err, map[string]any{"space_id": sp.ID, "op": body.Op})
 		}
+		if strings.HasPrefix(body.Op, "thread.") {
+			if status, refusal, ok := threads.HTTPError(err); ok {
+				return c.Status(status).JSON(refusal)
+			}
+		}
 		return spaceFail(c, err, map[string]any{"space_id": sp.ID, "op": body.Op})
 	}
 	reply := SpaceManageReply{Events: capture.take()}
@@ -1079,6 +1095,8 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		return s.runNoteOp(ctx, op, actor, spaceID, params)
 	case "event.create", "event.update", "event.cover", "event.delete", "event.answer", "event.people":
 		return s.runEventOp(ctx, op, actor, spaceID, params)
+	case threads.OpJoin, threads.OpLeave, threads.OpAdd, threads.OpRemove:
+		return nil, s.runThreadOp(ctx, op, actor, spaceID, params)
 	case "bots.list", "bot.report", "bot.reports.dismiss":
 		return s.runBotOp(ctx, op, actor, spaceID, params)
 	case "commands.set":
@@ -2070,6 +2088,7 @@ func (s *Service) ResyncMirror(ctx context.Context, m *SpaceMapping) error {
 		}
 	}
 	s.applySnapshotEvents(ctx, origin, m.SpaceID, &snap, asked)
+	s.applySnapshotThreads(ctx, origin, m.SpaceID, &snap)
 	s.applySnapshotCommands(ctx, origin, m.SpaceID, snap.Commands)
 	s.dropMirrorIfEmpty(ctx, m)
 	s.applyVoiceRooms(ctx, origin, snap.VoiceRooms, asked) // nothing to apply to if it just went

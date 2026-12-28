@@ -1350,6 +1350,44 @@ func (s *Service) ViewersOf(ctx context.Context, spaceID, roomID int64) ([]int64
 	return canView, false
 }
 
+// RoomsSeenBy is which of the rooms anyone among users can view, by ViewersOf's rule but from
+// one read of the space. A room the space does not have yet is an error: nothing can be said of
+// who sees it.
+func (s *Service) RoomsSeenBy(ctx context.Context, spaceID int64, roomIDs []int64, users map[int64]struct{}) (map[int64]bool, error) {
+	snap, err := s.Snapshot(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	unknown := func(rid int64) bool { _, known := snap.Meta[rid]; return !known }
+	if slices.ContainsFunc(roomIDs, unknown) {
+		// The cached snapshot may have raced a room's creation, as in ViewersOf.
+		s.invalidateSnapshot(ctx, spaceID)
+		if snap, err = s.Snapshot(ctx, spaceID); err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(roomIDs, unknown) {
+			return nil, ErrInvalidRoom
+		}
+	}
+	all, err := s.repo.ListMembers(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	members := make([]SpaceMember, 0, len(users))
+	for _, m := range all {
+		if _, ok := users[m.UserID]; ok {
+			members = append(members, m)
+		}
+	}
+	bases := snap.memberBases(members)
+	out := make(map[int64]bool, len(roomIDs))
+	for _, rid := range roomIDs {
+		canView, _ := snap.splitViewers(rid, members, bases, s.threadRoster(ctx, rid))
+		out[rid] = len(canView) > 0
+	}
+	return out, nil
+}
+
 // ThreadState is the per-viewer part of a thread's wire form: Discord's message_count and
 // member_count, and whether the viewer has joined.
 type ThreadState struct {

@@ -40,6 +40,7 @@ func SetupMessagesRoutes(d Deps) {
 		spaceSvc.SetFederator(d.Federation)
 		threadSvc.SetFederation(d.Federation)
 		d.Federation.SetThreadHooks(threadSvc)
+		d.Federation.SetThreads(threadSvc)
 	}
 	msgSvc.SetThreadHooks(threadSvc)
 	registerThreadRoutes(d, requireAuth, threadSvc)

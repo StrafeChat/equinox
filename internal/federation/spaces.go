@@ -124,9 +124,8 @@ type SpaceRoomWire struct {
 	// after the room is made, so it is only sent when set; an instance that predates it shows
 	// a voice room where its people can listen.
 	Stage bool `json:"stage,omitempty"`
-	// Thread is set for a thread room (type 6): its state as the origin holds it. Thread
-	// membership is not mirrored, so on a mirror a private thread reaches only those who see
-	// every private thread: the owner, Administrators and Manage Threads holders.
+	// Thread is set for a thread room (type 6): its state as the origin holds it. Who is in it
+	// travels apart (space_threads.go), only to instances with someone who may view it.
 	Thread *ThreadWire `json:"thread,omitempty"`
 	// A link room's URL, a forum room's settings, a forum post's tags and pin (rooms/forum.go).
 	// Tag ids are the origin's on every instance: a post names the same ids its forum does. An
@@ -190,6 +189,9 @@ type SpaceSnapshot struct {
 	// missing (snapshotEvents).
 	Events         []SpaceEventWire `json:"events,omitempty"`
 	EventsComplete bool             `json:"events_complete,omitempty"`
+	// ThreadMembers is who is in the threads the asking instance has a viewer of: every private
+	// one, and active public ones. Nil when it could not be told (snapshotThreadMembers).
+	ThreadMembers *[]SpaceThreadMembers `json:"thread_members,omitempty"`
 	// Commands is who may use which bots' commands (commands.go).
 	Commands *[]CommandSettingsWire `json:"commands,omitempty"`
 }
@@ -598,6 +600,7 @@ func (s *Service) snapshot(ctx context.Context, sp *spaces.Space, peer string) (
 	}
 	out.VoiceRooms = s.voiceRoomsFor(ctx, sp.ID, peer, roomList)
 	out.Events, out.EventsComplete = s.snapshotEvents(ctx, sp.ID, peer)
+	out.ThreadMembers = s.snapshotThreadMembers(ctx, sp.ID, peer, roomList)
 	out.Commands = s.snapshotCommands(ctx, sp.ID)
 	return out, nil
 }
@@ -1238,6 +1241,7 @@ func (s *Service) applyJoinSnapshot(ctx context.Context, domain string, user *au
 		s.storeMirrorPeers(ctx, m.SpaceID, domain, snap.Peers)
 		// The newcomer may see events nobody here could before.
 		s.applySnapshotEvents(ctx, domain, m.SpaceID, &snap, time.Time{})
+		s.applySnapshotThreads(ctx, domain, m.SpaceID, &snap)
 		return s.spaceSvc.GetSpace(ctx, m.SpaceID)
 	}
 	s.completeSnapshot(ctx, domain, &snap)
@@ -1253,6 +1257,7 @@ func (s *Service) applyJoinSnapshot(ctx context.Context, domain string, user *au
 	}
 	s.storeMirrorPeers(ctx, spec.Space.ID, domain, snap.Peers)
 	s.applySnapshotEvents(ctx, domain, spec.Space.ID, &snap, time.Time{})
+	s.applySnapshotThreads(ctx, domain, spec.Space.ID, &snap)
 	s.applySnapshotCommands(ctx, domain, spec.Space.ID, snap.Commands)
 	s.spaceSvc.AnnounceMirrorMember(ctx, spec.Space.ID, user.ID)
 	s.touchPeer(ctx, domain)

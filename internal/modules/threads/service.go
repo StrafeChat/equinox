@@ -71,11 +71,6 @@ var (
 	ErrSlowmode            = errors.New("slow down: this forum's slowmode limits how often you can start a post")
 )
 
-// Federation tells whether a space is hosted on another instance.
-type Federation interface {
-	RemoteSpaceOrigin(ctx context.Context, spaceID int64) string
-}
-
 type Service struct {
 	rooms  rooms.Repository
 	msgs   messages.Repository
@@ -350,6 +345,7 @@ func (s *Service) create(ctx context.Context, actorID int64, parent *rooms.Room,
 	// Tell the other instances first: a mirror must know the thread before the notice
 	// (relayed as a message in the same per-peer order) names it.
 	s.spaces.FedRoomChanged(ctx, spaceID, threadID, false)
+	s.relayMembers(ctx, room, []rooms.ThreadMember{{RoomID: threadID, UserID: actorID, JoinedAt: now}}, nil)
 	if !private && parent.Type != rooms.TypeForum {
 		// Discord's THREAD_CREATED notice in the channel: "X started a thread: name". A forum
 		// has no messages of its own; its posts are its content.
@@ -558,12 +554,18 @@ func (s *Service) Join(ctx context.Context, userID, threadID int64) error {
 	if room.ThreadIsArchived() {
 		return ErrArchived
 	}
+	if asked, err := s.askOrigin(ctx, OpJoin, room, userID, userID); asked {
+		return err
+	}
 	return s.addMembers(ctx, room, []int64{userID})
 }
 
 func (s *Service) Leave(ctx context.Context, userID, threadID int64) error {
 	room, err := s.loadThread(ctx, threadID)
 	if err != nil {
+		return err
+	}
+	if asked, err := s.askOrigin(ctx, OpLeave, room, userID, userID); asked {
 		return err
 	}
 	return s.removeMember(ctx, room, userID)
@@ -601,6 +603,9 @@ func (s *Service) AddMember(ctx context.Context, actorID, threadID, targetID int
 	if err != nil || !permissions.Has(tp, permissions.PermViewRoom) {
 		return ErrCannotViewParent
 	}
+	if asked, err := s.askOrigin(ctx, OpAdd, room, actorID, targetID); asked {
+		return err
+	}
 	return s.addMembers(ctx, room, []int64{targetID})
 }
 
@@ -617,58 +622,10 @@ func (s *Service) RemoveMember(ctx context.Context, actorID, threadID, targetID 
 	if !permissions.Has(p, permissions.PermManageThreads) && room.CreatorID != actorID {
 		return ErrMissingPerm
 	}
+	if asked, err := s.askOrigin(ctx, OpRemove, room, actorID, targetID); asked {
+		return err
+	}
 	return s.removeMember(ctx, room, targetID)
-}
-
-func (s *Service) addMembers(ctx context.Context, room *rooms.Room, userIDs []int64) error {
-	now := time.Now().UTC()
-	added := make([]map[string]interface{}, 0, len(userIDs))
-	for _, uid := range userIDs {
-		if member, _ := s.rooms.IsThreadMember(ctx, room.ID, uid); member {
-			continue
-		}
-		if err := s.rooms.AddThreadMember(ctx, room.ID, uid, now); err != nil {
-			return err
-		}
-		added = append(added, map[string]interface{}{"user_id": id.Format(uid), "joined_at": now})
-		if room.ThreadIsPrivate() {
-			// Being added is how someone first learns of a private thread - Discord sends
-			// THREAD_CREATE to the person added, so the client has the room to show.
-			if t, err := s.thread(ctx, uid, room); err == nil {
-				s.publishToUser(ctx, uid, room, "THREAD_CREATE", s.threadJSON(t))
-			}
-		}
-		s.publishToUser(ctx, uid, room, "THREAD_MEMBER_UPDATE", map[string]interface{}{"joined": true})
-	}
-	if len(added) == 0 {
-		return nil
-	}
-	n, _ := s.rooms.CountThreadMembers(ctx, room.ID)
-	s.publish(ctx, room, "THREAD_MEMBERS_UPDATE", map[string]interface{}{
-		"added_members": added, "removed_member_ids": []string{}, "member_count": n,
-	})
-	return nil
-}
-
-func (s *Service) removeMember(ctx context.Context, room *rooms.Room, userID int64) error {
-	member, err := s.rooms.IsThreadMember(ctx, room.ID, userID)
-	if err != nil {
-		return err
-	}
-	if !member {
-		return nil
-	}
-	// A private thread's events go to its members: tell the leaver while they still count.
-	recipients := s.recipients(ctx, room)
-	if err := s.rooms.RemoveThreadMember(ctx, room.ID, userID); err != nil {
-		return err
-	}
-	n, _ := s.rooms.CountThreadMembers(ctx, room.ID)
-	s.publishTo(ctx, room, recipients, "THREAD_MEMBERS_UPDATE", map[string]interface{}{
-		"added_members": []interface{}{}, "removed_member_ids": []string{id.Format(userID)}, "member_count": n,
-	})
-	s.publishToUser(ctx, userID, room, "THREAD_MEMBER_UPDATE", map[string]interface{}{"joined": false})
-	return nil
 }
 
 // ListMembers is a thread's members with their profiles, for anyone who can see the thread.
