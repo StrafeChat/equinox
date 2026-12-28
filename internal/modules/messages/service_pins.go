@@ -202,8 +202,7 @@ func (s *Service) postPinNotice(ctx context.Context, room *rooms.Room, participa
 	if err := s.repo.Create(ctx, notice); err != nil {
 		return
 	}
-	fanout := s.spaceParticipants(ctx, room, participants)
-	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, lastMessageParticipants(room, fanout), notice.ID)
+	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, lastMessageParticipants(room, participants), notice.ID)
 	if s.redis != nil && s.cfg != nil {
 		s.publishRoom(ctx, room, room.ID, "MESSAGE_CREATE", s.messageEventPayload(notice))
 	}

@@ -309,7 +309,6 @@ func (s *Service) CreateFromWebhook(ctx context.Context, in *WebhookSend) (*Mess
 	if len(users) > MaxMentionsPerMessage || len(roles) > MaxMentionsPerMessage {
 		return nil, ErrTooManyMentions
 	}
-	participants := s.spaceParticipants(ctx, room, nil)
 	webhookID := in.WebhookID
 	m := &Message{
 		RoomID:          room.ID,
@@ -337,13 +336,13 @@ func (s *Service) CreateFromWebhook(ctx context.Context, in *WebhookSend) (*Mess
 	if room.Type == rooms.TypeThread && s.threads != nil {
 		// Active again, unarchived; the people it mentions join. The webhook does not.
 		s.threads.OnThreadMessage(ctx, room, 0, users)
-		participants = s.spaceParticipants(ctx, room, nil)
 	}
 	s.claimUploads(ctx, room.ID, m.ID, attachments)
-	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, lastMessageParticipants(room, participants), m.ID)
+	participants := s.notificationParticipants(ctx, room, m, nil)
+	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, nil, m.ID)
 	notifyUserIDs := users
 	var fromRoles []int64
-	if len(roles) > 0 && s.spaceAuth != nil {
+	if !in.Silent && len(roles) > 0 && s.spaceAuth != nil {
 		if held, err := s.spaceAuth.ListSpaceMemberUserIDsByRoles(ctx, *room.SpaceID, roles, true); err == nil {
 			fromRoles = held
 			notifyUserIDs = append(append([]int64{}, users...), held...)
@@ -365,7 +364,7 @@ func (s *Service) CreateFromWebhook(ctx context.Context, in *WebhookSend) (*Mess
 	}
 	s.publishRoleMentionCounts(room, m.ID, roleMentioned)
 	if s.federator != nil {
-		s.federator.AfterMessageCreated(ctx, room.ID, participants, m)
+		s.federator.AfterMessageCreated(ctx, room.ID, nil, m)
 	}
 	if s.bridgeFeed != nil {
 		s.bridgeFeed.MessageCreated(ctx, room, m)

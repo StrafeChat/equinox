@@ -410,6 +410,7 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 			readReceipt.Complete(ctx, m.SenderID, roomID, nil)
 		}
 	}
+	participants = s.notificationParticipants(ctx, room, m, participants)
 	// Role mentions count here as they do in create: the relay carries the role ids, and the
 	// members holding them are this instance's to work out.
 	notifyUserIDs := m.Mentions
@@ -428,7 +429,7 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 	}
 	if !m.Silent() {
 		pushTo, pushAll := pushMentioned(m, notifyUserIDs, notify)
-		s.pushFederated(ctx, roomID, participants, m, pushTo, pushAll)
+		s.pushFederated(ctx, room, participants, m, pushTo, pushAll)
 	}
 	if s.redis != nil && s.cfg != nil {
 		s.publishRoom(ctx, room, roomID, "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m))
@@ -1118,7 +1119,6 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	if err := s.enforceVerificationLevel(ctx, userID, policy); err != nil {
 		return nil, err
 	}
-	participants = s.spaceParticipants(ctx, room, participants)
 	var ciphertext, plaintext string
 	if clear {
 		plaintext = in.Plaintext
@@ -1220,8 +1220,8 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		// The thread is active again (unarchived if need be), the sender and the people they
 		// mentioned are in it now, and the fan-out below reaches the new members too.
 		s.threads.OnThreadMessage(ctx, room, userID, mentionUserIDs)
-		participants = s.spaceParticipants(ctx, room, nil)
 	}
+	audience := s.notificationParticipants(ctx, room, m, participants)
 	s.claimUploads(ctx, roomID, msgID, attachments)
 	timing.Mark(ctx, "msg_threads_uploads")
 	if err := s.rooms.UpdateLastMessageID(ctx, roomID, lastMessageParticipants(room, participants), msgID); err != nil {
@@ -1244,7 +1244,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		}
 	}
 	var roleMentioned []int64
-	notify := s.mentionNotifySet(ctx, m, participants, notifyUserIDs)
+	notify := s.mentionNotifySet(ctx, m, audience, notifyUserIDs)
 	if len(notify) > 0 {
 		if err := s.rooms.IncrementMentionCounts(ctx, roomID, notify); err != nil {
 			// non-fatal: message is stored, mention badges just won't reflect this one
@@ -1254,7 +1254,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	}
 	timing.Mark(ctx, "msg_mentions")
 	pushTo, pushAll := pushMentioned(m, notifyUserIDs, notify)
-	s.pushMessage(ctx, room, m, participants, pushTo, pushAll, len(attachments))
+	s.pushMessage(ctx, room, m, audience, pushTo, pushAll, len(attachments))
 	timing.Mark(ctx, "msg_push")
 	if s.redis != nil && s.cfg != nil {
 		if deliverToUser != 0 {

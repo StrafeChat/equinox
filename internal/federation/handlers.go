@@ -287,15 +287,6 @@ func (s *Service) inRoom(ctx context.Context, sc *roomScope, uid int64) bool {
 	return false
 }
 
-// roomParticipants is who a new message in the room fans out to.
-func (s *Service) roomParticipants(ctx context.Context, sc *roomScope) []int64 {
-	if sc.spaceID == 0 {
-		return sc.participants
-	}
-	ids, _ := s.spaceSvc.ListSpaceMemberUserIDs(ctx, sc.spaceID)
-	return ids
-}
-
 // roomFor resolves a RoomRef to the local room and checks the requesting instance is
 // entitled to act on it: for a PM or group, it created the room or one of its users is
 // a participant; for a space channel, it is the space's origin, or this instance is and
@@ -526,7 +517,7 @@ func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomSc
 	if msg.SenderID != 0 && !msg.IsWebhookMessage() && !s.inRoom(ctx, sc, msg.SenderID) {
 		return nil, errNotInRoom
 	}
-	if err := s.msgSvc.CreateFederated(ctx, sc.room.ID, s.roomParticipants(ctx, sc), msg); err != nil {
+	if err := s.msgSvc.CreateFederated(ctx, sc.room.ID, sc.participants, msg); err != nil {
 		return nil, err
 	}
 	if err := s.repo.PutMessageMapping(ctx, &MessageMapping{RoomID: sc.room.ID, MessageID: msg.ID, OriginDomain: ev.Message.OriginDomain, OriginMessageID: originMsgID}); err != nil {

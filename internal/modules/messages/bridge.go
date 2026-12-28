@@ -226,7 +226,6 @@ func (s *Service) CreateFromBridge(ctx context.Context, in *BridgeSend) (*Messag
 			mentions = []int64{target}
 		}
 	}
-	participants := s.spaceParticipants(ctx, room, nil)
 	bridgeID := in.BridgeID
 	msgID := in.MessageID
 	if msgID == 0 {
@@ -253,7 +252,8 @@ func (s *Service) CreateFromBridge(ctx context.Context, in *BridgeSend) (*Messag
 	}
 	s.warmEmbeds(m)
 	s.claimUploads(ctx, room.ID, m.ID, attachments)
-	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, lastMessageParticipants(room, participants), m.ID)
+	participants := s.notificationParticipants(ctx, room, m, nil)
+	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, nil, m.ID)
 	if notify := s.withoutIgnorers(ctx, in.DriverID, m.ID, resolveMentionNotifySet(in.DriverID, participants, mentions, false)); len(notify) > 0 {
 		_ = s.rooms.IncrementMentionCounts(ctx, room.ID, notify)
 	}
@@ -262,7 +262,7 @@ func (s *Service) CreateFromBridge(ctx context.Context, in *BridgeSend) (*Messag
 		s.publishRoom(ctx, room, room.ID, "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m))
 	}
 	if s.federator != nil {
-		s.federator.AfterMessageCreated(ctx, room.ID, participants, m)
+		s.federator.AfterMessageCreated(ctx, room.ID, nil, m)
 	}
 	if s.bridgeFeed != nil {
 		s.bridgeFeed.MessageCreated(ctx, room, m)
@@ -589,8 +589,7 @@ func (s *Service) PostBridgeNotice(ctx context.Context, roomID int64, systemType
 	if err := s.repo.Create(ctx, notice); err != nil {
 		return nil, err
 	}
-	fanout := s.spaceParticipants(ctx, room, nil)
-	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, lastMessageParticipants(room, fanout), notice.ID)
+	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, nil, notice.ID)
 	if s.redis != nil && s.cfg != nil {
 		s.publishRoom(ctx, room, room.ID, "MESSAGE_CREATE", s.messageEventPayload(notice))
 	}

@@ -46,6 +46,10 @@ func ringKey(roomID int64) string { return "push:ringing:" + strconv.FormatInt(r
 // queues anything.
 var producing atomic.Bool
 
+// Producing reports whether the API is accepting push jobs. Senders can skip
+// looking up recipients when the queue is disabled.
+func Producing() bool { return producing.Load() }
+
 // SetProducing switches the producers on or off.
 func SetProducing(on bool) { producing.Store(on) }
 

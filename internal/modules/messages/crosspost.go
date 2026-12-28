@@ -65,7 +65,6 @@ func (s *Service) CreateCopy(ctx context.Context, in *Copy) (*Message, error) {
 	if strings.TrimSpace(content) == "" && len(in.Attachments) == 0 && len(in.Embeds) == 0 {
 		return nil, ErrEmptyMessage
 	}
-	participants := s.spaceParticipants(ctx, room, nil)
 	webhookID := in.WebhookID
 	m := &Message{
 		RoomID:    room.ID,
@@ -86,13 +85,14 @@ func (s *Service) CreateCopy(ctx context.Context, in *Copy) (*Message, error) {
 	if err := s.repo.Create(ctx, m); err != nil {
 		return nil, err
 	}
-	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, lastMessageParticipants(room, participants), m.ID)
+	participants := s.notificationParticipants(ctx, room, m, nil)
+	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, nil, m.ID)
 	s.pushMessage(ctx, room, m, participants, nil, false, len(in.Attachments))
 	if s.redis != nil && s.cfg != nil {
 		s.publishRoom(ctx, room, room.ID, "MESSAGE_CREATE", s.messageEventPayloadEnriched(ctx, m))
 	}
 	if s.federator != nil {
-		s.federator.AfterMessageCreated(ctx, room.ID, participants, m)
+		s.federator.AfterMessageCreated(ctx, room.ID, nil, m)
 	}
 	if s.bridgeFeed != nil {
 		s.bridgeFeed.MessageCreated(ctx, room, m)
@@ -214,8 +214,7 @@ func (s *Service) PostFollowNotice(ctx context.Context, roomID, actorID int64, s
 	if err := s.repo.Create(ctx, notice); err != nil {
 		return
 	}
-	fanout := s.spaceParticipants(ctx, room, nil)
-	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, lastMessageParticipants(room, fanout), notice.ID)
+	_ = s.rooms.UpdateLastMessageID(ctx, room.ID, nil, notice.ID)
 	if s.redis != nil && s.cfg != nil {
 		s.publishRoom(ctx, room, room.ID, "MESSAGE_CREATE", s.messageEventPayload(notice))
 	}

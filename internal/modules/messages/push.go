@@ -7,6 +7,24 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 )
 
+// notificationParticipants expands a space room only for a mass mention or
+// push delivery. Direct and role mentions already name their recipients.
+// Call after a successful write and after any thread membership changes.
+func (s *Service) notificationParticipants(ctx context.Context, room *rooms.Room, m *Message, participants []int64) []int64 {
+	if room.SpaceID == nil {
+		return participants
+	}
+	needsPush := m.SenderID != 0 && m.SystemType == "" && s.redis != nil && push.Producing()
+	if m.Silent() || (!m.MentionEveryone && !needsPush) {
+		return nil
+	}
+	if room.Type == rooms.TypeThread {
+		// Even a caller with a full space roster must use the thread's own members.
+		participants = nil
+	}
+	return s.spaceParticipants(ctx, room, participants)
+}
+
 // pushMessage queues push notifications for a new message (push.EnqueueMessage decides
 // who has a device to notify; the delivery workers decide who wants it). mentioned is
 // everyone the message mentions directly or through a role, or reached with an @here;
@@ -75,35 +93,15 @@ func pushEvent(room *rooms.Room, m *Message) push.Message {
 	return ev
 }
 
-// pushFederated is pushMessage for a message relayed from another instance: the room is
-// only loaded once it is known that someone here has a device to notify, and a thread
-// narrows the space's member list to its members (as a local send does). mentioned is the
-// message's mentions with its role mentions and @here expanded here (pushMentioned), since
-// the relay carries neither the roles' holders nor who is online.
-func (s *Service) pushFederated(ctx context.Context, roomID int64, participants []int64, m *Message, mentioned []int64, everyone bool) {
+// pushFederated reuses the validated room and the same recipients used for
+// mentions. EnqueueMessage filters subscribers once, as on a local send.
+func (s *Service) pushFederated(ctx context.Context, room *rooms.Room, participants []int64, m *Message, mentioned []int64, everyone bool) {
 	if s.redis == nil || m.SenderID == 0 || m.SystemType != "" {
 		return
 	}
-	// A local member's own message in a mirrored channel comes back through here (the
-	// origin applied it): it reads the room for them, as a local send does.
-	if push.NotificationShowing(ctx, s.redis, m.SenderID, roomID) {
-		if room, err := s.rooms.GetByID(ctx, roomID); err == nil && room != nil {
-			s.pushRead(ctx, m.SenderID, room, m.ID)
-		}
-	}
-	if len(push.Subscribed(ctx, s.redis, participants, m.SenderID)) == 0 {
-		return
-	}
-	room, err := s.rooms.GetByID(ctx, roomID)
-	if err != nil || room == nil {
-		return
-	}
-	if room.Type == rooms.TypeThread {
-		members, err := s.rooms.ListThreadMemberIDs(ctx, roomID)
-		if err != nil {
-			return
-		}
-		participants = members
+	// A local member's own message in a mirrored room comes back through here.
+	if push.NotificationShowing(ctx, s.redis, m.SenderID, room.ID) {
+		s.pushRead(ctx, m.SenderID, room, m.ID)
 	}
 	s.pushMessage(ctx, room, m, participants, mentioned, everyone, len(m.Attachments()))
 }
