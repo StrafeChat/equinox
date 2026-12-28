@@ -19,6 +19,8 @@ type EventStore interface {
 	// receives the timing fields for counting upcoming events and, for an
 	// edit (eventID != 0), the current event read after taking the lease.
 	WithEventSchedule(ctx context.Context, spaceID, eventID int64, write func(context.Context, []SpaceEvent, *SpaceEvent) error) error
+	// WithCapacityChange checks attendance and excludes new going answers until the edit commits.
+	WithCapacityChange(ctx context.Context, e *SpaceEvent, write func(context.Context) error) error
 	ListEvents(ctx context.Context, spaceID int64) ([]SpaceEvent, error)
 	GetEvent(ctx context.Context, spaceID, eventID int64) (*SpaceEvent, error)
 	// InsertEvent adds an event unless it is there; UpdateEvent rewrites one, counts aside, and
@@ -31,8 +33,8 @@ type EventStore interface {
 	DeleteEvent(ctx context.Context, spaceID, eventID int64) error
 
 	// PutRSVP writes or (status "") removes a person's answer and returns the counts with it.
-	// Capacity 0 is no limit; ErrEventFull when one more would not fit.
-	PutRSVP(ctx context.Context, r *EventRSVP, capacity int) (RSVPCounts, error)
+	// Only the origin enforces capacity. Mirrors store its accepted answers.
+	PutRSVP(ctx context.Context, r *EventRSVP, origin bool) (RSVPCounts, error)
 	GetRSVP(ctx context.Context, spaceID, eventID, userID int64) (*EventRSVP, error)
 	// ListRSVPs is up to limit answers by user id, those after the given one.
 	ListRSVPs(ctx context.Context, spaceID, eventID, after int64, limit int) ([]EventRSVP, error)
@@ -169,7 +171,49 @@ func (r *repo) DeleteEvent(ctx context.Context, spaceID, eventID int64) error {
 	return r.exec(ctx, "DELETE FROM space_event_rsvps WHERE space_id = ? AND event_id = ?", spaceID, eventID)
 }
 
-func (r *repo) PutRSVP(ctx context.Context, a *EventRSVP, capacity int) (RSVPCounts, error) {
+// The capacity and the authoritative RSVP counts are in separate partitions.
+// Only writes that can increase attendance or change the limit need this lease.
+func (r *repo) capacityLease(ctx context.Context, eventID int64) (context.Context, func(), error) {
+	return cluster.BeginListWrite(ctx, r.session, "event-capacity:"+strconv.FormatInt(eventID, 10))
+}
+
+func (r *repo) WithCapacityChange(ctx context.Context, e *SpaceEvent, write func(context.Context) error) error {
+	ctx, release, err := r.capacityLease(ctx, e.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if e.Capacity > 0 {
+		var going int
+		err := r.cql(ctx, "SELECT going_count FROM space_event_rsvps WHERE space_id = ? AND event_id = ? LIMIT 1", e.SpaceID, e.ID).Consistency(gocql.Serial).Scan(&going)
+		if err != nil && !errors.Is(err, gocql.ErrNotFound) {
+			return err
+		}
+		if going > e.Capacity {
+			return ErrEventFull
+		}
+	}
+	return write(ctx)
+}
+
+func (r *repo) PutRSVP(ctx context.Context, a *EventRSVP, origin bool) (RSVPCounts, error) {
+	var capacity int
+	if origin && a.Status == RSVPGoing {
+		var release func()
+		var err error
+		ctx, release, err = r.capacityLease(ctx, a.EventID)
+		if err != nil {
+			return RSVPCounts{}, err
+		}
+		defer release()
+		err = r.cql(ctx, "SELECT capacity FROM space_events WHERE space_id = ? AND id = ?", a.SpaceID, a.EventID).Consistency(gocql.Quorum).Scan(&capacity)
+		if errors.Is(err, gocql.ErrNotFound) {
+			return RSVPCounts{}, ErrEventNotFound
+		}
+		if err != nil {
+			return RSVPCounts{}, err
+		}
+	}
 	const forget = "DELETE FROM space_event_rsvps_by_user WHERE user_id = ? AND space_id = ? AND event_id = ?"
 	for try := 0; ; try++ {
 		c, had, was, err := r.rsvpState(ctx, a.SpaceID, a.EventID, a.UserID)

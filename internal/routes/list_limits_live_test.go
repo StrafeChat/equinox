@@ -3,6 +3,7 @@ package routes
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net"
@@ -90,7 +91,14 @@ func TestLiveListLimits(t *testing.T) {
 	}
 	defer admin.Close()
 	cfg.Keyspace = fmt.Sprintf("equinox_limits_test_%d", time.Now().UnixNano())
-	if err := admin.ExecStmt("CREATE KEYSPACE " + cfg.Keyspace + " WITH replication = {'class':'NetworkTopologyStrategy','replication_factor':1}"); err != nil {
+	// Match the application's vnode keyspace. Scylla versions predating
+	// tablets already use vnodes and reject the explicit option.
+	create := "CREATE KEYSPACE " + cfg.Keyspace + " WITH replication = {'class':'NetworkTopologyStrategy','replication_factor':1}"
+	err = admin.ExecStmt(create + " AND tablets = {'enabled':false}")
+	if err != nil && strings.Contains(err.Error(), "Unknown property 'tablets'") {
+		err = admin.ExecStmt(create)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	defer admin.ExecStmt("DROP KEYSPACE " + cfg.Keyspace)
@@ -101,6 +109,8 @@ func TestLiveListLimits(t *testing.T) {
 	defer db.Close()
 	for _, stmt := range []string{
 		"CREATE TABLE space_events (space_id bigint,id bigint,creator_id bigint,title text,description text,start_at timestamp,end_at timestamp,timezone text,recurrence text,room_id bigint,location text,cover text,capacity int,on_discover boolean,going_count int,interested_count int,declined_count int,rsvp_rev int,created_at timestamp,updated_at timestamp,PRIMARY KEY(space_id,id))",
+		"CREATE TABLE space_event_rsvps (space_id bigint,event_id bigint,user_id bigint,status text,remind_minutes int,answered_at timestamp,going_count int static,interested_count int static,declined_count int static,rev int static,PRIMARY KEY ((space_id,event_id),user_id))",
+		"CREATE TABLE space_event_rsvps_by_user (user_id bigint,space_id bigint,event_id bigint,PRIMARY KEY(user_id,space_id,event_id))",
 		"CREATE TABLE space_event_queue (bucket text,at timestamp,space_id bigint,event_id bigint,kind text,PRIMARY KEY(bucket,at,space_id,event_id,kind))",
 		"CREATE TABLE applications (id bigint PRIMARY KEY,owner_id bigint,name text,description text,icon text,secret_hash text,bot_user_id bigint,bot_public boolean,redirect_uris list<text>,created_at timestamp,updated_at timestamp,install_permissions bigint,disclosure text,asks_changed_at timestamp)",
 		"CREATE TABLE applications_by_owner (owner_id bigint,id bigint,created_at timestamp,PRIMARY KEY(owner_id,id))",
@@ -316,6 +326,45 @@ func TestLiveListLimits(t *testing.T) {
 		}
 		if ref, err := repo.GetEmojiByID(t.Context(), match.ID); err != nil || ref != nil {
 			t.Errorf("lookup after deletion: %+v, %v", ref, err)
+		}
+	})
+	t.Run("capacity", func(t *testing.T) {
+		store := spaces.NewRepository(db).(spaces.EventStore)
+		e := &spaces.SpaceEvent{SpaceID: 9, ID: 3, CreatorID: 1, Title: "Lunch", Location: "Park", StartAt: due, EndAt: due.Add(time.Hour), Timezone: "UTC", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+		if err := store.InsertEvent(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+		// Leave the display counts stale, as between the RSVP and its publication.
+		going := func(user int64) error {
+			_, err := store.PutRSVP(t.Context(), &spaces.EventRSVP{SpaceID: 9, EventID: 3, UserID: user, Status: spaces.RSVPGoing, AnsweredAt: time.Now()}, true)
+			return err
+		}
+		if err := going(2); err != nil {
+			t.Fatal(err)
+		}
+		app := newAPI()
+		patch := func(n int) int {
+			res, err := app.Test(httptest.NewRequest("PATCH", "/spaces/9/events/3", strings.NewReader(fmt.Sprintf(`{"capacity":%d}`, n))), fiber.TestConfig{Timeout: 15 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			return res.StatusCode
+		}
+		answer := make(chan error, 1)
+		go func() { answer <- going(3) }()
+		code, err := patch(1), <-answer
+		switch {
+		case code == 200 && errors.Is(err, spaces.ErrEventFull):
+			if patch(0) != 200 || going(3) != nil {
+				t.Fatal("could not reopen the event")
+			}
+		case code == 409 && err == nil:
+		default:
+			t.Fatalf("capacity edit HTTP %d, second RSVP %v", code, err)
+		}
+		if patch(1) != 409 || patch(2) != 200 || patch(0) != 200 {
+			t.Fatal("must allow exactly the current attendance or unlimited, never less")
 		}
 	})
 	t.Run("edits", func(t *testing.T) {

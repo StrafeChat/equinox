@@ -372,6 +372,11 @@ func (s *Service) editLocalEvent(ctx context.Context, actorID, spaceID, eventID 
 			// A mirror accepts only a strictly newer timestamp.
 			e.UpdatedAt = was.UpdatedAt.Add(time.Millisecond)
 		}
+		if e.Capacity != was.Capacity {
+			return s.events.WithCapacityChange(ctx, &e, func(ctx context.Context) error {
+				return s.writeLocalEvent(ctx, list, &e, false)
+			})
+		}
 		return s.writeLocalEvent(ctx, list, &e, false)
 	})
 	if err != nil {
@@ -477,19 +482,15 @@ func (s *Service) AnswerEvent(ctx context.Context, user *auth.User, spaceID, eve
 		given = was.Status
 	}
 	origin := s.mirrorOrigin(ctx, spaceID)
-	capacity := e.Capacity
-	if origin != "" {
-		capacity = 0 // the origin's to enforce
-		if status != given {
-			// The origin is not told about the reminder.
-			if e, err = s.fed.RemoteAnswerEvent(ctx, origin, spaceID, user, eventID, status); err != nil {
-				return nil, err
-			}
+	if origin != "" && status != given {
+		// The origin is not told about the reminder.
+		if e, err = s.fed.RemoteAnswerEvent(ctx, origin, spaceID, user, eventID, status); err != nil {
+			return nil, err
 		}
 	}
 	mine := &EventRSVP{SpaceID: spaceID, EventID: eventID, UserID: user.ID, Status: status, Remind: remind, AnsweredAt: now}
 	if status != "" || given != "" {
-		counts, err := s.events.PutRSVP(ctx, mine, capacity)
+		counts, err := s.events.PutRSVP(ctx, mine, origin == "")
 		if err != nil {
 			return nil, err
 		}
@@ -727,7 +728,7 @@ func (s *Service) forgetAnswers(ctx context.Context, spaceID, userID int64) erro
 	}
 	hosted := len(answered) > 0 && s.mirrorOrigin(ctx, spaceID) == ""
 	for _, p := range answered {
-		counts, err := s.events.PutRSVP(ctx, &EventRSVP{SpaceID: spaceID, EventID: p[1], UserID: userID}, 0)
+		counts, err := s.events.PutRSVP(ctx, &EventRSVP{SpaceID: spaceID, EventID: p[1], UserID: userID}, hosted)
 		if err != nil {
 			return err
 		}

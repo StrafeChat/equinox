@@ -80,7 +80,22 @@ func (m *memEvents) DeleteEvent(_ context.Context, _, eventID int64) error {
 	return nil
 }
 
-func (m *memEvents) PutRSVP(_ context.Context, r *EventRSVP, capacity int) (RSVPCounts, error) {
+func (m *memEvents) WithCapacityChange(ctx context.Context, e *SpaceEvent, write func(context.Context) error) error {
+	var counts RSVPCounts
+	for _, a := range m.rsvps[e.ID] {
+		counts.add(a.Status, 1)
+	}
+	if e.Capacity > 0 && counts.Going > e.Capacity {
+		return ErrEventFull
+	}
+	return write(ctx)
+}
+
+func (m *memEvents) PutRSVP(_ context.Context, r *EventRSVP, origin bool) (RSVPCounts, error) {
+	var capacity int
+	if origin {
+		capacity = m.events[r.EventID].Capacity
+	}
 	var c RSVPCounts
 	for uid, a := range m.rsvps[r.EventID] {
 		if uid != r.UserID {
@@ -687,5 +702,25 @@ func TestPublicEvents(t *testing.T) {
 	}
 	if err != nil || !slices.Equal(got, []string{"one", "two", "three"}) {
 		t.Errorf("%v, %v", got, err)
+	}
+}
+
+func TestEventCapacityEdit(t *testing.T) {
+	w := newEventWorld(t)
+	e := w.create(t, w.input(time.Hour, ""))
+	for _, uid := range []int64{rfPlainID, rfMemberID} {
+		if _, err := w.svc.AnswerEvent(t.Context(), person(uid), rfSpace, e.ID, RSVPGoing, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queued := len(w.ev.queue)
+	_, err := w.svc.UpdateEvent(t.Context(), rfModID, rfSpace, e.ID, &EventInput{Capacity: ptr(1), Title: ptr("changed")})
+	if !errors.Is(err, ErrEventFull) || w.ev.events[e.ID].Title != e.Title || len(w.ev.queue) != queued {
+		t.Fatalf("overbooked edit: %v, event %+v, tasks %d", err, w.ev.events[e.ID], len(w.ev.queue))
+	}
+	for _, limit := range []int{2, 0} {
+		if _, err := w.svc.UpdateEvent(t.Context(), rfModID, rfSpace, e.ID, &EventInput{Capacity: &limit}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
