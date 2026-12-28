@@ -206,7 +206,8 @@ func (s *Service) auditEncoded(ctx context.Context, spaceID, actorID int64, acti
 }
 
 // ListAuditLog returns a page of the space's audit log (newest first) plus every user it
-// refers to (actors and user targets). Requires Manage space, Administrator, or owner.
+// refers to (actors and user targets). Requires Manage space, Administrator, or owner. A page
+// shorter than the limit is the last one, filtered or not: clients stop there.
 func (s *Service) ListAuditLog(ctx context.Context, actorID, spaceID, beforeID int64, limit int, action string) ([]SpaceAuditEntry, map[int64]*auth.User, error) {
 	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
 		return nil, nil, err
@@ -235,30 +236,9 @@ func (s *Service) ListAuditLog(ctx context.Context, actorID, spaceID, beforeID i
 	if limit > auditMaxLimit {
 		limit = auditMaxLimit
 	}
-	// An action filter is applied after the read, so page through a few extra rows to
-	// keep filtered pages from coming back nearly empty.
-	fetch := limit
-	if action != "" {
-		fetch = limit * 4
-		if fetch > 400 {
-			fetch = 400
-		}
-	}
-	rows, err := s.repo.ListAuditEntries(ctx, spaceID, beforeID, fetch)
+	rows, err := s.repo.ListAuditEntries(ctx, spaceID, beforeID, limit, action)
 	if err != nil {
 		return nil, nil, err
-	}
-	if action != "" {
-		filtered := rows[:0]
-		for _, r := range rows {
-			if r.ActionType == action {
-				filtered = append(filtered, r)
-			}
-		}
-		rows = filtered
-		if len(rows) > limit {
-			rows = rows[:limit]
-		}
 	}
 	userIDs := make([]int64, 0, len(rows)*2)
 	seen := make(map[int64]struct{}, len(rows)*2)

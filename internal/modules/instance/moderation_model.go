@@ -49,7 +49,8 @@ const (
 	// wider is a typo that would lock the instance's own users out.
 	MinIPv4BanPrefix = 8
 	MinIPv6BanPrefix = 32
-	// A report queue page. The admin reads newest first; nobody pages through thousands.
+	// The most one page of the report queue or the audit log holds, and what a request that
+	// names no limit gets.
 	ReportPageSize = 100
 	// Open reports from other instances kept about one bot.
 	maxOpenForeignReports = 50

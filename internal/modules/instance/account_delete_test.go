@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -359,8 +360,10 @@ func newDelEnv(t *testing.T) *delEnv {
 	return &delEnv{svc: svc, mod: mod, repo: repo, users: users, sessions: sessions, log: log, spaces: sp, apps: apps, fed: fed}
 }
 
+// audit is what was logged, in the order it happened.
 func (e *delEnv) audit() []AuditEntry {
-	out, _ := e.mod.ListAudit(context.Background(), 100)
+	out, _ := e.mod.ListAudit(context.Background(), 0, 100)
+	slices.Reverse(out)
 	return out
 }
 

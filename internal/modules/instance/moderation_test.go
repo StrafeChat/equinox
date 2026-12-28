@@ -1,7 +1,9 @@
 package instance
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -95,16 +97,28 @@ func (f *fakeModRepo) GetReport(_ context.Context, id int64) (*Report, error) {
 	}
 	return nil, nil
 }
-func (f *fakeModRepo) ListReportsByStatus(_ context.Context, status string, _ int) ([]Report, error) {
+func (f *fakeModRepo) ListReportsByStatus(_ context.Context, status string, before int64, limit int) ([]Report, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := []Report{}
 	for _, r := range f.reports {
-		if r.Status == status {
+		if r.Status == status && (before == 0 || r.ID < before) {
 			out = append(out, *r)
 		}
 	}
-	return out, nil
+	slices.SortFunc(out, func(a, b Report) int { return cmp.Compare(b.ID, a.ID) })
+	return out[:min(limit, len(out))], nil
+}
+func (f *fakeModRepo) CountReports(_ context.Context, status string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, r := range f.reports {
+		if r.Status == status {
+			n++
+		}
+	}
+	return n, nil
 }
 func (f *fakeModRepo) ListReportsByTarget(_ context.Context, tt string, tid int64) ([]ReportSummary, error) {
 	f.mu.Lock()
@@ -130,10 +144,16 @@ func (f *fakeModRepo) AppendAudit(_ context.Context, e *AuditEntry) error {
 	f.audit = append(f.audit, *e)
 	return nil
 }
-func (f *fakeModRepo) ListAudit(_ context.Context, _ int) ([]AuditEntry, error) {
+func (f *fakeModRepo) ListAudit(_ context.Context, before int64, limit int) ([]AuditEntry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]AuditEntry{}, f.audit...), nil
+	out := []AuditEntry{}
+	for _, e := range slices.Backward(f.audit) {
+		if before == 0 || e.ID < before {
+			out = append(out, e)
+		}
+	}
+	return out[:min(limit, len(out))], nil
 }
 
 func (f *fakeModRepo) CountUsers(context.Context) (int64, error)  { return 0, nil }
@@ -401,17 +421,17 @@ func TestResolveReportActions(t *testing.T) {
 	if _, err := svc.ResolveReport(ctx, adminID, rep.ID, ResolveInput{Action: "dismiss"}); err != ErrReportClosed {
 		t.Fatalf("resolving twice = %v, want ErrReportClosed", err)
 	}
-	open, _ := mod.ListReportsByStatus(ctx, ReportOpen, 10)
+	open, _ := mod.ListReportsByStatus(ctx, ReportOpen, 0, 10)
 	if len(open) != 0 {
 		t.Fatalf("%d reports still open after resolution", len(open))
 	}
-	audit, _ := mod.ListAudit(ctx, 10)
+	audit, _ := mod.ListAudit(ctx, 0, 10)
 	var actions []string
 	for _, e := range audit {
 		actions = append(actions, e.Action)
 	}
-	if len(actions) != 2 || actions[0] != AuditUserBan || actions[1] != AuditReportResolve {
-		t.Fatalf("audit actions %v, want [user_ban report_resolve]", actions)
+	if len(actions) != 2 || actions[0] != AuditReportResolve || actions[1] != AuditUserBan {
+		t.Fatalf("audit actions %v, want [report_resolve user_ban]", actions)
 	}
 }
 

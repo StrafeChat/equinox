@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -89,6 +90,26 @@ func parseIDParam(c fiber.Ctx, name string) (int64, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+// pageQuery reads ?before=<id>&limit=<n>. Both are optional; what is not a positive number is
+// refused, so a broken cursor cannot quietly start the list over.
+func pageQuery(c fiber.Ctx) (before int64, limit int, ok bool) {
+	if raw := c.Query("before"); raw != "" {
+		n, err := id.Parse(raw)
+		if err != nil || n <= 0 {
+			return 0, 0, false
+		}
+		before = n
+	}
+	if raw := c.Query("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return 0, 0, false
+		}
+		limit = n
+	}
+	return before, limit, true
 }
 
 func decodeBody(c fiber.Ctx, out interface{}) bool {
@@ -425,13 +446,17 @@ func (h *Handler) CreateReport(c fiber.Ctx) error {
 	return c.Status(http.StatusCreated).JSON(rep)
 }
 
-// ListReports GET /instance/reports?status=open
+// ListReports GET /instance/reports?status=open&before=<report id>&limit=<n>
 func (h *Handler) ListReports(c fiber.Ctx) error {
 	user := auth.GetUser(c)
 	if user == nil {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
 	}
-	reports, err := h.svc.ListReports(c.Context(), user.ID, c.Query("status", ReportOpen))
+	before, limit, ok := pageQuery(c)
+	if !ok {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid before or limit"})
+	}
+	reports, err := h.svc.ListReports(c.Context(), user.ID, c.Query("status", ReportOpen), before, limit)
 	if err != nil {
 		return moderationError(c, err)
 	}
@@ -519,13 +544,17 @@ func (h *Handler) ResolveReport(c fiber.Ctx) error {
 	return c.JSON(rep)
 }
 
-// ListAudit GET /instance/audit
+// ListAudit GET /instance/audit?before=<entry id>&limit=<n>
 func (h *Handler) ListAudit(c fiber.Ctx) error {
 	user := auth.GetUser(c)
 	if user == nil {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
 	}
-	entries, err := h.svc.ListAudit(c.Context(), user.ID)
+	before, limit, ok := pageQuery(c)
+	if !ok {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid before or limit"})
+	}
+	entries, err := h.svc.ListAudit(c.Context(), user.ID, before, limit)
 	if err != nil {
 		return moderationError(c, err)
 	}

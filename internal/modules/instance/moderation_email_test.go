@@ -26,7 +26,7 @@ func TestSetUserEmailNormalisesAndApplies(t *testing.T) {
 	if got.Email != "bob@x.com" || !got.VerifiedEmail {
 		t.Errorf("returned %q verified=%v", got.Email, got.VerifiedEmail)
 	}
-	audit, _ := mod.ListAudit(ctx, 10)
+	audit, _ := mod.ListAudit(ctx, 0, 10)
 	if len(audit) != 1 || audit[0].Action != AuditUserEmail || audit[0].TargetID != aliceID || audit[0].Reason != "alice@x -> bob@x.com" {
 		t.Errorf("audit = %+v, want one %s entry with both addresses", audit, AuditUserEmail)
 	}
@@ -51,7 +51,7 @@ func TestSetUserEmailRefusals(t *testing.T) {
 	if _, err := svc.SetUserEmail(ctx, adminID, aliceID, "Mallory@X.com"); err != ErrEmailTaken {
 		t.Errorf("taken address = %v, want ErrEmailTaken", err)
 	}
-	if audit, _ := mod.ListAudit(ctx, 10); len(audit) != 0 {
+	if audit, _ := mod.ListAudit(ctx, 0, 10); len(audit) != 0 {
 		t.Errorf("nothing changed, so nothing is audited: %+v", audit)
 	}
 	if _, err := svc.SetUserEmail(ctx, aliceID, mallory, "new@x.com"); err != ErrNotAdmin {

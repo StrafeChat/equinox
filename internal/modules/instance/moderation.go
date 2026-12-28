@@ -743,7 +743,9 @@ func optionalID(raw string) *int64 {
 	return &n
 }
 
-func (s *Service) ListReports(ctx context.Context, actorID int64, status string) ([]Report, error) {
+// ListReports returns a page of the queue, newest first; before is the last report of the page
+// already read.
+func (s *Service) ListReports(ctx context.Context, actorID int64, status string, before int64, limit int) ([]Report, error) {
 	if err := s.requireAdmin(ctx, actorID); err != nil {
 		return nil, err
 	}
@@ -752,7 +754,7 @@ func (s *Service) ListReports(ctx context.Context, actorID int64, status string)
 	default:
 		status = ReportOpen
 	}
-	return s.mod.Repo.ListReportsByStatus(ctx, status, ReportPageSize)
+	return s.mod.Repo.ListReportsByStatus(ctx, status, before, pageSize(limit, ReportPageSize))
 }
 
 // ReportDetail hydrates a report with the people and things it names, plus the cited
@@ -886,11 +888,19 @@ func (s *Service) RecordAudit(ctx context.Context, actorID int64, action, target
 	s.audit(ctx, actorID, action, targetType, targetID, reason)
 }
 
-func (s *Service) ListAudit(ctx context.Context, actorID int64) ([]AuditEntry, error) {
+// pageSize is what was asked for, or all a page can hold when that is nothing or too much.
+func pageSize(asked, most int) int {
+	if asked <= 0 || asked > most {
+		return most
+	}
+	return asked
+}
+
+func (s *Service) ListAudit(ctx context.Context, actorID, before int64, limit int) ([]AuditEntry, error) {
 	if err := s.requireAdmin(ctx, actorID); err != nil {
 		return nil, err
 	}
-	return s.mod.Repo.ListAudit(ctx, AuditPageSize)
+	return s.mod.Repo.ListAudit(ctx, before, pageSize(limit, AuditPageSize))
 }
 
 // Stats is the dashboard's front page: the counts an administrator glances at.
@@ -911,7 +921,7 @@ func (s *Service) GetStats(ctx context.Context, actorID int64) (*Stats, error) {
 	if err := s.requireAdmin(ctx, actorID); err != nil {
 		return nil, err
 	}
-	open, err := s.mod.Repo.ListReportsByStatus(ctx, ReportOpen, ReportPageSize)
+	open, err := s.mod.Repo.CountReports(ctx, ReportOpen)
 	if err != nil {
 		return nil, err
 	}
@@ -928,7 +938,7 @@ func (s *Service) GetStats(ctx context.Context, actorID int64) (*Stats, error) {
 		return nil, err
 	}
 	st := &Stats{
-		OpenReports: len(open),
+		OpenReports: open,
 		Bans:        len(bans),
 		IPBans:      len(ipBans),
 		Invites:     len(invites),

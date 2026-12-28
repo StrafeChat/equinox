@@ -184,8 +184,9 @@ type Repository interface {
 
 	InsertAuditEntry(ctx context.Context, e *SpaceAuditEntry) error
 	// ListAuditEntries returns up to limit entries newer-first, older than beforeID when
-	// beforeID > 0.
-	ListAuditEntries(ctx context.Context, spaceID, beforeID int64, limit int) ([]SpaceAuditEntry, error)
+	// beforeID > 0, and only those of one action when action is set. Fewer than limit means
+	// there are no more.
+	ListAuditEntries(ctx context.Context, spaceID, beforeID int64, limit int, action string) ([]SpaceAuditEntry, error)
 
 	UpdateEveryoneRoleID(ctx context.Context, spaceID, roleID int64) error
 	GetMember(ctx context.Context, spaceID, userID int64) (*SpaceMember, error)
@@ -608,19 +609,25 @@ func (r *repo) InsertAuditEntry(ctx context.Context, e *SpaceAuditEntry) error {
 	return q.BindStruct(e).ExecRelease()
 }
 
-func (r *repo) ListAuditEntries(ctx context.Context, spaceID, beforeID int64, limit int) ([]SpaceAuditEntry, error) {
-	cols := strings.Join(spaceAuditLogTable.Metadata().Columns, ", ")
-	var q *gocqlx.Queryx
+func (r *repo) ListAuditEntries(ctx context.Context, spaceID, beforeID int64, limit int, action string) ([]SpaceAuditEntry, error) {
+	stmt := "SELECT " + strings.Join(spaceAuditLogTable.Metadata().Columns, ", ") + " FROM space_audit_log WHERE space_id = ?"
+	args := []any{spaceID}
 	if beforeID > 0 {
-		q = r.session.Query("SELECT "+cols+" FROM space_audit_log WHERE space_id = ? AND id < ? LIMIT ?", nil).
-			WithContext(ctx).Bind(spaceID, beforeID, limit)
-	} else {
-		q = r.session.Query("SELECT "+cols+" FROM space_audit_log WHERE space_id = ? LIMIT ?", nil).
-			WithContext(ctx).Bind(spaceID, limit)
+		stmt += " AND id < ?"
+		args = append(args, beforeID)
 	}
-	defer q.Release()
+	filter := ""
+	if action != "" {
+		// Reads on through this one space's log until the page is full or the log ends. The
+		// driver fetches it in pages, so a rare action in a long log is many short reads.
+		stmt += " AND action_type = ?"
+		args = append(args, action)
+		filter = " ALLOW FILTERING"
+	}
+	stmt += " LIMIT ?" + filter
+	args = append(args, limit)
 	var out []SpaceAuditEntry
-	if err := q.Select(&out); err != nil {
+	if err := r.session.Query(stmt, nil).WithContext(ctx).Bind(args...).SelectRelease(&out); err != nil {
 		return nil, err
 	}
 	return out, nil

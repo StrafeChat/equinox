@@ -83,14 +83,17 @@ type ModerationRepository interface {
 
 	CreateReport(ctx context.Context, r *Report) error
 	GetReport(ctx context.Context, id int64) (*Report, error)
-	ListReportsByStatus(ctx context.Context, status string, limit int) ([]Report, error)
+	// ListReportsByStatus and ListAudit return up to limit rows newest first, older than
+	// before when it is set. Fewer than limit means there are no more.
+	ListReportsByStatus(ctx context.Context, status string, before int64, limit int) ([]Report, error)
+	CountReports(ctx context.Context, status string) (int, error)
 	ListReportsByTarget(ctx context.Context, targetType string, targetID int64) ([]ReportSummary, error)
 	// MoveReportStatus rewrites the report with a new status, moving it between queue
 	// partitions and keeping the target index in step.
 	MoveReportStatus(ctx context.Context, r *Report, from string) error
 
 	AppendAudit(ctx context.Context, e *AuditEntry) error
-	ListAudit(ctx context.Context, limit int) ([]AuditEntry, error)
+	ListAudit(ctx context.Context, before int64, limit int) ([]AuditEntry, error)
 
 	// Federation peer policy: the admin-managed allow/block list (one small partition).
 	ListPeerPolicy(ctx context.Context) ([]PeerPolicyEntry, error)
@@ -220,18 +223,33 @@ func (r *repo) GetReport(ctx context.Context, id int64) (*Report, error) {
 	return &rep, nil
 }
 
-func (r *repo) ListReportsByStatus(ctx context.Context, status string, limit int) ([]Report, error) {
-	q := r.session.Query(
-		"SELECT status, id, reporter_id, target_type, target_id, space_id, room_id, message_id, reason, details, "+
-			"created_at, resolved_by, resolved_at, resolution, resolution_note, from_domain FROM reports_by_status WHERE status = ? LIMIT ?",
-		[]string{"status", "limit"},
-	).WithContext(ctx)
-	defer q.Release()
-	var out []Report
-	if err := q.Bind(status, limit).Select(&out); err != nil && err != gocql.ErrNotFound {
+// newestFirst reads one page of a partition clustered by id, newest first. stmt ends with its
+// partition key's condition, which key fills.
+func newestFirst[T any](ctx context.Context, r *repo, stmt string, key any, before int64, limit int) ([]T, error) {
+	args := []any{key}
+	if before > 0 {
+		stmt += " AND id < ?"
+		args = append(args, before)
+	}
+	var out []T
+	err := r.session.Query(stmt+" LIMIT ?", nil).WithContext(ctx).Bind(append(args, limit)...).SelectRelease(&out)
+	if err != nil && err != gocql.ErrNotFound {
 		return nil, err
 	}
 	return out, nil
+}
+
+func (r *repo) ListReportsByStatus(ctx context.Context, status string, before int64, limit int) ([]Report, error) {
+	return newestFirst[Report](ctx, r,
+		"SELECT status, id, reporter_id, target_type, target_id, space_id, room_id, message_id, reason, details, "+
+			"created_at, resolved_by, resolved_at, resolution, resolution_note, from_domain FROM reports_by_status WHERE status = ?",
+		status, before, limit)
+}
+
+func (r *repo) CountReports(ctx context.Context, status string) (int, error) {
+	var n int
+	err := r.session.Query("SELECT COUNT(*) FROM reports_by_status WHERE status = ?", nil).WithContext(ctx).Bind(status).GetRelease(&n)
+	return n, err
 }
 
 func (r *repo) ListReportsByTarget(ctx context.Context, targetType string, targetID int64) ([]ReportSummary, error) {
@@ -266,17 +284,10 @@ func (r *repo) AppendAudit(ctx context.Context, e *AuditEntry) error {
 	return q.Bind(listBucket, e.ID, e.ActorID, e.Action, e.TargetType, e.TargetID, e.Reason, e.CreatedAt).Exec()
 }
 
-func (r *repo) ListAudit(ctx context.Context, limit int) ([]AuditEntry, error) {
-	q := r.session.Query(
-		"SELECT id, actor_id, action, target_type, target_id, reason, created_at FROM instance_audit_log WHERE bucket = ? LIMIT ?",
-		[]string{"bucket", "limit"},
-	).WithContext(ctx)
-	defer q.Release()
-	var out []AuditEntry
-	if err := q.Bind(listBucket, limit).Select(&out); err != nil && err != gocql.ErrNotFound {
-		return nil, err
-	}
-	return out, nil
+func (r *repo) ListAudit(ctx context.Context, before int64, limit int) ([]AuditEntry, error) {
+	return newestFirst[AuditEntry](ctx, r,
+		"SELECT id, actor_id, action, target_type, target_id, reason, created_at FROM instance_audit_log WHERE bucket = ?",
+		listBucket, before, limit)
 }
 
 func (r *repo) CountUsers(ctx context.Context) (int64, error)  { return r.count(ctx, "users") }
