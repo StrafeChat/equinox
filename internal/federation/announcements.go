@@ -37,6 +37,7 @@ import (
 
 // Announcements is what the federation engine needs of the announcements module.
 type Announcements interface {
+	AllowedRemoteHooks(ctx context.Context, roomID int64, domain string, queued []int64) ([]int64, error)
 	RemoteFollow(ctx context.Context, domain string, actor *auth.User, roomID, webhookID int64) error
 	RemoteUnfollow(ctx context.Context, domain string, roomID, webhookID int64) error
 	Delivered(ctx context.Context, domain string, d *announcements.Delivery)
@@ -277,6 +278,45 @@ func (s *Service) Deliver(ctx context.Context, domain string, d *announcements.D
 		body.Webhooks = append(body.Webhooks, id.Format(w))
 	}
 	s.send(domain, http.MethodPost, "/announcements/deliver", body)
+}
+
+// pendingAnnouncement reauthorizes queued content before each network attempt. It also
+// covers entries written before the upgrade and the one-shot fallback when queueing fails.
+// A nil body is an obsolete delivery to discard; an error asks the outbox to retry.
+func (s *Service) pendingAnnouncement(ctx context.Context, domain string, raw json.RawMessage) (any, error) {
+	var d AnnouncementDelivery
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return nil, err
+	}
+	switch d.Op {
+	case announcements.OpDelete, announcements.OpGone:
+		return raw, nil
+	case announcements.OpCreate, announcements.OpUpdate:
+	default:
+		return nil, nil
+	}
+	if s.announce == nil {
+		return nil, errors.New("announcements service not available")
+	}
+	rid, err := id.Parse(d.Room.OriginRoomID)
+	if err != nil || !s.IsLocalServer(d.Room.OriginDomain) {
+		return nil, nil
+	}
+	var requested []int64
+	for _, w := range d.Webhooks {
+		if wid, err := id.Parse(w); err == nil && wid != 0 {
+			requested = append(requested, wid)
+		}
+	}
+	allowed, err := s.announce.AllowedRemoteHooks(ctx, rid, domain, requested)
+	if err != nil || len(allowed) == 0 {
+		return nil, err
+	}
+	d.Webhooks = nil
+	for _, wid := range allowed {
+		d.Webhooks = append(d.Webhooks, id.Format(wid))
+	}
+	return &d, nil
 }
 
 // PublishRemote asks the instance hosting a mirrored announcement room to publish a message.

@@ -187,9 +187,6 @@ func (a *App) register() error {
 		if mediaSvc != nil {
 			fed.SetMediaSigner(mediaSvc)
 		}
-		// Mirrors of spaces hosted elsewhere are brought back in line with their origin
-		// now and then, in case a relay was missed while this instance was down.
-		fed.StartMaintenance(context.Background())
 	}
 
 	// A nil interface, not a nil *mail.SMTP in an interface - route setup tests the
@@ -220,6 +217,11 @@ func (a *App) register() error {
 		Media:      mediaSvc,
 		BotStats:   a.botStats,
 	})
+	// Resume the outbox only after route setup has wired the services it calls.
+	// In particular, queued announcements need the current follower permissions.
+	if fed != nil {
+		fed.StartMaintenance(context.Background())
+	}
 	return nil
 }
 

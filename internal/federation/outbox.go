@@ -139,6 +139,17 @@ func (s *Service) peerBehind(ctx context.Context, domain string) bool {
 
 // deliverWith is the one call that hands a relay to a peer: the signed client.
 func (s *Service) deliverWith(ctx context.Context, domain, method, path string, body any) error {
+	if path == "/announcements/deliver" {
+		raw, ok := body.(json.RawMessage)
+		if !ok {
+			return errors.New("unexpected announcement outbox body")
+		}
+		filtered, err := s.pendingAnnouncement(ctx, domain, raw)
+		if err != nil || filtered == nil {
+			return err
+		}
+		body = filtered
+	}
 	_, err := s.client.Do(ctx, domain, method, path, body, nil)
 	return err
 }

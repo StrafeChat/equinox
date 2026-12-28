@@ -71,6 +71,14 @@ ENV_FILE=.env.other go run ./cmd/migrate
 
 The Docker deployment in `deploy/` runs the same command before starting the API.
 
+### Announcement follows (migration 092)
+
+Run the additive migration before upgrading the API. New follows record who followed on
+the source instance. A local follow made before the upgrade uses the creator of its
+webhook. Old remote follows have no recorded creator: their target administrator must
+unfollow and follow again to receive new publications. Deletes still clean up existing
+copies. Upgrade all API replicas before relying on the new checks, including outbox retries.
+
 ## Build identity and Redis requirements
 
 The component version is committed in `internal/buildinfo/VERSION`. API discovery reports
