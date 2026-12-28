@@ -45,6 +45,9 @@ type Federator interface {
 	// check made there. Synchronous: the origin's answer is the moderator's answer.
 	ModerateRemoteVoice(ctx context.Context, origin string, spaceID int64, actor *auth.User, targetID int64, in ModerateInput) error
 	DisconnectRemoteVoice(ctx context.Context, origin string, spaceID int64, actor *auth.User, targetID int64) error
+	// StageRemoteVoice is Stage for a room another instance hosts (stage.go), one's own hand
+	// included: whether it went up is the origin's to say.
+	StageRemoteVoice(ctx context.Context, origin string, room *rooms.RoomWithParticipants, actor *auth.User, targetID int64, in StageInput) error
 
 	// RemoteVoiceStates asks the origin who is in these rooms, at most MaxSyncRooms of them.
 	// It fails with ErrOriginPredatesSync when the origin has no way to answer.

@@ -28,6 +28,7 @@ Go identifiers, error strings, docs:
 | Channel | **Room** (`rooms` module; a space's rooms are `space_rooms`) |
 | Category | **Section** — not built yet; use this name when it is |
 | DM | **PM** (`RoomType` 1 = PM, 2 = group PM) |
+| Stage channel | **Stage** / stage room (a voice room with `stage` set: speakers and an audience) |
 | AFK channel | AFK room in code is fine; user-facing copy says "inactive voice channel" |
 | Server Widget | New copy says "space widget"; existing `widget_*` fields can stay as-is |
 
@@ -161,16 +162,26 @@ Go identifiers, error strings, docs:
   never in `USER_UPDATE`, `broadcastUserProfile` or anything federation sends - only in the
   self-only `USER_EMAIL_UPDATE` on `stargate.PublishToUser`. The self-service change
   (`/users/@me/email*`, `auth/service_email_change.go`) needs a person's session, the
-  password and the second factor (TOTP or a recovery code), waits for a link opened from
+  password and the second factor (TOTP, a recovery code or a passkey), waits for a link opened from
   that same session when mail is on, and revokes no sessions.
-- **Every change to a second factor starts with the password, adding one included.** A session
-  alone must not be able to put a lock on an account its owner has no key to. `SetupTOTP`,
+- **Every change to a second factor needs the password and the factor the account already has,
+  adding one included.** A session alone must not be able to put a lock on an account its owner
+  has no key to, and a stolen password must not be enough to take the second factor off, replace
+  the recovery codes, or enroll a passkey of its own and pass with that. `SetupTOTP`,
   `BeginWebAuthnRegistration`, `DisableTOTP`, `DeleteWebAuthnCredential` and
-  `RegenerateRecoveryCodes` all go through `confirmPassword` (`auth/service_2fa.go`), whose wrong
-  guesses count against the account's hourly step-up budget and which a right password does not
-  refill. What finishes an enrollment accepts only one that was started that way: the passkey
+  `RegenerateRecoveryCodes` all go through `confirmFactorChange` (`auth/service_2fa.go`), whose
+  wrong guesses count against the account's hourly step-up budget and which a right answer does
+  not refill. Somebody who has lost every factor and recovery code gets new codes from an instance
+  administrator. What finishes an enrollment accepts only one that was started that way: the passkey
   ceremony, or the 15-minute mark `startTOTPSetup` leaves for the exact pending secret. A new way
   to add a factor goes through the same check.
+- **A passkey works only on the hostname it was made on** (`auth/passkey_stepup.go`). One from
+  before the instance moved still makes sign-in ask for a second factor, but is never offered:
+  `credentialsHere` leaves it out of every ceremony and the settings list marks it. Never let a
+  factor that stopped working count as no factor. `StepUp` takes one of a TOTP code, a recovery
+  code and a passkey's answer to `BeginPasskeyStepUp`; the password is checked first, so a typo
+  spends neither. An enrollment that fails in storage is undone (`undoFactor`): nobody may be
+  left with a factor they were told had failed, and recovery codes they never saw.
 - **Account deletion (`instance/account_delete.go`) and identity by id.** An instance
   administrator deletes a local account or bot (`GET /instance/users/:id/deletion-preview`,
   then `DELETE /instance/users/:id` with the exact username): access is cut first (sessions,
@@ -243,7 +254,11 @@ Go identifiers, error strings, docs:
   the client only mirrors them), PM call ringing, and cleanup (LiveKit webhooks plus a
   30 s reconciler). Moderator actions go through `spaces.Service.RecordAudit`. New
   voice behaviour belongs here, gated by a permission bit and enforced at LiveKit where
-  it can be, not in the client. [`docs/VOICE.md`](https://github.com/StrafeChat/deploy/blob/main/docs/VOICE.md) has the map.
+  it can be, not in the client. A **stage** (`stage.go`, a voice room with `stage` set) is
+  the same thing with an audience: `State.Speaker` decides who may publish, everyone else is
+  `Suppress`ed with a token that publishes nothing, and Mute Members in the room is what
+  makes a moderator - there is no separate bit. Going up always starts muted.
+  [`docs/VOICE.md`](https://github.com/StrafeChat/deploy/blob/main/docs/VOICE.md) has the map.
 - **Push notifications (`internal/modules/push`)** are standard Web Push only: RFC 8291
   `aes128gcm` bodies encrypted to the device's own key, RFC 8292 VAPID (the instance's key,
   generated into `push_vapid` when `PUSH_VAPID_PRIVATE_KEY` is unset), POSTed to whatever

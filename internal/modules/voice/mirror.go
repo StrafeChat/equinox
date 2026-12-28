@@ -306,7 +306,15 @@ func stateChanged(have, want *State) bool {
 		have.SelfMute != want.SelfMute || have.SelfDeaf != want.SelfDeaf ||
 		have.Mute != want.Mute || have.Deaf != want.Deaf ||
 		have.SelfVideo != want.SelfVideo || have.SelfStream != want.SelfStream ||
-		have.Suppress != want.Suppress || have.Priority != want.Priority || have.Connected != want.Connected
+		have.Suppress != want.Suppress || have.Priority != want.Priority || have.Connected != want.Connected ||
+		have.Speaker != want.Speaker || have.Invited != want.Invited || !sameTime(have.HandRaisedAt, want.HandRaisedAt)
+}
+
+func sameTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
 }
 
 // mirrorState writes a state an origin reported and tells this instance's clients.

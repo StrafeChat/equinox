@@ -105,7 +105,7 @@ func TestBuildTemplatePlan(t *testing.T) {
 	if r := byName["news"]; r.typ != rooms.TypeSpaceText || !r.announcement || r.synced {
 		t.Fatalf("news: %+v", r)
 	}
-	if r := byName["Stage"]; r.typ != rooms.TypeSpaceVoice || r.bitrate != 0 || !r.synced {
+	if r := byName["Stage"]; r.typ != rooms.TypeSpaceVoice || !r.stage || r.bitrate != 0 || !r.synced {
 		t.Fatalf("stage: %+v", r)
 	}
 	if r := byName["AFK"]; r.userLimit != rooms.MaxVoiceUserLimit || r.bitrate != 96000 {

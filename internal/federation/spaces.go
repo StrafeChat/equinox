@@ -120,6 +120,10 @@ type SpaceRoomWire struct {
 	// Announcement marks an announcement room (a text room others follow). A pointer for the
 	// same reason as PermissionsSynced: turning it off has to travel.
 	Announcement *bool `json:"announcement,omitempty"`
+	// Stage marks a stage room (a voice room with speakers and an audience). It never changes
+	// after the room is made, so it is only sent when set; an instance that predates it shows
+	// a voice room where its people can listen.
+	Stage bool `json:"stage,omitempty"`
 	// Thread is set for a thread room (type 6): its state as the origin holds it. Thread
 	// membership is not mirrored, so on a mirror a private thread reaches only those who see
 	// every private thread: the owner, Administrators and Manage Threads holders.
@@ -485,6 +489,7 @@ func (s *Service) roomWire(ctx context.Context, room *rooms.Room, ov spaces.Room
 		ann := room.IsAnnouncement()
 		w.Announcement = &ann
 	}
+	w.Stage = room.IsStage()
 	switch room.Type {
 	case rooms.TypeLink:
 		w.LinkURL = room.LinkURL
@@ -770,6 +775,10 @@ func (s *Service) mirrorRoom(ctx context.Context, origin string, w SpaceRoomWire
 	if w.Type == rooms.TypeSpaceText && w.Announcement != nil {
 		ann := *w.Announcement
 		room.Announcement = &ann
+	}
+	if w.Type == rooms.TypeSpaceVoice && w.Stage {
+		stage := true
+		room.Stage = &stage
 	}
 	if w.Type == rooms.TypeSpaceText || w.Type == rooms.TypeSpaceVoice || w.Type == rooms.TypeThread {
 		e2ee := w.E2EEEnabled

@@ -54,6 +54,12 @@ func voiceError(c fiber.Ctx, err error, fields map[string]any) error {
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "recipient_deleted"})
 	case errors.Is(err, ErrBotRoom):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "bot_voice_room"})
+	case errors.Is(err, ErrNotStage):
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "not_stage"})
+	case errors.Is(err, ErrNotInvited):
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "not_invited"})
+	case errors.Is(err, ErrCannotSpeak):
+		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error(), "code": "cannot_speak"})
 	case errors.Is(err, ErrOfficialNoCalls):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "official_no_calls"})
 	}
@@ -214,6 +220,32 @@ func (h *Handler) Moderate(c fiber.Ctx) error {
 	}
 	if err := h.svc.Moderate(c.Context(), user, spaceID, targetID, in); err != nil {
 		return voiceError(c, err, map[string]any{"space_id": spaceID, "target_id": targetID})
+	}
+	return c.SendStatus(http.StatusNoContent)
+}
+
+// Stage PATCH /rooms/:id/stage/:userId, with @me for oneself. Body: { hand_raised?, speaker? }.
+func (h *Handler) Stage(c fiber.Ctx) error {
+	user := auth.GetUser(c)
+	if user == nil {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+	}
+	roomID, err := parseRoomID(c)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid room id"})
+	}
+	targetID := user.ID
+	if raw := c.Params("userId"); raw != "@me" && raw != "%40me" {
+		if targetID, err = id.Parse(raw); err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid user id"})
+		}
+	}
+	var in StageInput
+	if err := json.Unmarshal(c.Body(), &in); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
+	}
+	if err := h.svc.Stage(c.Context(), user, roomID, targetID, in); err != nil {
+		return voiceError(c, err, map[string]any{"room_id": roomID, "target_id": targetID})
 	}
 	return c.SendStatus(http.StatusNoContent)
 }

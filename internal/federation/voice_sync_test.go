@@ -798,6 +798,43 @@ func TestModerationFromAMirrorNamesTheOriginsRoom(t *testing.T) {
 	}
 }
 
+// A stage in a mirrored space: whatever is asked goes to the origin in its own ids, and
+// comes back into states whole.
+func TestStageFromAMirrorNamesTheOriginsRoom(t *testing.T) {
+	ctx := context.Background()
+	var got manageVoiceStage
+	var op string
+	app := fiber.New()
+	app.Post(BasePath+"/spaces/manage", func(c fiber.Ctx) error {
+		var req SpaceManageRequest
+		_ = json.Unmarshal(c.Body(), &req)
+		op = req.Op
+		_ = json.Unmarshal(req.Params, &got)
+		return c.JSON(SpaceManageReply{Events: []RelayEvent{}})
+	})
+	s, _ := resyncFixture(t, app, false)
+	mod := &auth.User{ID: 41, Username: "mod"}
+	s.users.(*profileTestUsers).byID[41] = mod
+	s.users.(*profileTestUsers).byID[3] = shadowUser(3, 70, "a.example")
+	space, up := int64(rpMirror), true
+	room := &rooms.RoomWithParticipants{Room: rooms.Room{ID: 1305, SpaceID: &space}}
+	if err := s.StageRemoteVoice(ctx, "a.example", room, mod, 3, voice.StageInput{Speaker: &up}); err != nil {
+		t.Fatal(err)
+	}
+	if op != "voice.stage" || got.Room != "305" || got.User != FormatFID(70, "a.example") || got.Speaker == nil || !*got.Speaker || got.Hand != nil {
+		t.Fatalf("op %q, params %+v", op, got)
+	}
+
+	raised := time.Now().UTC().Truncate(time.Second)
+	w, err := s.voiceStateToWire(ctx, &voice.State{UserID: 3, SessionID: "s", Speaker: true, Invited: true, HandRaisedAt: &raised, Suppress: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.Speaker || !w.Invited || !w.Suppress || w.HandRaisedAt == nil || !w.HandRaisedAt.Equal(raised) {
+		t.Fatalf("on the wire: %+v", w)
+	}
+}
+
 // An older origin has no such op: the moderator gets its refusal, not a 500.
 func TestModerationAgainstAnOlderOrigin(t *testing.T) {
 	app := fiber.New()

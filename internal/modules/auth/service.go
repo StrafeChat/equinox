@@ -378,15 +378,13 @@ func (s *service) afterPassword(ctx context.Context, u *User, ip, userAgent stri
 		return nil, &EmailUnverifiedError{Sent: err == nil}
 	}
 
-	hasWebAuthn := false
-	if creds, err := s.tfrepo.ListWebAuthnCredentials(ctx, u.ID); err != nil {
+	creds, err := s.tfrepo.ListWebAuthnCredentials(ctx, u.ID)
+	if err != nil {
 		return nil, err
-	} else {
-		hasWebAuthn = len(creds) > 0
 	}
-
-	if u.HasTwoFactor(hasWebAuthn) {
-		challenge, err := s.beginPendingMFA(ctx, u, hasWebAuthn)
+	// Any passkey asks for the second step; only one that works at this address is offered.
+	if u.HasTwoFactor(len(creds) > 0) {
+		challenge, err := s.beginPendingMFA(ctx, u, len(s.credentialsHere(creds)) > 0)
 		if err != nil {
 			return nil, err
 		}

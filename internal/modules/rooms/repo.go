@@ -15,13 +15,13 @@ import (
 
 var roomsTable = table.New(table.Metadata{
 	Name:    "rooms",
-	Columns: []string{"id", "type", "space_id", "parent_id", "name", "topic", "slowmode_seconds", "position", "creator_id", "e2ee_enabled", "last_message_id", "user_limit", "bitrate", "permissions_synced", "created_at", "updated_at", "thread_archived", "thread_archived_at", "thread_auto_archive_minutes", "thread_locked", "thread_private", "thread_invitable", "thread_last_active_at", "thread_starter_message_id", "announcement", "link_url", "forum", "post"},
+	Columns: []string{"id", "type", "space_id", "parent_id", "name", "topic", "slowmode_seconds", "position", "creator_id", "e2ee_enabled", "last_message_id", "user_limit", "bitrate", "permissions_synced", "created_at", "updated_at", "thread_archived", "thread_archived_at", "thread_auto_archive_minutes", "thread_locked", "thread_private", "thread_invitable", "thread_last_active_at", "thread_starter_message_id", "announcement", "link_url", "forum", "post", "stage"},
 	PartKey: []string{"id"},
 })
 
 // insertRoomStmt spells out the INSERT columns (see insertRoomsByUserStmt for why) - the
 // voice settings columns, then permissions_synced, then the thread columns, then announcement, then
-// link_url, forum and post were added after
+// link_url, forum and post, then stage were added after
 // every other column and the positional binds below must match this list exactly.
 var insertRoomStmt, _ = qb.Insert("rooms").
 	Columns(
@@ -30,7 +30,7 @@ var insertRoomStmt, _ = qb.Insert("rooms").
 		"created_at", "updated_at",
 		"thread_archived", "thread_archived_at", "thread_auto_archive_minutes", "thread_locked", "thread_private", "thread_invitable",
 		"thread_last_active_at", "thread_starter_message_id",
-		"announcement", "link_url", "forum", "post",
+		"announcement", "link_url", "forum", "post", "stage",
 	).ToCql()
 
 var participantsTable = table.New(table.Metadata{
@@ -116,6 +116,9 @@ type Repository interface {
 	UpdateRoomName(ctx context.Context, roomID int64, name string) error
 	UpdateRoomE2EEEnabled(ctx context.Context, roomID int64, enabled bool) error
 	UpdateRoomAnnouncement(ctx context.Context, roomID int64, on bool) error
+	// UpdateRoomStage marks a voice room as a stage room. Only a mirror needs it, for a room it
+	// stored before it knew what a stage was.
+	UpdateRoomStage(ctx context.Context, roomID int64, on bool) error
 	// UpdateRoomLinkURL, UpdateRoomForum and UpdatePost write a link room's URL, a forum's
 	// settings and a forum post's data (forum.go).
 	UpdateRoomLinkURL(ctx context.Context, roomID int64, linkURL string) error
@@ -178,7 +181,7 @@ func (r *repo) Create(ctx context.Context, room *Room, participantIDs []int64) e
 	room.UpdatedAt = now
 
 	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
-	b.Query(insertRoomStmt, room.ID, room.Type, room.SpaceID, room.ParentID, room.Name, room.Topic, room.SlowmodeSeconds, room.Position, room.CreatorID, room.E2EEEnabled, room.LastMessageID, room.UserLimit, room.Bitrate, room.PermissionsSynced, room.CreatedAt, room.UpdatedAt, room.ThreadArchived, room.ThreadArchivedAt, room.ThreadAutoArchiveMin, room.ThreadLocked, room.ThreadPrivate, room.ThreadInvitable, room.ThreadLastActiveAt, room.ThreadStarterMessageID, room.Announcement, room.LinkURL, room.Forum, room.Post)
+	b.Query(insertRoomStmt, room.ID, room.Type, room.SpaceID, room.ParentID, room.Name, room.Topic, room.SlowmodeSeconds, room.Position, room.CreatorID, room.E2EEEnabled, room.LastMessageID, room.UserLimit, room.Bitrate, room.PermissionsSynced, room.CreatedAt, room.UpdatedAt, room.ThreadArchived, room.ThreadArchivedAt, room.ThreadAutoArchiveMin, room.ThreadLocked, room.ThreadPrivate, room.ThreadInvitable, room.ThreadLastActiveAt, room.ThreadStarterMessageID, room.Announcement, room.LinkURL, room.Forum, room.Post, room.Stage)
 
 	stmt, _ := participantsTable.Insert()
 	for _, uid := range participantIDs {
@@ -627,6 +630,15 @@ func (r *repo) UpdateRoomAnnouncement(ctx context.Context, roomID int64, on bool
 	return q.Bind(on, now, roomID).Exec()
 }
 
+// UpdateRoomStage marks a space voice room as a stage room.
+func (r *repo) UpdateRoomStage(ctx context.Context, roomID int64, on bool) error {
+	now := time.Now().UTC()
+	stmt, names := roomsTable.Update("stage", "updated_at")
+	q := r.session.Query(stmt, names).WithContext(ctx)
+	defer q.Release()
+	return q.Bind(on, now, roomID).Exec()
+}
+
 func (r *repo) UpdateRoomPermissionsSynced(ctx context.Context, roomID int64, synced bool) error {
 	now := time.Now().UTC()
 	stmt, names := roomsTable.Update("permissions_synced", "updated_at")
@@ -658,7 +670,7 @@ func (r *repo) CreateSpaceRoom(ctx context.Context, room *Room) error {
 	room.CreatedAt = now
 	room.UpdatedAt = now
 	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
-	b.Query(insertRoomStmt, room.ID, room.Type, room.SpaceID, room.ParentID, room.Name, room.Topic, room.SlowmodeSeconds, room.Position, room.CreatorID, room.E2EEEnabled, room.LastMessageID, room.UserLimit, room.Bitrate, room.PermissionsSynced, room.CreatedAt, room.UpdatedAt, room.ThreadArchived, room.ThreadArchivedAt, room.ThreadAutoArchiveMin, room.ThreadLocked, room.ThreadPrivate, room.ThreadInvitable, room.ThreadLastActiveAt, room.ThreadStarterMessageID, room.Announcement, room.LinkURL, room.Forum, room.Post)
+	b.Query(insertRoomStmt, room.ID, room.Type, room.SpaceID, room.ParentID, room.Name, room.Topic, room.SlowmodeSeconds, room.Position, room.CreatorID, room.E2EEEnabled, room.LastMessageID, room.UserLimit, room.Bitrate, room.PermissionsSynced, room.CreatedAt, room.UpdatedAt, room.ThreadArchived, room.ThreadArchivedAt, room.ThreadAutoArchiveMin, room.ThreadLocked, room.ThreadPrivate, room.ThreadInvitable, room.ThreadLastActiveAt, room.ThreadStarterMessageID, room.Announcement, room.LinkURL, room.Forum, room.Post, room.Stage)
 	stmt, _ := roomsBySpaceTable.Insert()
 	b.Query(stmt, *room.SpaceID, room.ID, room.Position, now)
 	return r.session.ExecuteBatch(b)

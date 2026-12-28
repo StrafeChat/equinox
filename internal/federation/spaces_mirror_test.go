@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -436,5 +437,36 @@ func TestForumAndLinkRoomsOnTheWire(t *testing.T) {
 	}
 	if plain := roundTrip(&rooms.Room{ID: 8, Type: rooms.TypeThread}); plain.Post != nil {
 		t.Errorf("a plain thread became a post: %+v", plain.Post)
+	}
+}
+
+// Whatever can be chosen when a room is made has to reach the space's origin: a field left out
+// here is one that members elsewhere cannot set.
+func TestEverythingAboutANewRoomReachesTheOrigin(t *testing.T) {
+	yes, limit, bitrate := true, 7, 96000
+	in := &spaces.CreateRoomInput{
+		Name: "docs", Type: rooms.TypeLink, E2EEEnabled: &yes, UserLimit: &limit, Bitrate: &bitrate, Stage: true,
+		LinkURL: "https://strafe.chat/docs",
+		Forum: &rooms.ForumSettings{
+			Tags:       []rooms.ForumTag{{ID: 77, Name: "Bug", Emoji: &rooms.ForumEmoji{ID: 1234567890123456789}, Moderated: true}},
+			RequireTag: true, DefaultReaction: &rooms.ForumEmoji{Name: "👍"}, SortOrder: rooms.ForumSortCreation, Layout: rooms.ForumLayoutGallery,
+		},
+	}
+	v := reflect.ValueOf(*in)
+	for i := range v.NumField() {
+		if f := v.Type().Field(i).Name; f != "ParentID" && v.Field(i).IsZero() {
+			t.Errorf("%s is new: carry it in manageRoomCreate and set it above", f)
+		}
+	}
+	raw, err := json.Marshal(roomCreateParams(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got manageRoomCreate
+	if err := decodeParams(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.input(), in) {
+		t.Errorf("got %+v, want %+v", got.input(), in)
 	}
 }

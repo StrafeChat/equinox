@@ -270,8 +270,8 @@ func newWorld() *world {
 		},
 	}
 	w.Service = NewService(src, w.tickets,
-		func(_ context.Context, u *auth.User, password, _, _ string) (*auth.User, error) {
-			if password != "right" {
+		func(_ context.Context, u *auth.User, in auth.StepUpInput) (*auth.User, error) {
+			if in.Password != "right" {
 				return nil, auth.ErrPasswordRequired
 			}
 			return u, nil

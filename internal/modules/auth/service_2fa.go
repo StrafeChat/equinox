@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,19 +76,23 @@ type TwoFactorService interface {
 	VerifyRecoveryCodeLogin(ctx context.Context, mfaToken, code, ip, userAgent string) (*User, string, error)
 	BeginWebAuthnLogin(ctx context.Context, mfaToken string) (*protocol.CredentialAssertion, error)
 	FinishWebAuthnLogin(ctx context.Context, mfaToken string, body []byte, ip, userAgent string) (*User, string, error)
+	// BeginPasskeyStepUp starts confirming something with a passkey while signed in.
+	BeginPasskeyStepUp(ctx context.Context, userID int64) (*protocol.CredentialAssertion, error)
 
 	TwoFactorStatus(ctx context.Context, userID int64) (*TwoFactorStatus, error)
-	// Adding a factor needs the account password, like removing one: a session alone must not
-	// be able to put a lock on the account that its owner has no key to. It is asked for where
-	// an enrollment starts (SetupTOTP, BeginWebAuthnRegistration); what finishes one only
-	// accepts an enrollment that was started that way, a few minutes ago.
-	SetupTOTP(ctx context.Context, userID int64, password string) (secret string, otpauthURL string, err error)
+	// Every change needs the account password and, once the account has a second factor, that
+	// factor too (confirmFactorChange). Adding one is no exception: a session alone must not be
+	// able to put a lock on the account that its owner has no key to, and whoever has the
+	// password as well must not be able to add a factor of their own and pass with that. It is
+	// asked for where an enrollment starts (SetupTOTP, BeginWebAuthnRegistration); what finishes
+	// one only accepts an enrollment that was started that way, a few minutes ago.
+	SetupTOTP(ctx context.Context, userID int64, proof StepUpInput) (secret string, otpauthURL string, err error)
 	EnableTOTP(ctx context.Context, userID int64, code string) (recoveryCodes []string, err error)
-	DisableTOTP(ctx context.Context, userID int64, password string) error
-	BeginWebAuthnRegistration(ctx context.Context, userID int64, password string) (*protocol.CredentialCreation, error)
+	DisableTOTP(ctx context.Context, userID int64, proof StepUpInput) error
+	BeginWebAuthnRegistration(ctx context.Context, userID int64, proof StepUpInput) (*protocol.CredentialCreation, error)
 	FinishWebAuthnRegistration(ctx context.Context, userID int64, name string, body []byte) (recoveryCodes []string, err error)
-	DeleteWebAuthnCredential(ctx context.Context, userID int64, credentialID, password string) error
-	RegenerateRecoveryCodes(ctx context.Context, userID int64, password string) ([]string, error)
+	DeleteWebAuthnCredential(ctx context.Context, userID int64, credentialID string, proof StepUpInput) error
+	RegenerateRecoveryCodes(ctx context.Context, userID int64, proof StepUpInput) ([]string, error)
 }
 
 type pendingMFA struct {
@@ -119,8 +124,10 @@ func mfaTokenHash(raw string) string {
 }
 
 // beginPendingMFA issues the short-lived token Login hands back instead of a session when
-// the account has a second factor. hasWebAuthn is passed in because listing credentials is
-// the caller's problem (Login already loaded them to decide whether to get here at all).
+// the account has a second factor. hasWebAuthn (a passkey that works at this address) is
+// passed in because listing credentials is the caller's problem (Login already loaded them to
+// decide whether to get here at all). Methods is empty when the only factor is a passkey that
+// does not work here: a recovery code is the way in then.
 func (s *service) beginPendingMFA(ctx context.Context, u *User, hasWebAuthn bool) (*MFAChallenge, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -415,10 +422,6 @@ func (s *service) FinishWebAuthnLogin(ctx context.Context, mfaToken string, body
 	if err != nil {
 		return nil, "", err
 	}
-	var sessionData webauthn.SessionData
-	if err := json.Unmarshal(sessionRaw, &sessionData); err != nil {
-		return nil, "", ErrMFATokenInvalid
-	}
 	u, err := s.repo.GetByID(ctx, userID)
 	if err != nil {
 		return nil, "", err
@@ -426,22 +429,9 @@ func (s *service) FinishWebAuthnLogin(ctx context.Context, mfaToken string, body
 	if u == nil {
 		return nil, "", ErrMFATokenInvalid
 	}
-	creds, rows, err := s.loadCredentials(ctx, userID)
-	if err != nil {
+	if err := s.checkAssertion(ctx, u, sessionRaw, body); err != nil {
 		return nil, "", err
 	}
-	parsed, err := protocol.ParseCredentialRequestResponseBody(bytes.NewReader(body))
-	if err != nil {
-		return nil, "", ErrInvalidWebAuthnResponse
-	}
-	updated, err := s.webauthn.ValidateLogin(webauthnUser{user: u, credentials: creds}, sessionData, parsed)
-	if err != nil || updated.Authenticator.CloneWarning {
-		return nil, "", ErrInvalidWebAuthnResponse
-	}
-	if err := s.persistCredential(ctx, rows, updated); err != nil {
-		return nil, "", err
-	}
-
 	return s.finishMFA(ctx, mfaToken, u, ip, userAgent)
 }
 
@@ -456,7 +446,7 @@ func (s *service) TwoFactorStatus(ctx context.Context, userID int64) (*TwoFactor
 	}
 	views := make([]WebAuthnCredentialView, 0, len(rows))
 	for _, row := range rows {
-		views = append(views, WebAuthnCredentialView{ID: row.CredentialID, Name: row.Name, CreatedAt: row.CreatedAt, LastUsedAt: row.LastUsedAt})
+		views = append(views, s.passkeyView(row))
 	}
 	remaining := 0
 	if enabled || len(rows) > 0 {
@@ -509,8 +499,8 @@ func (s *service) endTOTPSetup(ctx context.Context, userID int64) {
 	_ = s.redis.Del(ctx, s.totpSetupKey(userID)).Err()
 }
 
-func (s *service) SetupTOTP(ctx context.Context, userID int64, password string) (string, string, error) {
-	u, err := s.confirmPassword(ctx, userID, password)
+func (s *service) SetupTOTP(ctx context.Context, userID int64, proof StepUpInput) (string, string, error) {
+	u, err := s.confirmFactorChange(ctx, userID, proof)
 	if err != nil {
 		return "", "", err
 	}
@@ -581,14 +571,15 @@ func (s *service) EnableTOTP(ctx context.Context, userID int64, code string) ([]
 		return nil, err
 	}
 	if err := s.repo.SetTOTP(ctx, userID, secretCipher, true); err != nil {
+		undoFactor(ctx, userID, func(ctx context.Context) error { return s.repo.SetTOTP(ctx, userID, secretCipher, false) })
 		return nil, err
 	}
 	s.endTOTPSetup(ctx, userID)
 	return codes, nil
 }
 
-func (s *service) DisableTOTP(ctx context.Context, userID int64, password string) error {
-	if _, err := s.confirmPassword(ctx, userID, password); err != nil {
+func (s *service) DisableTOTP(ctx context.Context, userID int64, proof StepUpInput) error {
+	if _, err := s.confirmFactorChange(ctx, userID, proof); err != nil {
 		return err
 	}
 	ctx, release, err := s.tfrepo.BeginFactorChange(ctx, userID)
@@ -626,11 +617,11 @@ func (s *service) registrationRows(ctx context.Context, userID int64) ([]WebAuth
 	return rows, nil
 }
 
-func (s *service) BeginWebAuthnRegistration(ctx context.Context, userID int64, password string) (*protocol.CredentialCreation, error) {
+func (s *service) BeginWebAuthnRegistration(ctx context.Context, userID int64, proof StepUpInput) (*protocol.CredentialCreation, error) {
 	if s.webauthn == nil {
 		return nil, ErrWebAuthnNotConfigured
 	}
-	u, err := s.confirmPassword(ctx, userID, password)
+	u, err := s.confirmFactorChange(ctx, userID, proof)
 	if err != nil {
 		return nil, err
 	}
@@ -638,10 +629,9 @@ func (s *service) BeginWebAuthnRegistration(ctx context.Context, userID int64, p
 	if err != nil {
 		return nil, err
 	}
-	creds, err := decodeCredentials(rows)
-	if err != nil {
-		return nil, err
-	}
+	// Passkeys of another address mean nothing to the browser here, so the same security key
+	// can be added again.
+	creds := s.credentialsHere(rows)
 	exclude := make([]protocol.CredentialDescriptor, 0, len(creds))
 	for _, c := range creds {
 		exclude = append(exclude, c.Descriptor())
@@ -685,7 +675,8 @@ func (s *service) FinishWebAuthnRegistration(ctx context.Context, userID int64, 
 		return nil, err
 	}
 	// Recheck under the factor lock in case another enrollment finished.
-	if _, err := s.registrationRows(ctx, userID); err != nil {
+	rows, err := s.registrationRows(ctx, userID)
+	if err != nil {
 		return nil, err
 	}
 	var sessionData webauthn.SessionData
@@ -717,18 +708,28 @@ func (s *service) FinishWebAuthnRegistration(ctx context.Context, userID int64, 
 		Credential:   credJSON,
 		Name:         displayName,
 	}
+	// Known already: refused here, so that undoing a failed write below can only take back
+	// what this enrollment wrote.
+	if slices.ContainsFunc(rows, func(r WebAuthnCredentialRow) bool { return r.CredentialID == row.CredentialID }) {
+		return nil, ErrInvalidWebAuthnResponse
+	}
 	codes, err := prepareRecoveryCodes(ctx, s.tfrepo, userID)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.tfrepo.CreateWebAuthnCredential(ctx, row); err != nil {
+		if !errors.Is(err, ErrInvalidWebAuthnResponse) {
+			undoFactor(ctx, userID, func(ctx context.Context) error {
+				return s.tfrepo.DeleteWebAuthnCredential(ctx, userID, row.CredentialID)
+			})
+		}
 		return nil, err
 	}
 	return codes, nil
 }
 
-func (s *service) DeleteWebAuthnCredential(ctx context.Context, userID int64, credentialID, password string) error {
-	if _, err := s.confirmPassword(ctx, userID, password); err != nil {
+func (s *service) DeleteWebAuthnCredential(ctx context.Context, userID int64, credentialID string, proof StepUpInput) error {
+	if _, err := s.confirmFactorChange(ctx, userID, proof); err != nil {
 		return err
 	}
 	ctx, release, err := s.tfrepo.BeginFactorChange(ctx, userID)
@@ -763,7 +764,7 @@ func (s *service) DeleteWebAuthnCredential(ctx context.Context, userID int64, cr
 
 // AdminRegenerateRecoveryCodes issues a fresh batch of recovery codes for a user, replaces the
 // stored set with their hashes, and returns the plaintext codes. Unlike the self-service
-// RegenerateRecoveryCodes it takes NO password - it is for an instance admin acting on behalf
+// RegenerateRecoveryCodes it takes no password and no second factor - it is for an instance admin acting on behalf
 // of a user locked out of their account; the caller must have already checked admin authority.
 // The codes only help someone who also has the account password (they bypass the 2FA step, not
 // the password), so delivering them to the user by email is safe.
@@ -771,8 +772,8 @@ func AdminRegenerateRecoveryCodes(ctx context.Context, tfrepo TwoFactorRepositor
 	return regenerateRecoveryCodes(ctx, tfrepo, userID)
 }
 
-func (s *service) RegenerateRecoveryCodes(ctx context.Context, userID int64, password string) ([]string, error) {
-	if _, err := s.confirmPassword(ctx, userID, password); err != nil {
+func (s *service) RegenerateRecoveryCodes(ctx context.Context, userID int64, proof StepUpInput) ([]string, error) {
+	if _, err := s.confirmFactorChange(ctx, userID, proof); err != nil {
 		return nil, err
 	}
 	return regenerateRecoveryCodes(ctx, s.tfrepo, userID)
@@ -835,16 +836,25 @@ func issueRecoveryCodes(ctx context.Context, tfrepo TwoFactorRepository, userID 
 	return codes, nil
 }
 
-// confirmPassword is the password check in front of every second-factor change, adding one
-// included. Wrong passwords count against the account's hourly budget, the one an email change
+// confirmFactorChange is the check in front of every second-factor change, adding one
+// included: the password and, when the account has a second factor, that too. Without the
+// second half a stolen password could strip the factor, replace the recovery codes or enroll a
+// passkey of its own, and then pass every other check that asks for one. Somebody who has lost
+// all of it can still get new recovery codes from an instance administrator.
+//
+// Wrong passwords and codes count against the account's hourly budget, the one an email change
 // and an account deletion use (verifyStepUp): the per-address limiter on the routes does not
-// stop somebody who guesses from many addresses. A right one does not reset that budget - the
-// same budget bounds guesses at a six-digit code, which a known password must not refill.
+// stop somebody who guesses from many addresses. Getting it right does not reset that budget -
+// the same budget bounds guesses at a six-digit code, which a known password must not refill.
 //
 // It takes an SSO step-up token too (passwordMatches), and returns the uncached account row.
-func (s *service) confirmPassword(ctx context.Context, userID int64, password string) (*User, error) {
-	if password == "" {
+func (s *service) confirmFactorChange(ctx context.Context, userID int64, proof StepUpInput) (*User, error) {
+	if proof.Password == "" {
 		return nil, ErrFactorPasswordRequired
+	}
+	proof, err := proof.normalized()
+	if err != nil {
+		return nil, err
 	}
 	u, err := s.repo.GetByID(ctx, userID)
 	if err != nil {
@@ -858,39 +868,39 @@ func (s *service) confirmPassword(ctx context.Context, userID int64, password st
 	} else if locked {
 		return nil, ErrReauthLocked
 	}
-	real, err := passwordMatches(ctx, s.repo, u, password)
+	real, err := passwordMatches(ctx, s.repo, u, proof.Password)
 	if err != nil {
 		if errors.Is(err, ErrInvalidCredentials) {
 			s.countReauthFailure(ctx, userID)
 		}
 		return nil, err
 	}
+	if err := s.checkSecondFactor(ctx, real, proof); err != nil {
+		return nil, err
+	}
 	return real, nil
 }
 
+// loadCredentials returns the account's passkeys that work at this address, and every stored
+// row.
 func (s *service) loadCredentials(ctx context.Context, userID int64) ([]webauthn.Credential, []WebAuthnCredentialRow, error) {
 	rows, err := s.tfrepo.ListWebAuthnCredentials(ctx, userID)
 	if err != nil {
 		return nil, nil, err
 	}
-	creds, err := decodeCredentials(rows)
-	return creds, rows, err
+	return s.credentialsHere(rows), rows, nil
 }
 
-func decodeCredentials(rows []WebAuthnCredentialRow) ([]webauthn.Credential, error) {
-	out := make([]webauthn.Credential, 0, len(rows))
-	for _, row := range rows {
-		var c webauthn.Credential
-		if err := json.Unmarshal(row.Credential, &c); err != nil {
-			return nil, err
-		}
-		// Older versions saved CloneWarning. The library sets it on a bad
-		// assertion but never clears it. Judge this assertion against the
-		// stored counter without carrying over an earlier warning.
-		c.Authenticator.CloneWarning = false
-		out = append(out, c)
+func decodeCredential(row WebAuthnCredentialRow) (webauthn.Credential, error) {
+	var c webauthn.Credential
+	if err := json.Unmarshal(row.Credential, &c); err != nil {
+		return c, err
 	}
-	return out, nil
+	// Older versions saved CloneWarning. The library sets it on a bad
+	// assertion but never clears it. Judge this assertion against the
+	// stored counter without carrying over an earlier warning.
+	c.Authenticator.CloneWarning = false
+	return c, nil
 }
 
 // Use the exact stored bytes used for validation, including fields from older

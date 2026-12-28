@@ -45,6 +45,10 @@ const (
 	AuditMemberVoiceDeafen     = "member_voice_deafen"
 	AuditMemberVoiceMove       = "member_voice_move"
 	AuditMemberVoiceDisconnect = "member_voice_disconnect"
+	// A moderator brought a member on stage in a stage room, invited them up, or moved them
+	// back to the audience: changes are {"speaker": {"old", "new"}} or, for an invitation,
+	// {"invited": {"old": false, "new": true}}, and always {"room_id": {"new"}}.
+	AuditMemberStage = "member_stage"
 )
 
 // Ban appeals (service_appeals.go); the target is the banned user. Only a refusal has an
@@ -123,6 +127,7 @@ var userTargetActions = map[string]bool{
 	AuditMemberVoiceDeafen:     true,
 	AuditMemberVoiceMove:       true,
 	AuditMemberVoiceDisconnect: true,
+	AuditMemberStage:           true,
 }
 
 // AuditChange is one before/after pair for RecordAudit. Either side may be nil.

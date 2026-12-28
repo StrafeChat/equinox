@@ -1316,6 +1316,7 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 			"bitrate":            updated.Bitrate,
 			"permissions_synced": updated.PermissionsSynced != nil && *updated.PermissionsSynced,
 			"announcement":       updated.IsAnnouncement(),
+			"stage":              updated.IsStage(),
 			"link_url":           updated.LinkURL,
 			"forum":              updated.Forum,
 			"updated_at":         updated.UpdatedAt,
@@ -1493,6 +1494,9 @@ func (s *Service) CreateRoom(ctx context.Context, actorID, spaceID int64, in *Cr
 	if !rooms.IsSpaceChannel(in.Type) && in.Type != rooms.TypeRoomSection {
 		return nil, ErrInvalidRoomType
 	}
+	if in.Stage && in.Type != rooms.TypeSpaceVoice {
+		return nil, ErrInvalidRoomType
+	}
 	var linkURL string
 	if in.Type == rooms.TypeLink {
 		u, err := rooms.NormalizeLinkURL(in.LinkURL)
@@ -1567,6 +1571,10 @@ func (s *Service) CreateRoom(ctx context.Context, actorID, spaceID int64, in *Cr
 			return nil, err
 		}
 		room.UserLimit, room.Bitrate = userLimit, bitrate
+		if in.Stage {
+			stage := true
+			room.Stage = &stage
+		}
 	}
 	// A channel created inside a section follows the section's permissions by default, the way
 	// a new Discord channel inherits its category. Sections themselves are never synced.
@@ -1615,6 +1623,9 @@ func RoomMap(r *rooms.Room) map[string]interface{} {
 	if r.Type == rooms.TypeSpaceVoice {
 		m["user_limit"] = r.UserLimit
 		m["bitrate"] = r.Bitrate
+		if r.IsStage() {
+			m["stage"] = true
+		}
 	}
 	if r.IsAnnouncement() {
 		m["announcement"] = true

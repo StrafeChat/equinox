@@ -87,7 +87,7 @@ func NewTickets(rdb *redis.Client, prefix string) Tickets {
 }
 
 // StepUpFunc re-authenticates a session's person (auth.Service.StepUp).
-type StepUpFunc func(ctx context.Context, u *auth.User, password, code, recovery string) (*auth.User, error)
+type StepUpFunc func(ctx context.Context, u *auth.User, in auth.StepUpInput) (*auth.User, error)
 
 // Service issues tickets and redeems them for an archive.
 type Service struct {
@@ -109,17 +109,18 @@ func NewService(src Sources, tickets Tickets,
 
 // Input is the body of POST /users/@me/export.
 type Input struct {
-	Password     string `json:"password"`
-	Code         string `json:"code"`
-	RecoveryCode string `json:"recovery_code"`
-	Files        bool   `json:"files"`
+	Password     string          `json:"password"`
+	Code         string          `json:"code"`
+	RecoveryCode string          `json:"recovery_code"`
+	Passkey      json.RawMessage `json:"passkey"`
+	Files        bool            `json:"files"`
 }
 
 // Request re-authenticates the person and returns a download ticket. They are told by the
 // instance's official account, which reaches every device they have, now or when it is next
 // opened: someone who got hold of their password should not do this unseen.
 func (s *Service) Request(ctx context.Context, u *auth.User, sess *auth.Session, in Input) (string, time.Time, error) {
-	if _, err := s.stepUp(ctx, u, in.Password, in.Code, in.RecoveryCode); err != nil {
+	if _, err := s.stepUp(ctx, u, auth.StepUpInput{Password: in.Password, Code: in.Code, RecoveryCode: in.RecoveryCode, Passkey: in.Passkey}); err != nil {
 		return "", time.Time{}, err
 	}
 	raw := make([]byte, 32)

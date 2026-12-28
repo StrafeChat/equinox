@@ -11,23 +11,25 @@ import (
 func TestStepUpRefusesBadInputFirst(t *testing.T) {
 	s := &service{}
 	u := &User{ID: 1}
-	if _, err := s.StepUp(context.Background(), u, "", "", ""); !errors.Is(err, ErrPasswordRequired) {
+	if _, err := s.StepUp(context.Background(), u, StepUpInput{}); !errors.Is(err, ErrPasswordRequired) {
 		t.Errorf("no password: %v", err)
 	}
-	if _, err := s.StepUp(context.Background(), u, "pw", "123456", "ABCD-EFGH"); !errors.Is(err, ErrStepUpBothCodes) {
+	if _, err := s.StepUp(context.Background(), u, StepUpInput{Password: "pw", Code: "123456", RecoveryCode: "ABCD-EFGH"}); !errors.Is(err, ErrStepUpBothCodes) {
 		t.Errorf("both codes: %v", err)
 	}
 }
 
 func TestStepUpErrorStatus(t *testing.T) {
 	cases := map[error]int{
-		ErrPasswordRequired:     http.StatusBadRequest,
-		ErrStepUpBothCodes:      http.StatusBadRequest,
-		ErrSecondFactorRequired: http.StatusForbidden,
-		ErrReauthLocked:         http.StatusTooManyRequests,
-		ErrInvalidCredentials:   http.StatusUnauthorized,
-		ErrInvalidTOTPCode:      http.StatusUnauthorized,
-		ErrInvalidRecoveryCode:  http.StatusUnauthorized,
+		ErrPasswordRequired:        http.StatusBadRequest,
+		ErrStepUpBothCodes:         http.StatusBadRequest,
+		ErrSecondFactorRequired:    http.StatusForbidden,
+		ErrReauthLocked:            http.StatusTooManyRequests,
+		ErrInvalidWebAuthnResponse: http.StatusUnauthorized,
+		ErrPasskeyStepUpExpired:    http.StatusConflict,
+		ErrInvalidCredentials:      http.StatusUnauthorized,
+		ErrInvalidTOTPCode:         http.StatusUnauthorized,
+		ErrInvalidRecoveryCode:     http.StatusUnauthorized,
 	}
 	for err, want := range cases {
 		if got, _ := StepUpErrorStatus(err); got != want {

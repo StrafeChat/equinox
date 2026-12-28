@@ -1225,6 +1225,13 @@ func (s *Service) putMirrorRoom(ctx context.Context, spaceID int64, mr MirrorRoo
 			}
 			ch.metadata = true
 		}
+		// Stored by a version that did not know stages; the flag never changes otherwise.
+		if room.IsStage() && !existing.IsStage() {
+			if err := s.roomRepo.UpdateRoomStage(ctx, room.ID, true); err != nil {
+				return ch, err
+			}
+			ch.metadata = true
+		}
 		if room.Type == rooms.TypeLink && room.LinkURL != "" && room.LinkURL != existing.LinkURL {
 			if err := s.roomRepo.UpdateRoomLinkURL(ctx, room.ID, room.LinkURL); err != nil {
 				return ch, err

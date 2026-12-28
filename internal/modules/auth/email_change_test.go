@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -54,11 +55,11 @@ func TestEmailChangeErrorStatus(t *testing.T) {
 func TestEmailChangeMessagesExact(t *testing.T) {
 	want := map[error]string{
 		ErrEmailChangeFieldsRequired: "email and password are required",
-		ErrStepUpBothCodes:           "send code or recovery_code, not both",
+		ErrStepUpBothCodes:           "send only one of code, recovery_code and passkey",
 		ErrEmailChangeTokenRequired:  "token is required",
 		ErrInvalidEmail:              "enter a valid email address",
 		ErrEmailUnchanged:            "that is already your email address",
-		ErrSecondFactorRequired:      "a code from your authenticator app or a recovery code is required",
+		ErrSecondFactorRequired:      "a code from your authenticator app, a recovery code or your passkey is required",
 		ErrSessionRequired:           "only a signed-in person can change the account's email",
 		ErrEmailChangeWrongAccount:   "this link is for a different account",
 		ErrNoPendingEmailChange:      "there is no email change waiting to be confirmed",
@@ -96,8 +97,31 @@ func TestStepUpPlan(t *testing.T) {
 		{"both codes, no 2FA", false, false, "123456", "ABCDE-12345", factorNone, ErrStepUpBothCodes},
 	}
 	for _, tc := range cases {
-		got, err := stepUpPlan(tc.has2FA, tc.totp, tc.code, tc.recover)
+		got, err := stepUpPlan(tc.has2FA, tc.totp, false, StepUpInput{Code: tc.code, RecoveryCode: tc.recover})
 		if got != tc.want || err != tc.err {
+			t.Errorf("%s: got %v, %v; want %v, %v", tc.name, got, err, tc.want, tc.err)
+		}
+	}
+}
+
+func TestStepUpPlanWithAPasskey(t *testing.T) {
+	answer := json.RawMessage(`{"id":"x"}`)
+	for _, tc := range []struct {
+		name      string
+		has2FA    bool
+		totp, key bool
+		in        StepUpInput
+		want      stepUpFactor
+		err       error
+	}{
+		{"passkey", true, false, true, StepUpInput{Passkey: answer}, factorPasskey, nil},
+		{"passkey beside an authenticator", true, true, true, StepUpInput{Passkey: answer}, factorPasskey, nil},
+		{"none that works here", true, true, false, StepUpInput{Passkey: answer}, factorNone, ErrInvalidWebAuthnResponse},
+		{"no 2FA, ignored", false, false, false, StepUpInput{Passkey: answer}, factorNone, nil},
+		{"null is nothing", true, false, true, StepUpInput{Passkey: json.RawMessage("null")}, factorNone, ErrSecondFactorRequired},
+		{"with a code", true, true, true, StepUpInput{Code: "123456", Passkey: answer}, factorNone, ErrStepUpBothCodes},
+	} {
+		if got, err := stepUpPlan(tc.has2FA, tc.totp, tc.key, tc.in); got != tc.want || err != tc.err {
 			t.Errorf("%s: got %v, %v; want %v, %v", tc.name, got, err, tc.want, tc.err)
 		}
 	}

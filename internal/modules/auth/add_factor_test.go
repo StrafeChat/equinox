@@ -85,10 +85,10 @@ func TestAddingAFactorNeedsThePassword(t *testing.T) {
 				password string
 				want     error
 			}{{"", ErrFactorPasswordRequired}, {"wrong", ErrInvalidCredentials}} {
-				if _, _, err := s.SetupTOTP(ctx, factorUID, tc.password); !errors.Is(err, tc.want) {
+				if _, _, err := s.SetupTOTP(ctx, factorUID, StepUpInput{Password: tc.password}); !errors.Is(err, tc.want) {
 					t.Errorf("app with %q: %v, want %v", tc.password, err, tc.want)
 				}
-				if _, err := s.BeginWebAuthnRegistration(ctx, factorUID, tc.password); !errors.Is(err, tc.want) {
+				if _, err := s.BeginWebAuthnRegistration(ctx, factorUID, StepUpInput{Password: tc.password}); !errors.Is(err, tc.want) {
 					t.Errorf("passkey with %q: %v, want %v", tc.password, err, tc.want)
 				}
 			}
@@ -99,7 +99,7 @@ func TestAddingAFactorNeedsThePassword(t *testing.T) {
 				t.Errorf("finishing a passkey nobody started: %v", err)
 			}
 
-			secret, _, err := s.SetupTOTP(ctx, factorUID, factorPass)
+			secret, _, err := s.SetupTOTP(ctx, factorUID, StepUpInput{Password: factorPass})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +134,7 @@ func TestPlantedAuthenticatorSecretCannotBeEnabled(t *testing.T) {
 				t.Fatalf("no setup was started: %v", err)
 			}
 			// Nor by riding on a setup the owner has open.
-			if _, _, err := s.SetupTOTP(ctx, factorUID, factorPass); err != nil {
+			if _, _, err := s.SetupTOTP(ctx, factorUID, StepUpInput{Password: factorPass}); err != nil {
 				t.Fatal(err)
 			}
 			st.cipher = planted
@@ -150,15 +150,23 @@ func TestPlantedAuthenticatorSecretCannotBeEnabled(t *testing.T) {
 func TestFactorPasswordGuessesAreCounted(t *testing.T) {
 	ctx := context.Background()
 	s, _ := addFactorService(t, "Redis")
-	if _, _, err := s.SetupTOTP(ctx, factorUID, factorPass); err != nil {
+	if _, _, err := s.SetupTOTP(ctx, factorUID, StepUpInput{Password: factorPass}); err != nil {
 		t.Fatal(err)
 	}
 	tries := []func(string) error{
-		func(p string) error { _, _, err := s.SetupTOTP(ctx, factorUID, p); return err },
-		func(p string) error { _, err := s.BeginWebAuthnRegistration(ctx, factorUID, p); return err },
-		func(p string) error { return s.DisableTOTP(ctx, factorUID, p) },
-		func(p string) error { return s.DeleteWebAuthnCredential(ctx, factorUID, "key", p) },
-		func(p string) error { _, err := s.RegenerateRecoveryCodes(ctx, factorUID, p); return err },
+		func(p string) error { _, _, err := s.SetupTOTP(ctx, factorUID, StepUpInput{Password: p}); return err },
+		func(p string) error {
+			_, err := s.BeginWebAuthnRegistration(ctx, factorUID, StepUpInput{Password: p})
+			return err
+		},
+		func(p string) error { return s.DisableTOTP(ctx, factorUID, StepUpInput{Password: p}) },
+		func(p string) error {
+			return s.DeleteWebAuthnCredential(ctx, factorUID, "key", StepUpInput{Password: p})
+		},
+		func(p string) error {
+			_, err := s.RegenerateRecoveryCodes(ctx, factorUID, StepUpInput{Password: p})
+			return err
+		},
 	}
 	for i := range emailChangeReauthMax {
 		if i == emailChangeReauthMax-1 {
@@ -175,7 +183,7 @@ func TestFactorPasswordGuessesAreCounted(t *testing.T) {
 			t.Errorf("change %d after %d wrong guesses: %v", i, emailChangeReauthMax, err)
 		}
 	}
-	if _, err := s.StepUp(ctx, &User{ID: factorUID, Email: "person@example.org"}, factorPass, "", ""); !errors.Is(err, ErrReauthLocked) {
+	if _, err := s.StepUp(ctx, &User{ID: factorUID, Email: "person@example.org"}, StepUpInput{Password: factorPass}); !errors.Is(err, ErrReauthLocked) {
 		t.Errorf("the other password checks share the budget: %v", err)
 	}
 }

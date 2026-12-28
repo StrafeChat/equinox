@@ -24,6 +24,10 @@ func (f *fakeFed) DisconnectRemoteVoice(context.Context, string, int64, *auth.Us
 	return ErrOriginUnavailable
 }
 
+func (f *fakeFed) StageRemoteVoice(context.Context, string, *rooms.RoomWithParticipants, *auth.User, int64, StageInput) error {
+	return ErrOriginUnavailable
+}
+
 func (f *fakeFed) RemoteVoiceStates(context.Context, string, []*rooms.RoomWithParticipants) ([]RoomSync, error) {
 	return nil, ErrOriginUnavailable
 }

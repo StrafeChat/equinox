@@ -79,6 +79,7 @@ func SetupVoiceRoutes(d Deps) {
 	r.Get("/:id/voice/states", h.States)
 	// Ringing and state changes fan out to every participant's devices (push included) or
 	// to a whole space; a person does them a few times a minute, a script does not.
+	r.Patch("/:id/stage/:userId", perUserLimiter(60, time.Minute), h.Stage)
 	r.Post("/:id/call/ring", perUserLimiter(30, time.Minute), h.Ring)
 	r.Post("/:id/call/decline", perUserLimiter(60, time.Minute), h.Decline)
 

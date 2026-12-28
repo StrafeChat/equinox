@@ -24,7 +24,8 @@ type stepUpRecorder struct {
 	code  string
 }
 
-func (r *stepUpRecorder) fn(_ context.Context, u *auth.User, password, code, _ string) (*auth.User, error) {
+func (r *stepUpRecorder) fn(_ context.Context, u *auth.User, in auth.StepUpInput) (*auth.User, error) {
+	password, code := in.Password, in.Code
 	r.calls++
 	if password != "right" {
 		return nil, auth.ErrInvalidCredentials

@@ -56,6 +56,11 @@ type VoiceState struct {
 	Priority   bool      `json:"priority_speaker"`
 	Connected  bool      `json:"connected"`
 	JoinedAt   time.Time `json:"joined_at"`
+	// Stage rooms (voice/stage.go). Suppress already says who may not speak, which is all an
+	// instance that predates these needs.
+	Speaker      bool       `json:"speaker,omitempty"`
+	HandRaisedAt *time.Time `json:"hand_raised_at,omitempty"`
+	Invited      bool       `json:"invited_to_speak,omitempty"`
 }
 
 // VoiceCall is a ringing / running call with its users as FIDs.
@@ -186,6 +191,8 @@ func (s *Service) voiceStateToWire(ctx context.Context, st *voice.State) (VoiceS
 		Priority:   st.Priority,
 		Connected:  st.Connected,
 		JoinedAt:   st.JoinedAt,
+
+		Speaker: st.Speaker, HandRaisedAt: st.HandRaisedAt, Invited: st.Invited,
 	}, nil
 }
 
@@ -221,6 +228,8 @@ func (s *Service) voiceStateFromWire(ctx context.Context, from string, room *roo
 		JoinedAt:   w.JoinedAt,
 		IssuedAt:   time.Now().UTC(),
 		User:       voice.SummaryOf(u),
+
+		Speaker: w.Speaker, HandRaisedAt: w.HandRaisedAt, Invited: w.Invited,
 	}, nil
 }
 
@@ -412,6 +421,20 @@ func (s *Service) DisconnectRemoteVoice(ctx context.Context, origin string, spac
 		return err
 	}
 	return voiceOriginError(s.manage(ctx, origin, spaceID, actor, "voice.disconnect", manageVoice{User: fid}, nil))
+}
+
+// StageRemoteVoice raises a hand or moves someone on or off the stage in a room hosted
+// elsewhere, through the voice.stage op.
+func (s *Service) StageRemoteVoice(ctx context.Context, origin string, room *rooms.RoomWithParticipants, actor *auth.User, targetID int64, in voice.StageInput) error {
+	fid, err := s.fidOfLocal(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	oid, err := s.originRoomID(ctx, origin, room.ID)
+	if err != nil {
+		return voice.ErrInvalidTarget
+	}
+	return voiceOriginError(s.manage(ctx, origin, *room.SpaceID, actor, "voice.stage", manageVoiceStage{Room: oid, User: fid, StageInput: in}, nil))
 }
 
 // voiceOriginError puts a failed /spaces/manage in voice's terms: its error switch knows
