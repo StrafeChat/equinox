@@ -358,6 +358,14 @@ func (r *CachedUserRepository) UpdateRelationships(ctx context.Context, userID i
 	return nil
 }
 
+func (r *CachedUserRepository) ReplaceProfileImages(ctx context.Context, userID int64, upd *ProfileUpdate) (*User, ProfileImages, error) {
+	u, old, err := r.repo.ReplaceProfileImages(ctx, userID, upd)
+	if err == nil && u != nil {
+		r.invalidateUser(context.Background(), userID)
+	}
+	return u, old, err
+}
+
 func (r *CachedUserRepository) UpdateProfile(ctx context.Context, userID int64, upd *ProfileUpdate) (*User, error) {
 	u, err := r.repo.UpdateProfile(ctx, userID, upd)
 	if err != nil {

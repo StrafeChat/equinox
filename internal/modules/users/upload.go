@@ -54,7 +54,7 @@ func (h *Handler) uploadProfileImage(c fiber.Ctx, target *auth.User, kind profil
 	} else {
 		upd.Avatar = &url
 	}
-	updated, err := h.userRepo.UpdateProfile(c.Context(), target.ID, upd)
+	updated, err := h.updateProfile(c.Context(), target.ID, upd)
 	if err != nil {
 		logger.Err("users", err, map[string]any{"user_id": target.ID})
 		_ = c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})

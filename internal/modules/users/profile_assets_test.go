@@ -18,9 +18,9 @@ type assetUsers struct {
 	writes int
 }
 
-func (r *assetUsers) UpdateProfile(_ context.Context, id int64, p *auth.ProfileUpdate) (*auth.User, error) {
+func (r *assetUsers) ReplaceProfileImages(_ context.Context, id int64, p *auth.ProfileUpdate) (*auth.User, auth.ProfileImages, error) {
 	r.writes++
-	return &auth.User{ID: id}, nil
+	return &auth.User{ID: id}, auth.ProfileImages{}, nil
 }
 
 func TestProfileImagesStayOnInstanceCDN(t *testing.T) {

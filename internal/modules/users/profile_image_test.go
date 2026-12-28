@@ -1,4 +1,4 @@
-package routes
+package users
 
 import "testing"
 

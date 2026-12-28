@@ -3,10 +3,7 @@ package routes
 import (
 	"context"
 	"github.com/StrafeChat/equinox/internal/modules/sso"
-	"strings"
-	"time"
 
-	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
@@ -20,8 +17,6 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
 	"github.com/StrafeChat/equinox/internal/modules/users"
-	"github.com/StrafeChat/equinox/internal/nebula"
-	"github.com/StrafeChat/equinox/internal/safego"
 )
 
 // wireAccountDeletion gives an instance service the account-deletion pipeline
@@ -112,56 +107,8 @@ func removeBotListing(d Deps) func(ctx context.Context, a *applications.Applicat
 	}
 }
 
-// deleteProfileImages removes a deleted account's current avatar and banner from this
-// instance's object store - only objects under its own avatars/<id>/ or banners/<id>/ keys
-// on this instance's CDN, never anything else a URL might point at. Older replaced uploads
-// are not listable and stay. Off the request goroutine, best-effort.
 func deleteProfileImages(ctx context.Context, d Deps, u *auth.User) {
-	neb := d.Config.Nebula
-	if strings.TrimSpace(neb.BaseURL) == "" || strings.TrimSpace(neb.UploadSecret) == "" || u == nil {
-		return
+	if u != nil {
+		users.ReleaseProfileImages(ctx, d.Config.Nebula, u.ID, auth.ProfileImages{Avatar: u.Avatar, Banner: u.Banner}, auth.ProfileImages{})
 	}
-	bases := []string{nebula.PublicBase(neb.BaseURL, neb.PublicURL), strings.TrimRight(strings.TrimSpace(neb.BaseURL), "/")}
-	var keys []string
-	for _, url := range []string{u.Avatar, u.Banner} {
-		if key := ownProfileImageKey(bases, u.ID, url); key != "" {
-			keys = append(keys, key)
-		}
-	}
-	if len(keys) == 0 {
-		return
-	}
-	bg := context.WithoutCancel(ctx)
-	safego.Go("instance", func() {
-		ctx, cancel := context.WithTimeout(bg, 15*time.Second)
-		defer cancel()
-		for _, key := range keys {
-			if err := nebula.Delete(ctx, neb.BaseURL, neb.UploadSecret, key); err != nil {
-				logger.Err("instance", err, map[string]any{"stage": "account_delete_image", "user_id": u.ID})
-			}
-		}
-	})
-}
-
-// ownProfileImageKey is the object key of url when it is one of this account's own profile
-// uploads on this instance (<base>/v1/avatars/<id>/... or .../banners/<id>/...), else "".
-func ownProfileImageKey(bases []string, userID int64, url string) string {
-	url = strings.TrimSpace(url)
-	if url == "" {
-		return ""
-	}
-	for _, base := range bases {
-		if base == "" || !strings.HasPrefix(url, base+"/v1/") {
-			continue
-		}
-		key := nebula.KeyFromURL(url)
-		uid := id.Format(userID)
-		// Only a plain key under the account's own prefix: no dot segments, no escapes or
-		// query that the object store could decode into a different path.
-		if (strings.HasPrefix(key, "avatars/"+uid+"/") || strings.HasPrefix(key, "banners/"+uid+"/")) &&
-			!strings.Contains(key, "..") && !strings.ContainsAny(key, "%\\?#") {
-			return key
-		}
-	}
-	return ""
 }

@@ -465,3 +465,8 @@ func TestSearchUsersByEveryHandle(t *testing.T) {
 
 func (f *fakeUsers) SetBirthdayIndex(context.Context, int64, int, int, bool) error { return nil }
 func (f *fakeUsers) ListBirthdaysOn(context.Context, int, int) ([]int64, error)    { return nil, nil }
+
+func (f *fakeUsers) ReplaceProfileImages(ctx context.Context, uid int64, upd *auth.ProfileUpdate) (*auth.User, auth.ProfileImages, error) {
+	u, err := f.UpdateProfile(ctx, uid, upd)
+	return u, auth.ProfileImages{}, err
+}

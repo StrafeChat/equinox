@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/scylladb/gocqlx/v3"
 	"github.com/scylladb/gocqlx/v3/table"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/db"
 	"github.com/StrafeChat/equinox/internal/logger"
 )
@@ -41,6 +43,8 @@ type PresenceUpdate struct {
 	CustomStatus *string `json:"custom_status,omitempty"`
 }
 
+type ProfileImages struct{ Avatar, Banner string }
+
 type UserRepository interface {
 	Create(ctx context.Context, u *User) error
 	GetByID(ctx context.Context, id int64) (*User, error)
@@ -55,6 +59,8 @@ type UserRepository interface {
 	UpdateBlocks(ctx context.Context, userID int64, add, remove []int64) error
 	UpdateIgnores(ctx context.Context, userID int64, add, remove []int64) error
 	UpdateProfile(ctx context.Context, userID int64, upd *ProfileUpdate) (*User, error)
+	// ReplaceProfileImages applies a local profile patch and reports the images it replaced.
+	ReplaceProfileImages(ctx context.Context, userID int64, upd *ProfileUpdate) (*User, ProfileImages, error)
 	SetBirthdayIndex(ctx context.Context, userID int64, month, day int, present bool) error
 	ListBirthdaysOn(ctx context.Context, month, day int) ([]int64, error)
 	// SetTOTP writes the encrypted TOTP secret and enabled flag together, since they only
@@ -250,10 +256,17 @@ func (r *scyllaUserRepo) GetByRemote(ctx context.Context, homeDomain string, rem
 }
 
 func (r *scyllaUserRepo) GetByID(ctx context.Context, id int64) (*User, error) {
+	return r.getByID(ctx, id, false)
+}
+
+func (r *scyllaUserRepo) getByID(ctx context.Context, id int64, quorum bool) (*User, error) {
 	var u User
 	stmt, names := userTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
 	defer q.Release()
+	if quorum {
+		q.Consistency(gocql.Quorum)
+	}
 	if err := q.Bind(id).Get(&u); err != nil {
 		if err == gocql.ErrNotFound {
 			return nil, nil
@@ -426,6 +439,21 @@ func (r *scyllaUserRepo) UpdateRelationships(ctx context.Context, userID int64, 
 	return nil
 }
 
+func (r *scyllaUserRepo) ReplaceProfileImages(ctx context.Context, userID int64, upd *ProfileUpdate) (*User, ProfileImages, error) {
+	ctx, release, err := cluster.BeginListWrite(ctx, r.session, "profile-images:"+strconv.FormatInt(userID, 10))
+	if err != nil {
+		return nil, ProfileImages{}, err
+	}
+	defer release()
+	u, err := r.getByID(ctx, userID, true)
+	if err != nil || u == nil {
+		return nil, ProfileImages{}, err
+	}
+	old := ProfileImages{Avatar: u.Avatar, Banner: u.Banner}
+	updated, err := r.writeProfile(ctx, u, upd, true)
+	return updated, old, err
+}
+
 func (r *scyllaUserRepo) UpdateProfile(ctx context.Context, userID int64, upd *ProfileUpdate) (*User, error) {
 	if upd == nil {
 		return r.GetByID(ctx, userID)
@@ -434,6 +462,10 @@ func (r *scyllaUserRepo) UpdateProfile(ctx context.Context, userID int64, upd *P
 	if err != nil || u == nil {
 		return u, err
 	}
+	return r.writeProfile(ctx, u, upd, false)
+}
+
+func (r *scyllaUserRepo) writeProfile(ctx context.Context, u *User, upd *ProfileUpdate, quorum bool) (*User, error) {
 	u.UpdatedAt = time.Now().UTC()
 	if upd.DisplayName != nil {
 		u.DisplayName = *upd.DisplayName
@@ -478,7 +510,18 @@ func (r *scyllaUserRepo) UpdateProfile(ctx context.Context, userID int64, upd *P
 	}
 	stmt, names := userTable.Update("display_name", "bio", "about_me", "avatar", "banner", "accent_color", "pronouns", "birthday_opt_in", "block_bot_pms", "flags", "presence", "updated_at")
 	q := r.session.Query(stmt, names).WithContext(ctx)
-	err = q.Bind(u.DisplayName, u.Bio, u.AboutMe, u.Avatar, u.Banner, u.AccentColor, u.Pronouns, u.BirthdayOptIn, u.BlockBotPMs, u.Flags, u.Presence, u.UpdatedAt, u.ID).ExecRelease()
+	if quorum {
+		q.Consistency(gocql.Quorum)
+	}
+	// A concurrent presence or bio update must not restore a retired image.
+	var avatar, banner any = gocql.UnsetValue, gocql.UnsetValue
+	if upd.Avatar != nil {
+		avatar = u.Avatar
+	}
+	if upd.Banner != nil {
+		banner = u.Banner
+	}
+	err := q.Bind(u.DisplayName, u.Bio, u.AboutMe, avatar, banner, u.AccentColor, u.Pronouns, u.BirthdayOptIn, u.BlockBotPMs, u.Flags, u.Presence, u.UpdatedAt, u.ID).ExecRelease()
 	if err == nil {
 		withAutomaticIdle(ctx, u)
 	}

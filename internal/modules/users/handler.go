@@ -120,7 +120,7 @@ func (h *Handler) PatchMe(c fiber.Ctx) error {
 	}
 
 	previous := user.Presence
-	updated, err := h.userRepo.UpdateProfile(c.Context(), user.ID, &upd)
+	updated, err := h.updateProfile(c.Context(), user.ID, &upd)
 	if err != nil {
 		logger.Err("users", err, map[string]any{"user_id": user.ID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
