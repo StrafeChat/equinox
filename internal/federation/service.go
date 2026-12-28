@@ -458,7 +458,15 @@ func (s *Service) holderTargets(ctx context.Context, roomID int64, participants 
 
 func (s *Service) roomTargets(ctx context.Context, roomID int64, participants []int64, hosted func(ctx context.Context, spaceID, roomID int64) map[string]struct{}) (targets map[string]struct{}, origin string) {
 	room, err := s.roomRepo.GetByID(ctx, roomID)
-	if err != nil || room == nil || room.SpaceID == nil {
+	// Only a confirmed PM can use participant homes as relay targets.
+	// A failed lookup must never bypass the space room's visibility check.
+	if err != nil || room == nil {
+		return nil, ""
+	}
+	if room.SpaceID == nil {
+		if room.Type != rooms.TypePM && room.Type != rooms.TypeGroupPM {
+			return nil, ""
+		}
 		byDomain, _, err := s.remotePeers(ctx, participants)
 		if err != nil {
 			return nil, ""

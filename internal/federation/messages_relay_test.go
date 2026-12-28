@@ -1280,3 +1280,38 @@ func TestEncryptedMirrorTakesABotsAnswer(t *testing.T) {
 		t.Errorf("a person's: %v", err)
 	}
 }
+
+type relayRoomLookup struct {
+	rooms.Repository
+	room *rooms.Room
+	err  error
+}
+
+func (r relayRoomLookup) GetByID(context.Context, int64) (*rooms.Room, error) {
+	return r.room, r.err
+}
+
+func TestRelayRequiresKnownRoom(t *testing.T) {
+	w := vsOrigin(t)
+	w.users.byID[90] = shadowUser(90, 900, "b.example")
+	for _, tc := range []struct {
+		name string
+		room *rooms.Room
+		err  error
+		want []string
+	}{
+		{"missing", nil, nil, nil},
+		{"unavailable", nil, errors.New("room read failed"), nil},
+		{"missing space", &rooms.Room{ID: vsSecret, Type: rooms.TypeSpaceText}, nil, nil},
+		{"PM", &rooms.Room{ID: vsSecret, Type: rooms.TypePM}, nil, []string{"b.example"}},
+		{"group PM", &rooms.Room{ID: vsSecret, Type: rooms.TypeGroupPM}, nil, []string{"b.example"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w.s.roomRepo = relayRoomLookup{room: tc.room, err: tc.err}
+			got, origin := w.s.relayTargets(t.Context(), vsSecret, []int64{90})
+			if origin != "" || !slices.Equal(domains(got), tc.want) {
+				t.Fatalf("targets %v, origin %q", domains(got), origin)
+			}
+		})
+	}
+}
