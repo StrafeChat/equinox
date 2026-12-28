@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -113,12 +114,19 @@ func (s *Service) AfterSpaceEventChanged(ctx context.Context, e *spaces.SpaceEve
 }
 
 // snapshotEvents is the events peer may have. complete is false when some were left out
-// because who may see them could not be read.
+// because visibility was unknown or the snapshot limit was reached.
 func (s *Service) snapshotEvents(ctx context.Context, spaceID int64, peer string) (out []SpaceEventWire, complete bool) {
 	list, err := s.spaceSvc.HostedEvents(ctx, spaceID)
 	if err != nil {
 		logger.Err("federation", err, map[string]any{"space_id": spaceID, "stage": "snapshot events"})
 		return nil, false
+	}
+	// Order before resolving creators, but count only events this peer may see.
+	if len(list) > maxSnapshotEvents {
+		now := time.Now()
+		sort.SliceStable(list, func(i, j int) bool {
+			return eventBefore(list[i].EndAt, list[i].Recurrence, list[j].EndAt, list[j].Recurrence, now)
+		})
 	}
 	complete = true
 	rooms := map[int64]map[string]struct{}{}
@@ -134,6 +142,9 @@ func (s *Service) snapshotEvents(ctx context.Context, spaceID int64, peer string
 				complete = complete && peers != nil
 				continue
 			}
+		}
+		if len(out) == maxSnapshotEvents {
+			return out, false
 		}
 		out = append(out, s.eventWire(ctx, e))
 	}
@@ -247,8 +258,19 @@ func (s *Service) applySpaceEvent(ctx context.Context, m *SpaceMapping, body Spa
 	return errUnknownAction
 }
 
-// maxSnapshotEvents is far above what an origin of ours keeps for a space.
+// A space can retain more ended events than fit in a single snapshot.
 const maxSnapshotEvents = 1000
+
+// Keep weekly series (whose wire dates describe their first occurrence)
+// and ongoing or upcoming events first, then the most recently ended.
+func eventBefore(endA time.Time, repeatA string, endB time.Time, repeatB string, now time.Time) bool {
+	activeA := repeatA == spaces.RecurrenceWeekly || endA.After(now)
+	activeB := repeatB == spaces.RecurrenceWeekly || endB.After(now)
+	if activeA != activeB {
+		return activeA
+	}
+	return !activeA && endA.After(endB)
+}
 
 // applySnapshotEvents brings a mirror's events in line with a snapshot. What the snapshot does
 // not have goes, if it was already here before asked (zero: nothing goes): dropping an event
@@ -259,17 +281,24 @@ func (s *Service) applySnapshotEvents(ctx context.Context, origin string, spaceI
 			logger.Err("federation", err, map[string]any{"peer": origin, "space_id": spaceID, "stage": "apply events"})
 		}
 	}
-	if len(snap.Events) > maxSnapshotEvents {
-		report(ErrPayloadTooLarge)
-		return
+	events := snap.Events
+	truncated := len(events) > maxSnapshotEvents
+	if truncated {
+		// Older origins send all retained events. Bound the database work
+		// and never infer deletions from the missing tail.
+		now := time.Now()
+		sort.SliceStable(events, func(i, j int) bool {
+			return eventBefore(events[i].EndAt, events[i].Recurrence, events[j].EndAt, events[j].Recurrence, now)
+		})
+		events = events[:maxSnapshotEvents]
 	}
 	have := map[string]bool{}
-	for _, w := range snap.Events {
+	for _, w := range events {
 		have[w.ID] = true
 		_, err := s.applyEvent(ctx, origin, spaceID, w)
 		report(err)
 	}
-	if asked.IsZero() || !snap.EventsComplete {
+	if asked.IsZero() || truncated || !snap.EventsComplete {
 		return
 	}
 	list, err := s.spaceSvc.HostedEvents(ctx, spaceID)
