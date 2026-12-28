@@ -3,6 +3,7 @@ package spaces
 import (
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/automod"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 )
@@ -54,10 +55,12 @@ type Space struct {
 	// Light automod, enforced on send with VerificationLevel (see messages/automod.go):
 	// which Automod* rules are on, and the mention cap the mass-mention rule uses (0 =
 	// DefaultAutomodMentionLimit).
-	AutomodFlags        int       `db:"automod_flags" json:"automod_flags"`
-	AutomodMentionLimit int       `db:"automod_mention_limit" json:"automod_mention_limit"`
-	CreatedAt           time.Time `db:"created_at" json:"created_at"`
-	UpdatedAt           time.Time `db:"updated_at" json:"updated_at"`
+	AutomodFlags        int `db:"automod_flags" json:"automod_flags"`
+	AutomodMentionLimit int `db:"automod_mention_limit" json:"automod_mention_limit"`
+	// AutomodRulesRev is the rev of the space's own rules (service_automod.go), 0 without any.
+	AutomodRulesRev int64     `db:"automod_rules_rev" json:"-"`
+	CreatedAt       time.Time `db:"created_at" json:"created_at"`
+	UpdatedAt       time.Time `db:"updated_at" json:"updated_at"`
 	// Federation is set on a mirror of a space another instance hosts (see federation.go);
 	// not stored, filled from the federation mapping on read.
 	Federation *SpaceFederation `db:"-" json:"federation,omitempty"`
@@ -110,13 +113,19 @@ type SendPolicy struct {
 	VerificationLevel   int
 	AutomodFlags        int
 	AutomodMentionLimit int
-	JoinedAt            time.Time
+	// Rules are the space's own, nil without any; RoleIDs what their exemptions go by.
+	Rules    *automod.Set
+	RoleIDs  []int64
+	JoinedAt time.Time
 	// HasRole: the member holds a role beyond @everyone (exempt from the verification level).
 	HasRole bool
 }
 
 // Enforced reports whether anything in the policy can refuse a message.
-func (p *SendPolicy) Enforced() bool { return p.VerificationLevel > 0 || p.AutomodFlags != 0 }
+func (p *SendPolicy) Enforced() bool { return p.VerificationLevel > 0 || p.HasAutomod() }
+
+// HasAutomod reports whether automod has anything to look for.
+func (p *SendPolicy) HasAutomod() bool { return p.AutomodFlags != 0 || !p.Rules.Empty() }
 
 // AFKTimeouts are the accepted values for spaces.afk_timeout (seconds) - Discord's set.
 var AFKTimeouts = map[int]bool{60: true, 300: true, 900: true, 1800: true, 3600: true}

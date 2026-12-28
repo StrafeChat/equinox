@@ -64,6 +64,20 @@ const (
 	AuditMemberTimeoutEnd = "member_timeout_end"
 )
 
+// The space's own automod rules (service_automod.go). A change to a rule has the rule's id as its
+// target, always the name in its changes, and how many entries it had and has, not which. What
+// automod did has no actor and the sender as its target; changes are the rule's name, the entry it
+// matched (never the message), the room and, for a timeout, until when. For a bridged person
+// there is no target but "puppet", their name. One person breaking one rule is logged once a minute.
+const (
+	AuditAutomodRuleCreate = "automod_rule_create"
+	AuditAutomodRuleUpdate = "automod_rule_update"
+	AuditAutomodRuleDelete = "automod_rule_delete"
+	AuditAutomodWarn       = "automod_warn"
+	AuditAutomodBlock      = "automod_block"
+	AuditAutomodTimeout    = "automod_timeout"
+)
+
 // Moderator notes (service_notes.go); the target is the person the note is on. The text is
 // never logged: the audit log is read by people the notes are not for.
 const (
@@ -126,6 +140,9 @@ var userTargetActions = map[string]bool{
 	AuditMemberBanAppealDeny:   true,
 	AuditMemberTimeout:         true,
 	AuditMemberTimeoutEnd:      true,
+	AuditAutomodWarn:           true,
+	AuditAutomodBlock:          true,
+	AuditAutomodTimeout:        true,
 	AuditMemberNoteAdd:         true,
 	AuditMemberNoteDelete:      true,
 	AuditMemberRolesUpdate:     true,

@@ -66,6 +66,7 @@ type Federator interface {
 	noteFederator
 	eventFederator
 	timeoutFederator
+	automodFederator
 	commandFederator
 	botTrustFederator
 	AfterSpaceUpdated(ctx context.Context, sp *Space)

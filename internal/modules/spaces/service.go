@@ -71,7 +71,10 @@ type Service struct {
 	trust BotTrustStore
 	// timeouts is nil only in tests whose repository has none.
 	timeouts TimeoutStore
-	bots     BotDirectory
+	// automod keeps the space's own automod rules, nil likewise; automodSets has them compiled.
+	automod     AutomodStore
+	automodSets automodCache
+	bots        BotDirectory
 	// now is time.Now; tests set it.
 	now func() time.Time
 	// memberRemoved: see SetMemberRemovedHook.
@@ -203,6 +206,7 @@ func NewService(repo Repository, roomRepo rooms.Repository, userRepo auth.UserRe
 	s.commands, _ = repo.(CommandStore)
 	s.trust, _ = repo.(BotTrustStore)
 	s.timeouts, _ = repo.(TimeoutStore)
+	s.automod, _ = repo.(AutomodStore)
 	return s
 }
 

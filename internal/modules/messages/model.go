@@ -99,6 +99,8 @@ type Message struct {
 	InteractionJSON string `db:"interaction" json:"-"`
 	// ComponentsJSON is a bot's buttons and menus (components.go), "" for none.
 	ComponentsJSON string `db:"components" json:"-"`
+	// AutomodWarning is set on the answer to a send or an edit, for the sender alone; never stored.
+	AutomodWarning *AutomodWarning `db:"-" json:"-"`
 }
 
 // Attachments decodes the message's attachment list (nil when there are none).

@@ -17,6 +17,7 @@ func (s *Service) SendPolicy(ctx context.Context, spaceID, userID int64) (*SendP
 		VerificationLevel:   sp.VerificationLevel,
 		AutomodFlags:        sp.AutomodFlags,
 		AutomodMentionLimit: sp.AutomodMentionLimit,
+		Rules:               s.automodSet(ctx, spaceID, sp.AutomodRulesRev),
 	}
 	if !p.Enforced() {
 		return p, nil
@@ -27,6 +28,7 @@ func (s *Service) SendPolicy(ctx context.Context, spaceID, userID int64) (*SendP
 	}
 	if m != nil {
 		p.JoinedAt = m.JoinedAt
+		p.RoleIDs = m.RoleIDs
 		for _, rid := range m.RoleIDs {
 			if rid != sp.EveryoneRoleID {
 				p.HasRole = true

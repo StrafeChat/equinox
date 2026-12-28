@@ -10,6 +10,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
+	"github.com/StrafeChat/equinox/internal/automod"
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/discordtemplate"
 	"github.com/StrafeChat/equinox/internal/id"
@@ -103,12 +104,17 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		errors.Is(err, ErrInvalidSpaceRef), errors.Is(err, ErrAppealUnsupported),
 		errors.Is(err, ErrInvalidMemberNote), errors.Is(err, ErrTooManyMemberNotes),
 		errors.Is(err, ErrInvalidTimeout), errors.Is(err, ErrInvalidBanDuration),
+		errors.Is(err, automod.ErrInvalidRule), errors.Is(err, ErrTooManyAutomodRules),
 		errors.Is(err, ErrEventTitle), errors.Is(err, ErrEventDescription), errors.Is(err, ErrEventTimes), errors.Is(err, ErrEventTimezone),
 		errors.Is(err, ErrEventRecurrence), errors.Is(err, ErrEventLocation), errors.Is(err, ErrEventCapacity),
 		errors.Is(err, ErrInvalidBotReport), errors.Is(err, ErrTooManyEvents), errors.Is(err, ErrInvalidRSVP):
 		return http.StatusBadRequest, err.Error(), true
 	case errors.Is(err, ErrSpaceNotFound):
 		return http.StatusNotFound, "space not found", true
+	case errors.Is(err, ErrAutomodRuleNotFound):
+		return http.StatusNotFound, err.Error(), true
+	case errors.Is(err, errAutomodRaced):
+		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, ErrInviteNotFound):
 		return http.StatusNotFound, "invite not found", true
 	case errors.Is(err, ErrNotOfficialSpace):

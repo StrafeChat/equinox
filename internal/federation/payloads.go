@@ -125,6 +125,8 @@ type MessageEvent struct {
 	Flags     int                `json:"flags,omitempty"`
 	Reference *ReferenceWire     `json:"reference,omitempty"`
 	Snapshot  *messages.Snapshot `json:"snapshot,omitempty"`
+	// AutomodWarning is only ever in the answer to the send or edit itself, for its sender.
+	AutomodWarning *messages.AutomodWarning `json:"automod_warning,omitempty"`
 	// Interaction is the command a bot's message answers (commands.go).
 	Interaction *InteractionWire `json:"interaction,omitempty"`
 	// Components are a bot's buttons and menus (messages/components.go), the same everywhere.

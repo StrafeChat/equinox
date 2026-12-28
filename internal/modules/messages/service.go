@@ -17,6 +17,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/StrafeChat/equinox/internal/automod"
 	"github.com/StrafeChat/equinox/internal/config"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
@@ -1188,6 +1189,13 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 		// A forward's words are held to the room's rules as if the sender had written them.
 		content = withEmbedsText(snap.Content, snap.Embeds)
 	}
+	var broke *automod.Hit
+	if clear {
+		broke = s.automodHit(room, policy, content)
+		if err := s.refuseAutomod(ctx, room, userID, "", broke); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.enforceAutomod(ctx, userID, room, policy, content, clear, mentionUserIDs, mentionRoleIDs); err != nil {
 		return nil, err
 	}
@@ -1239,6 +1247,7 @@ func (s *Service) create(ctx context.Context, userID, roomID int64, in *CreateMe
 	}
 	timing.Mark(ctx, "msg_db_insert")
 	s.warmEmbeds(m)
+	s.warnAutomod(ctx, room, m, broke)
 	if room.Type == rooms.TypeThread && s.threads != nil {
 		// The thread is active again (unarchived if need be), the sender and the people they
 		// mentioned are in it now, and the fan-out below reaches the new members too.
@@ -1621,6 +1630,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	var ciphertext, plaintext string
 	var stored, storedComponents *string
 	policy := s.sendPolicy(ctx, userID, roomID, room)
+	var broke *automod.Hit
 	if clear && !s.ClearEdit(ctx, room, msg) {
 		return nil, ErrBotEncrypted
 	}
@@ -1648,7 +1658,12 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 		if text == "" {
 			text = msg.Plaintext
 		}
-		if err := s.enforceAutomodContent(ctx, room, policy, withComponentsText(withEmbedsText(text, embeds), components)); err != nil {
+		text = withComponentsText(withEmbedsText(text, embeds), components)
+		broke = s.automodHit(room, policy, text)
+		if err := s.refuseAutomod(ctx, room, userID, "", broke); err != nil {
+			return nil, err
+		}
+		if err := s.enforceAutomodContent(ctx, room, policy, text); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1701,6 +1716,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	if stored != nil {
 		s.warmEmbeds(updated)
 	}
+	s.warnAutomod(ctx, room, updated, broke)
 	if s.redis != nil && s.cfg != nil {
 		gatewayReceipt.complete(ctx, roomID, msgID, s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageUpdatePayload(ctx, updated)))
 	}

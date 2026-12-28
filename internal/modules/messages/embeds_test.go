@@ -834,7 +834,9 @@ func TestMessageColumnsAreFields(t *testing.T) {
 	tags := map[string]bool{}
 	rt := reflect.TypeOf(Message{})
 	for i := 0; i < rt.NumField(); i++ {
-		tags[rt.Field(i).Tag.Get("db")] = true
+		if tag := rt.Field(i).Tag.Get("db"); tag != "-" {
+			tags[tag] = true
+		}
 	}
 	cols := messagesTable.Metadata().Columns
 	for _, c := range cols {

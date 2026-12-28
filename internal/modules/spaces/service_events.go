@@ -74,6 +74,11 @@ func (s *Service) eventViewer(ctx context.Context, userID, spaceID int64) (*even
 	if s.events == nil {
 		return nil, ErrEventNotFound
 	}
+	return s.viewer(ctx, userID, spaceID)
+}
+
+// viewer is a member, for judging which of the space's rooms they see.
+func (s *Service) viewer(ctx context.Context, userID, spaceID int64) (*eventViewer, error) {
 	roles, ok, err := s.repo.MemberRoleIDs(ctx, spaceID, userID)
 	if err != nil {
 		return nil, err

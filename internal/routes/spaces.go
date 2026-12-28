@@ -148,6 +148,10 @@ func SetupSpacesRoutes(d Deps) {
 	r.Get("/:id/events/:eventId/people", perUserLimiter(60, time.Minute), spaceHandler.EventPeople)
 	d.App.Get("/users/@me/events", requireAuth, perUserLimiter(60, time.Minute), spaceHandler.MyEvents)
 	// Timeouts: a member may only read for a while.
+	r.Get("/:id/automod/rules", perUserLimiter(60, time.Minute), spaceHandler.ListAutomodRules)
+	r.Post("/:id/automod/rules", perUserLimiter(20, time.Minute), spaceHandler.PutAutomodRule)
+	r.Put("/:id/automod/rules/:ruleId", perUserLimiter(30, time.Minute), spaceHandler.PutAutomodRule)
+	r.Delete("/:id/automod/rules/:ruleId", perUserLimiter(30, time.Minute), spaceHandler.DeleteAutomodRule)
 	r.Get("/:id/timeouts", perUserLimiter(60, time.Minute), spaceHandler.ListTimeouts)
 	r.Put("/:id/members/:userId/timeout", perUserLimiter(30, time.Minute), spaceHandler.TimeOutMember)
 	r.Delete("/:id/members/:userId/timeout", perUserLimiter(30, time.Minute), spaceHandler.EndTimeout)

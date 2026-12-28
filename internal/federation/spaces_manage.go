@@ -1105,6 +1105,8 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		return manageAdded{Added: added}, nil
 	case "timeout.set", "timeout.end", "timeout.list", "member.tempban":
 		return s.runTimeoutOp(ctx, op, actor, spaceID, params)
+	case "automod.list", "automod.put", "automod.delete":
+		return s.runAutomodOp(ctx, op, actor, spaceID, params)
 	case "note.list", "note.add", "note.delete", "note.counts":
 		return s.runNoteOp(ctx, op, actor, spaceID, params)
 	case "event.create", "event.update", "event.cover", "event.delete", "event.answer", "event.people":

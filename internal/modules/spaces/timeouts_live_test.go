@@ -10,9 +10,14 @@ import (
 
 	"github.com/gocql/gocql"
 	"github.com/scylladb/gocqlx/v3"
+
+	"github.com/StrafeChat/equinox/internal/automod"
 )
 
-func TestLiveTemporaryBansAndTimeouts(t *testing.T) {
+// liveRepo is the repository over an empty keyspace of its own with those tables, dropped again
+// after the test. It skips without SPACES_TEST_SCYLLA.
+func liveRepo(t *testing.T, name string, tables ...string) (Repository, gocqlx.Session) {
+	t.Helper()
 	addr := os.Getenv("SPACES_TEST_SCYLLA")
 	if addr == "" {
 		t.Skip("set SPACES_TEST_SCYLLA=host:port")
@@ -30,30 +35,35 @@ func TestLiveTemporaryBansAndTimeouts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
-	keyspace := fmt.Sprintf("equinox_timeouts_test_%d", time.Now().UnixNano())
+	keyspace := fmt.Sprintf("equinox_%s_test_%d", name, time.Now().UnixNano())
 	if err := admin.ExecStmt("CREATE KEYSPACE " + keyspace + " WITH replication = {'class':'NetworkTopologyStrategy','replication_factor':1} AND tablets = {'enabled': false}"); err != nil {
 		// Scylla before tablets.
 		if err := admin.ExecStmt("CREATE KEYSPACE " + keyspace + " WITH replication = {'class':'NetworkTopologyStrategy','replication_factor':1}"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	defer admin.ExecStmt("DROP KEYSPACE " + keyspace)
+	t.Cleanup(func() {
+		_ = admin.ExecStmt("DROP KEYSPACE " + keyspace)
+		admin.Close()
+	})
 	cluster.Keyspace = keyspace
 	session, err := gocqlx.WrapSession(cluster.CreateSession())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer session.Close()
-	for _, stmt := range []string{
-		"CREATE TABLE space_bans (space_id bigint, user_id bigint, reason text, banned_by bigint, created_at timestamp, expires_at timestamp, appeal_text text, appeal_status text, appeal_at timestamp, appeal_decided_by bigint, appeal_decided_at timestamp, PRIMARY KEY (space_id, user_id))",
-		"CREATE TABLE space_timeouts (space_id bigint, user_id bigint, until timestamp, by_id bigint, reason text, created_at timestamp, PRIMARY KEY (space_id, user_id))",
-	} {
+	for _, stmt := range tables {
 		if err := session.ExecStmt(stmt); err != nil {
 			t.Fatal(err)
 		}
 	}
-	r := NewRepository(session)
+	return NewRepository(session), session
+}
+
+func TestLiveTemporaryBansAndTimeouts(t *testing.T) {
+	r, session := liveRepo(t, "timeouts",
+		"CREATE TABLE space_bans (space_id bigint, user_id bigint, reason text, banned_by bigint, created_at timestamp, expires_at timestamp, appeal_text text, appeal_status text, appeal_at timestamp, appeal_decided_by bigint, appeal_decided_at timestamp, PRIMARY KEY (space_id, user_id))",
+		"CREATE TABLE space_timeouts (space_id bigint, user_id bigint, until timestamp, by_id bigint, reason text, created_at timestamp, PRIMARY KEY (space_id, user_id))")
+	defer session.Close()
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	ban := func(reason string, until *time.Time) *SpaceBan {
@@ -130,5 +140,41 @@ func TestLiveTemporaryBansAndTimeouts(t *testing.T) {
 	}
 	if to, _ := ts.GetTimeout(ctx, 1, 2); to != nil {
 		t.Fatalf("deleted = %+v", to)
+	}
+}
+
+func TestLiveAutomodRules(t *testing.T) {
+	made, session := liveRepo(t, "automod",
+		"CREATE TABLE space_automod (space_id bigint PRIMARY KEY, rev bigint, rules text)")
+	r := made.(AutomodStore)
+	defer session.Close()
+	ctx := t.Context()
+	if rules, rev, err := r.GetAutomodRules(ctx, 1); err != nil || rev != 0 || len(rules) != 0 {
+		t.Fatalf("before any: %v, %d, %v", rules, rev, err)
+	}
+	put := func(was, rev int64, names ...string) bool {
+		t.Helper()
+		rules := []automod.Rule{}
+		for _, n := range names {
+			rules = append(rules, automod.Rule{ID: n, Name: n, Entries: []string{"é*"}})
+		}
+		ok, err := r.PutAutomodRules(ctx, 1, was, rev, rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !put(0, 10, "a") || put(0, 11, "b") || put(9, 11, "b") || !put(10, 12, "a", "b") {
+		t.Fatal("a write from an old rev went through, or one from the right rev did not")
+	}
+	rules, rev, err := r.GetAutomodRules(ctx, 1)
+	if err != nil || rev != 12 || len(rules) != 2 || rules[1].Name != "b" || rules[0].Entries[0] != "é*" {
+		t.Fatalf("kept %+v, %d, %v", rules, rev, err)
+	}
+	if !put(12, 13) {
+		t.Fatal("emptied")
+	}
+	if rules, rev, err := r.GetAutomodRules(ctx, 1); err != nil || rev != 13 || len(rules) != 0 {
+		t.Fatalf("emptied: %v, %d, %v", rules, rev, err)
 	}
 }

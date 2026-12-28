@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/StrafeChat/equinox/internal/automod"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
@@ -46,6 +47,9 @@ const (
 	AutomodRuleRepeated = "repeated"
 	AutomodRuleInvite   = "invite"
 	AutomodRuleMentions = "mentions"
+	// The space's own rules (automod_rules.go).
+	AutomodRuleWords = automod.KindWords
+	AutomodRuleLinks = automod.KindLinks
 
 	// The repeated-message rule: the same text (case- and whitespace-insensitive) this many
 	// times within the window is blocked from the threshold on. Short messages are ignored -
@@ -64,8 +68,13 @@ type VerificationError struct {
 func (e *VerificationError) Error() string        { return ErrVerificationLevel.Error() }
 func (e *VerificationError) Is(target error) bool { return target == ErrVerificationLevel }
 
-// AutomodError names the rule that blocked the message.
-type AutomodError struct{ Rule string }
+// AutomodError names the rule that blocked the message. Notice is what the space says to it, and
+// Until when the timeout it brought ends, both only of the space's own rules.
+type AutomodError struct {
+	Rule   string
+	Notice string
+	Until  time.Time
+}
 
 func (e *AutomodError) Error() string        { return ErrAutomod.Error() }
 func (e *AutomodError) Is(target error) bool { return target == ErrAutomod }
@@ -274,7 +283,22 @@ func verificationMessage(e *VerificationError) string {
 
 // automodMessage is the user-facing reason for an AutomodError.
 func automodMessage(e *AutomodError) string {
-	switch e.Rule {
+	msg := automodRuleMessage(e.Rule)
+	if !e.Until.IsZero() {
+		msg += ", and it timed you out"
+	}
+	if e.Notice != "" {
+		msg += ": " + e.Notice
+	}
+	return msg
+}
+
+func automodRuleMessage(rule string) string {
+	switch rule {
+	case AutomodRuleWords:
+		return "automod blocked that message for a word this space does not allow"
+	case AutomodRuleLinks:
+		return "automod blocked that message for a link this space does not allow"
 	case AutomodRuleRepeated:
 		return "you have sent that message several times already - automod blocked it"
 	case AutomodRuleInvite:

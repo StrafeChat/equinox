@@ -328,6 +328,12 @@ Go identifiers, error strings, docs:
   pressing a button) has to ask `IsTimedOut`. They are kept at the origin; a mirror stores only its
   own people's, without the reason. Timeouts and temporary bans (`space_bans.expires_at`) end by the
   clock, with a TTL behind it: nothing announces the end.
+- **Automod rules on words and links**: `internal/automod` says what breaks one (pure, no storage),
+  `spaces/service_automod.go` keeps them (one `space_automod` row per space, written with a
+  compare-and-set; `spaces.automod_rules_rev` tells every process to read it again) and does what
+  follows, `messages/automod_rules.go` asks on every send, edit and bridged message. A new way of
+  writing something a room reads has to ask too. The rules are the managers' alone: never put them in
+  the space object or an event, and the audit log names the entry, never the message.
 - **Moderator notes (`spaces/service_notes.go`)** live at the origin (`space_member_notes`), for
   holders of Kick or Ban Members, on people they outrank only (so never on themselves). They
   outlast the membership but go with the account (`PurgeAccountNotes`, through

@@ -50,7 +50,16 @@ func (h *Handler) Create(c fiber.Ctx) error {
 		logger.Err("messages", err, map[string]any{"room_id": roomID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
-	return c.Status(http.StatusCreated).JSON(h.svc.MessageJSON(c.Context(), msg, nil))
+	return c.Status(http.StatusCreated).JSON(h.sentJSON(c, msg))
+}
+
+// sentJSON is a message as its sender gets it back, with what automod has to say to them.
+func (h *Handler) sentJSON(c fiber.Ctx, msg *Message) map[string]interface{} {
+	row := h.svc.MessageJSON(c.Context(), msg, nil)
+	if msg.AutomodWarning != nil {
+		row["automod_warning"] = msg.AutomodWarning
+	}
+	return row
 }
 
 // UploadAttachment handles POST /rooms/:id/attachments (multipart: "file", plus optional
@@ -245,11 +254,18 @@ func HTTPError(err error) (status int, body fiber.Map, ok bool) {
 			"level":       verr.Level,
 		}, true
 	case errors.As(err, &aerr):
-		return http.StatusBadRequest, fiber.Map{
+		body := fiber.Map{
 			"error": automodMessage(aerr),
 			"code":  "automod_blocked",
 			"rule":  aerr.Rule,
-		}, true
+		}
+		if aerr.Notice != "" {
+			body["notice"] = aerr.Notice
+		}
+		if !aerr.Until.IsZero() {
+			body["until"] = aerr.Until.UTC().Format(time.RFC3339)
+		}
+		return http.StatusBadRequest, body, true
 	}
 	return 0, nil, false
 }
@@ -416,7 +432,7 @@ func (h *Handler) Edit(c fiber.Ctx) error {
 		logger.Err("messages", err, nil)
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
-	return h.show(c, user, roomID, []map[string]interface{}{h.svc.MessageJSON(c.Context(), msg, nil)}, true)
+	return h.show(c, user, roomID, []map[string]interface{}{h.sentJSON(c, msg)}, true)
 }
 
 // BadBody answers a create or edit body that did not decode: a refused embed

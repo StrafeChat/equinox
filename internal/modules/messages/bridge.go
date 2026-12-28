@@ -152,7 +152,7 @@ type BridgeSend struct {
 // role: foreign invite links and repeated text (per puppet). The verification level does not
 // apply (a puppet has no Strafe account to be young) and the mention cap cannot fire (a
 // bridged message notifies nobody but a replied-to author).
-func (s *Service) puppetAutomod(ctx context.Context, room *rooms.Room, puppetID int64, text string, countRepeat bool) error {
+func (s *Service) puppetAutomod(ctx context.Context, room *rooms.Room, puppetID int64, name, text string, countRepeat bool) error {
 	if s.spaceAuth == nil || room.SpaceID == nil || strings.TrimSpace(text) == "" {
 		return nil
 	}
@@ -161,8 +161,13 @@ func (s *Service) puppetAutomod(ctx context.Context, room *rooms.Room, puppetID 
 		logger.Err("messages", err, map[string]any{"stage": "puppet_policy", "space_id": *room.SpaceID})
 		return nil
 	}
-	if p == nil || p.AutomodFlags == 0 {
+	if p == nil || !p.HasAutomod() {
 		return nil
+	}
+	// Of the space's own rules it is held to those that keep a message out: there is nobody to
+	// warn, and no account to time out.
+	if err := s.refuseAutomod(ctx, room, puppetID, name, s.automodHit(room, p, text)); err != nil {
+		return err
 	}
 	if err := s.enforceAutomodContent(ctx, room, p, text); err != nil {
 		return err
@@ -217,7 +222,7 @@ func (s *Service) CreateFromBridge(ctx context.Context, in *BridgeSend) (*Messag
 	if strings.TrimSpace(in.Content) == "" && len(attachments) == 0 && len(embeds) == 0 {
 		return nil, ErrEmptyMessage
 	}
-	if err := s.puppetAutomod(ctx, room, in.PuppetID, withEmbedsText(in.Content, embeds), true); err != nil {
+	if err := s.puppetAutomod(ctx, room, in.PuppetID, in.Masquerade.Name, withEmbedsText(in.Content, embeds), true); err != nil {
 		return nil, err
 	}
 	var mentions []int64
@@ -348,11 +353,12 @@ func (s *Service) EditBridgeMessage(ctx context.Context, in *BridgeEdit) (*Messa
 	if strings.TrimSpace(updated.Plaintext) == "" && len(updated.Attachments()) == 0 && len(updated.Embeds()) == 0 {
 		return nil, ErrEmptyMessage
 	}
-	puppet := int64(0)
+	puppet, puppetName := int64(0), ""
 	if q := m.Masquerade(); q != nil {
 		puppet, _ = id.Parse(q.Puppet)
+		puppetName = q.Name
 	}
-	if err := s.puppetAutomod(ctx, room, puppet, withEmbedsText(updated.Plaintext, updated.Embeds()), false); err != nil {
+	if err := s.puppetAutomod(ctx, room, puppet, puppetName, withEmbedsText(updated.Plaintext, updated.Embeds()), false); err != nil {
 		return nil, err
 	}
 	if err := s.repo.UpdateWebhookMessage(ctx, &updated); err != nil {

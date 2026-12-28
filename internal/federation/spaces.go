@@ -13,6 +13,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
+	"github.com/StrafeChat/equinox/internal/automod"
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
@@ -1370,6 +1371,15 @@ func refusalFields(body string) map[string]any {
 			out[key] = v
 		}
 	}
+	// What the space says to a message its automod refused, and when the timeout for it ends.
+	if v, ok := in["notice"].(string); ok && v != "" && utf8.RuneCountInString(v) <= automod.MaxNoticeRunes {
+		out["notice"] = v
+	}
+	if v, ok := in["until"].(string); ok {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			out["until"] = t.UTC().Format(time.RFC3339)
+		}
+	}
 	if v, ok := in["level"].(float64); ok {
 		out["level"] = int(v)
 	}
@@ -1436,7 +1446,8 @@ func (s *Service) CreateRemote(ctx context.Context, origin string, room *rooms.R
 	if _, err := s.client.Do(ctx, origin, http.MethodPost, "/spaces/messages", req, &reply); err != nil {
 		return nil, messageOriginError(err, origin, "/spaces/messages")
 	}
-	return s.applyMessageEvent(ctx, origin, sc, reply)
+	m, err := s.applyMessageEvent(ctx, origin, sc, reply)
+	return warned(m, reply), err
 }
 
 func (s *Service) EditRemote(ctx context.Context, origin string, room *rooms.Room, userID, msgID int64, in *messages.EditMessageInput) (*messages.Message, error) {
@@ -1496,9 +1507,10 @@ func (s *Service) EditRemote(ctx context.Context, origin string, room *rooms.Roo
 		if serr != nil {
 			return nil, serr
 		}
-		return s.messageFromEvent(ctx, origin, sc, reply)
+		m, merr := s.messageFromEvent(ctx, origin, sc, reply)
+		return warned(m, reply), merr
 	}
-	return updated, err
+	return warned(updated, reply), err
 }
 
 func (s *Service) DeleteRemote(ctx context.Context, origin string, room *rooms.Room, userID, msgID int64) error {
@@ -1973,7 +1985,9 @@ func (h *Handler) SpaceMessageCreate(c fiber.Ctx) error {
 	if err != nil {
 		return spaceFail(c, err, map[string]any{"room_id": sc.room.ID})
 	}
-	return c.Status(http.StatusCreated).JSON(h.svc.messageEvent(ctx, body.Room, m, nil))
+	ev := h.svc.messageEvent(ctx, body.Room, m, nil)
+	ev.AutomodWarning = m.AutomodWarning
+	return c.Status(http.StatusCreated).JSON(ev)
 }
 
 // SpaceMessageEdit PATCH /spaces/messages.
@@ -2015,7 +2029,9 @@ func (h *Handler) SpaceMessageEdit(c fiber.Ctx) error {
 		}
 		return spaceFail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
 	}
-	return c.JSON(h.svc.messageEvent(ctx, body.Room, updated, nil))
+	ev := h.svc.messageEvent(ctx, body.Room, updated, nil)
+	ev.AutomodWarning = updated.AutomodWarning
+	return c.JSON(ev)
 }
 
 // SpaceMessageDelete POST /spaces/messages/delete.
