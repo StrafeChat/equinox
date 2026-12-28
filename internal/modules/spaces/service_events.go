@@ -518,6 +518,13 @@ func (s *Service) EventPeople(ctx context.Context, userID, spaceID, eventID int6
 	if status != RSVPGoing && status != RSVPInterested && status != RSVPDeclined {
 		return nil, "", ErrInvalidRSVP
 	}
+	// Check on the mirror as well as the origin, including when an older
+	// peer still serves the declined list to every viewer.
+	if status == RSVPDeclined {
+		if err := s.CanManageEvents(ctx, userID, spaceID); err != nil {
+			return nil, "", err
+		}
+	}
 	if origin, actor, err := s.remoteSpace(ctx, userID, spaceID); err != nil {
 		return nil, "", err
 	} else if origin != "" {
