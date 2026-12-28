@@ -25,6 +25,7 @@ func rolesApp(s *Service, as *int64) *fiber.App {
 	app.Post("/spaces/:id/roles", h.CreateRole)
 	app.Patch("/spaces/:id/roles", h.ReorderRoles)
 	app.Patch("/spaces/:id/roles/:roleId", h.UpdateRole)
+	app.Delete("/spaces/:id/roles/:roleId", h.DeleteRole)
 	app.Put("/spaces/:id/members/:userId/roles", h.PutMemberRoles)
 	app.Put("/spaces/:id/members/:userId/roles/:roleId", h.PutMemberRole)
 	app.Delete("/spaces/:id/members/:userId/roles/:roleId", h.DeleteMemberRole)

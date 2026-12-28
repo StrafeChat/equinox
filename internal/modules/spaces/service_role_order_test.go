@@ -468,24 +468,6 @@ func TestRoleWritesSerialized(t *testing.T) {
 	if n := len(r.positions(rfSpace)); n != 4+16 {
 		t.Errorf("%d roles, want %d", n, 4+16)
 	}
-	roleLocks.mu.Lock()
-	defer roleLocks.mu.Unlock()
-	if _, left := roleLocks.locks[rfSpace]; left {
-		t.Error("the space's lock entry outlived its last user")
-	}
-}
-
-func TestRoleLockReleaseIsIdempotent(t *testing.T) {
-	unlock := lockRoles(4242)
-	unlock()
-	unlock()
-	again := lockRoles(4242) // would deadlock if the first lock were still held
-	again()
-	roleLocks.mu.Lock()
-	defer roleLocks.mu.Unlock()
-	if _, left := roleLocks.locks[4242]; left {
-		t.Error("lock entry left behind")
-	}
 }
 
 // ---- the services --------------------------------------------------------------------------

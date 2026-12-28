@@ -86,6 +86,11 @@ func newRoleRepo(sp *spaces.Space, roles []spaces.SpaceRole, members map[int64]*
 	return &roleRepo{originSpaceRepo: &originSpaceRepo{space: sp, roles: roles, members: members}}
 }
 
+func (r *roleRepo) BeginRoleWrite(ctx context.Context, spaceID int64) (context.Context, []spaces.SpaceRole, func(), error) {
+	roles, err := r.ListSpaceRoles(ctx, spaceID)
+	return ctx, roles, func() {}, err
+}
+
 func (r *roleRepo) GetSpaceRole(_ context.Context, _, roleID int64) (*spaces.SpaceRole, error) {
 	for i := range r.roles {
 		if r.roles[i].ID == roleID {

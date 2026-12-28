@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/StrafeChat/equinox/internal/id"
@@ -19,7 +18,7 @@ import (
 // every write - two roles at one position compare as "at or above" each other, which locked
 // both for anyone holding either. Every write that moves a role decides where the roles go
 // with one of three pure functions and writes that with applyRoleOrder, under the space's role
-// lock (lockRoles): placeRoles (insert and push up: a create, a bot's role, the batch reorder,
+// claim (BeginRoleWrite): placeRoles (insert and push up: a create, a bot's role, the batch reorder,
 // the backfill), swapRoles (one role's PATCH {position}: it trades slots with the role there)
 // and closeRoleGaps (the roles above a removed bot role move down into its slot).
 
@@ -33,57 +32,6 @@ var (
 	ErrInvalidRolePosition  = fmt.Errorf("role position must be from 1 to %d", MaxRolePosition)
 	ErrInvalidRolePositions = fmt.Errorf("role positions must list from 1 to %d roles, each once", MaxRolesPerSpace)
 )
-
-// roleLocks serializes the writes to one space's roles within this process. It is package
-// state, not a Service field, because a process holds several Services (the REST one, the
-// OAuth2 installer's, the federation engine's) and they must all queue on the same lock. Two
-// role-order writes that interleaved would read the same positions and leave roles tied; a
-// position written back onto a role deleted meanwhile would recreate a stub of its row (a CQL
-// UPDATE writes a row that is not there). Not shared between API replicas.
-var roleLocks roleLockTable
-
-type roleLockTable struct {
-	mu    sync.Mutex
-	locks map[int64]*roleLock
-}
-
-type roleLock struct {
-	sync.Mutex
-	users int // holder and waiters; the entry is dropped when the last one leaves
-}
-
-// lockRoles takes the space's role lock and returns its release, which may be called more
-// than once. Taken after the space's federation check (a mirror's roles are the origin's to
-// write) and never twice by one request: it does not nest.
-func lockRoles(spaceID int64) func() {
-	return roleLocks.lock(spaceID)
-}
-
-func (t *roleLockTable) lock(spaceID int64) func() {
-	t.mu.Lock()
-	if t.locks == nil {
-		t.locks = make(map[int64]*roleLock)
-	}
-	l := t.locks[spaceID]
-	if l == nil {
-		l = &roleLock{}
-		t.locks[spaceID] = l
-	}
-	l.users++
-	t.mu.Unlock()
-	l.Lock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			l.Unlock()
-			t.mu.Lock()
-			if l.users--; l.users == 0 {
-				delete(t.locks, spaceID)
-			}
-			t.mu.Unlock()
-		})
-	}
-}
 
 // placeRoles returns the new positions of a space's custom roles (every role but @everyone)
 // after moves (role id -> requested position, each >= 1): only the roles whose position
@@ -411,12 +359,11 @@ func (s *Service) ReorderSpaceRoles(ctx context.Context, actorID, spaceID int64,
 	if err != nil {
 		return nil, err
 	}
-	unlock := lockRoles(spaceID)
-	defer unlock()
-	roles, err := s.repo.ListSpaceRoles(ctx, spaceID)
+	work, roles, release, err := s.repo.BeginRoleWrite(ctx, spaceID)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	byID := indexRoles(roles)
 	want := make(map[int64]int, len(moves))
 	before := make(map[int64]int, len(moves))
@@ -432,7 +379,7 @@ func (s *Service) ReorderSpaceRoles(ctx context.Context, actorID, spaceID int64,
 		before[m.RoleID] = r.Position
 	}
 	if sp.OwnerID != actorID {
-		highest, err := s.actorHighestPosition(ctx, spaceID, actorID, everyoneID, byID)
+		highest, err := s.actorHighestPosition(work, spaceID, actorID, everyoneID, byID)
 		if err != nil {
 			return nil, err
 		}
@@ -443,7 +390,7 @@ func (s *Service) ReorderSpaceRoles(ctx context.Context, actorID, spaceID int64,
 		}
 	}
 	placed := placeRoles(roles, everyoneID, want)
-	all, err := s.applyRoleOrder(ctx, sp, everyoneID, roles, placed, 0, false, true)
+	all, err := s.applyRoleOrder(work, sp, everyoneID, roles, placed, 0, false, true)
 	if err != nil {
 		return nil, err
 	}
