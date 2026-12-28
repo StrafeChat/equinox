@@ -257,8 +257,9 @@ type ProfileUpdate struct {
 }
 
 // PresenceEvent: POST /users/presence - how a user on the sending instance now appears
-// to others (invisible already reads as offline), sent to the home instances of their
-// remote friends.
+// to others (invisible already reads as offline). Space-only peers receive status
+// without game or listening fields; current friends and PM participants' homes
+// may receive activity. Missing activity fields clear the previous entries.
 type PresenceEvent struct {
 	User     string              `json:"user"` // FID, must belong to the requesting instance
 	Presence auth.PublicPresence `json:"presence"`

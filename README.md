@@ -233,3 +233,15 @@ fix is always active, independently of the staging switch.
 
 READY assembly also closes and releases its connection on an authority read error, instead
 of reporting an empty account as a successful READY. A retry can rebuild current state.
+
+### Federated presence privacy
+
+A shared Space permits ordinary presence (status and custom status), not games or
+listening metadata. An instance receives activity only if at least one of its people
+is the local account's current friend or shares a PM/group PM with them, and neither
+person blocks the other. The decision uses current relationship and room membership
+reads, not cached user profiles; queued activity is checked again before delivery.
+Losing the last connection clears the previously relayed activity, with an offline
+clear if the instance has no remaining Space or personal connection. Presence relays
+are best-effort; already delivered data cannot be recalled from another instance,
+and entries on peers that miss a clear expire under the existing activity TTL.

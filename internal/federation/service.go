@@ -1490,6 +1490,9 @@ func (s *Service) sendActivityPresence(ctx context.Context, userID int64, domain
 		return
 	}
 	s.enqueue(domain, func() {
+		if !s.fcfg.IsAllowedPeer(domain) {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		current, err := s.presenceUsers().GetByID(ctx, userID)
