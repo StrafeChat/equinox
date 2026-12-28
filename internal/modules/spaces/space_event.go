@@ -174,7 +174,9 @@ func (in *EventInput) apply(e *SpaceEvent, now time.Time) error {
 		return err
 	}
 	if timed {
-		if _, end := e.Occurrence(now); !end.After(now) || e.StartAt.After(now.Add(MaxEventAhead)) {
+		// Check the submitted occurrence. Rolling an expired weekly date forward
+		// here would silently accept a schedule whose first event is already over.
+		if !e.EndAt.After(now) || e.StartAt.After(now.Add(MaxEventAhead)) {
 			return ErrEventTimes
 		}
 	}
