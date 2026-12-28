@@ -240,8 +240,8 @@ type Repository interface {
 	ListRoomUserOverrides(ctx context.Context, spaceID, roomID int64) ([]SpaceRoomUserOverride, error)
 	DeleteRoomUserOverride(ctx context.Context, spaceID, roomID, userID int64) error
 
-	UpdateSpaceIcon(ctx context.Context, spaceID int64, icon string, updatedAt time.Time) error
-	UpdateSpaceBanner(ctx context.Context, spaceID int64, banner string, updatedAt time.Time) error
+	// ReplaceSpaceImage returns the URL displaced by this specific write.
+	ReplaceSpaceImage(ctx context.Context, spaceID int64, kind, url string, updatedAt time.Time) (string, error)
 	UpdateSpaceName(ctx context.Context, spaceID int64, name, nameAcronym string, updatedAt time.Time) error
 
 	// DeleteSpace removes the space row and every table keyed only by space_id: roles,
@@ -666,24 +666,35 @@ func (r *repo) UpdateEveryoneRoleID(ctx context.Context, spaceID, roleID int64) 
 	return err
 }
 
-func (r *repo) UpdateSpaceIcon(ctx context.Context, spaceID int64, icon string, updatedAt time.Time) error {
-	q := r.session.Session.Query(
-		"UPDATE spaces SET icon = ?, updated_at = ? WHERE id = ?",
-		icon, updatedAt, spaceID,
-	).WithContext(ctx)
-	err := q.Exec()
-	q.Release()
-	return err
-}
-
-func (r *repo) UpdateSpaceBanner(ctx context.Context, spaceID int64, banner string, updatedAt time.Time) error {
-	q := r.session.Session.Query(
-		"UPDATE spaces SET banner = ?, updated_at = ? WHERE id = ?",
-		banner, updatedAt, spaceID,
-	).WithContext(ctx)
-	err := q.Exec()
-	q.Release()
-	return err
+func (r *repo) ReplaceSpaceImage(ctx context.Context, spaceID int64, kind, url string, updatedAt time.Time) (string, error) {
+	if kind != "icon" && kind != "banner" {
+		return "", ErrSpaceNotFound
+	}
+	// Two uploads on different replicas must not both displace the same file.
+	ctx, release, err := cluster.BeginListWrite(ctx, r.session, "space-images:"+strconv.FormatInt(spaceID, 10))
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	var old string
+	read := r.session.Session.Query("SELECT "+kind+" FROM spaces WHERE id = ?", spaceID).WithContext(ctx).Consistency(gocql.Quorum)
+	defer read.Release()
+	if err := read.Scan(&old); err != nil {
+		if err == gocql.ErrNotFound {
+			return "", ErrSpaceNotFound
+		}
+		return "", err
+	}
+	q := r.session.Session.Query("UPDATE spaces SET "+kind+" = ?, updated_at = ? WHERE id = ? IF EXISTS", url, updatedAt, spaceID).WithContext(ctx).Consistency(gocql.Quorum)
+	defer q.Release()
+	applied, err := q.MapScanCAS(map[string]any{})
+	if err != nil {
+		return "", err
+	}
+	if !applied {
+		return "", ErrSpaceNotFound
+	}
+	return old, nil
 }
 
 func (r *repo) UpdateSpaceName(ctx context.Context, spaceID int64, name, nameAcronym string, updatedAt time.Time) error {

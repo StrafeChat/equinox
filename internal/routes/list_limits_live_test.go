@@ -328,6 +328,41 @@ func TestLiveListLimits(t *testing.T) {
 			t.Errorf("lookup after deletion: %+v, %v", ref, err)
 		}
 	})
+	t.Run("space images", func(t *testing.T) {
+		if err := db.ExecStmt("CREATE TABLE spaces (id bigint PRIMARY KEY, icon text, banner text, updated_at timestamp)"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.ExecStmt("INSERT INTO spaces (id,icon) VALUES (7,'original')"); err != nil {
+			t.Fatal(err)
+		}
+		results := make(chan string, 6)
+		start := make(chan struct{})
+		for i := range cap(results) {
+			go func() {
+				<-start
+				old, err := spaces.NewRepository(db).ReplaceSpaceImage(t.Context(), 7, "icon", fmt.Sprint(i), time.Now())
+				if err != nil {
+					t.Error(err)
+				}
+				results <- old
+			}()
+		}
+		close(start)
+		seen := map[string]bool{}
+		for range cap(results) {
+			seen[<-results] = true
+		}
+		var current string
+		if err := db.Session.Query("SELECT icon FROM spaces WHERE id=7").Scan(&current); err != nil {
+			t.Fatal(err)
+		}
+		if len(seen) != cap(results) || !seen["original"] || seen[current] {
+			t.Fatalf("displaced %v, current %s", seen, current)
+		}
+		if _, err := spaces.NewRepository(db).ReplaceSpaceImage(t.Context(), 99, "banner", "missing", time.Now()); !errors.Is(err, spaces.ErrSpaceNotFound) {
+			t.Fatalf("missing space: %v", err)
+		}
+	})
 	t.Run("capacity", func(t *testing.T) {
 		store := spaces.NewRepository(db).(spaces.EventStore)
 		e := &spaces.SpaceEvent{SpaceID: 9, ID: 3, CreatorID: 1, Title: "Lunch", Location: "Park", StartAt: due, EndAt: due.Add(time.Hour), Timezone: "UTC", CreatedAt: time.Now(), UpdatedAt: time.Now()}

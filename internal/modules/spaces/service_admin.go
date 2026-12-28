@@ -219,6 +219,11 @@ func (s *Service) deleteSpaceCascade(ctx context.Context, actorID int64, sp *Spa
 	if err := s.repo.DeleteSpace(ctx, spaceID); err != nil {
 		return err
 	}
+	// Dropping a mirror (actorID zero) leaves the origin using its images.
+	if actorID != 0 {
+		s.releaseSpaceImage(ctx, spaceID, sp.Icon, false)
+		s.releaseSpaceImage(ctx, spaceID, sp.Banner, false)
+	}
 	s.invalidateSnapshot(ctx, spaceID)
 	logger.Info("spaces", "space %d (%q) deleted by %d, %d members removed", spaceID, sp.Name, actorID, len(members))
 	return nil
