@@ -11,6 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 	"github.com/StrafeChat/equinox/internal/safego"
 )
 
@@ -96,6 +97,12 @@ func (r *scyllaUserRepo) deleteAccountRows(ctx context.Context, userID int64, fa
 		}
 	}
 	b.Query("DELETE FROM users WHERE id = ?", userID)
+	// Fence as late as possible: a lookup failure above must not disable profile
+	// edits. Once the final identity transaction is attempted, an error can mean
+	// it committed; keep the fence until this idempotent deletion is retried.
+	if err := profilemedia.CloseAccount(ctx, r.session, userID); err != nil {
+		return err
+	}
 	return r.session.ExecuteBatch(b)
 }
 

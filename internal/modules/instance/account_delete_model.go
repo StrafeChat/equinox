@@ -154,8 +154,8 @@ type AccountDeletionDeps struct {
 	// Publish sends an event to one account's own channel (stargate.PublishToUser); used for
 	// SESSION_REVOKED. Defaults to the moderation Redis when nil.
 	Publish func(ctx context.Context, userID int64, event string, data map[string]interface{})
-	// DeleteProfileImages removes the account's current avatar and banner from this
-	// instance's object store, best-effort.
+	// DeleteProfileImages retires this account's managed uploads after identity
+	// deletion commits, plus its current local legacy avatar/banner, best-effort.
 	DeleteProfileImages func(ctx context.Context, u *auth.User)
 }
 

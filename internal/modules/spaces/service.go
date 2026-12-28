@@ -21,6 +21,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/push"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 	"github.com/StrafeChat/equinox/internal/safego"
 	"github.com/StrafeChat/equinox/internal/stargate"
 )
@@ -46,6 +47,7 @@ const (
 )
 
 type Service struct {
+	images       profilemedia.Store
 	repo         Repository
 	roomRepo     rooms.Repository
 	userRepo     auth.UserRepository
@@ -197,6 +199,12 @@ func (s *Service) roomGoing(ctx context.Context, spaceID, roomID int64) {
 
 func NewService(repo Repository, roomRepo rooms.Repository, userRepo auth.UserRepository, redis *redis.Client, cfg *config.Config) *Service {
 	s := &Service{repo: repo, roomRepo: roomRepo, userRepo: userRepo, redis: redis, cfg: cfg}
+	if cfg != nil {
+		s.images.Config = cfg.Nebula
+	}
+	if provider, ok := repo.(interface{ ImageIndex() profilemedia.Index }); ok {
+		s.images.Index = provider.ImageIndex()
+	}
 	s.events, _ = repo.(EventStore)
 	s.commands, _ = repo.(CommandStore)
 	s.trust, _ = repo.(BotTrustStore)

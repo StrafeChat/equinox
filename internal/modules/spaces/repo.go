@@ -13,6 +13,7 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/db"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 )
 
 var spacesTable = table.New(table.Metadata{
@@ -244,8 +245,8 @@ type Repository interface {
 	ListRoomUserOverrides(ctx context.Context, spaceID, roomID int64) ([]SpaceRoomUserOverride, error)
 	DeleteRoomUserOverride(ctx context.Context, spaceID, roomID, userID int64) error
 
-	UpdateSpaceIcon(ctx context.Context, spaceID int64, icon string, updatedAt time.Time) error
-	UpdateSpaceBanner(ctx context.Context, spaceID int64, banner string, updatedAt time.Time) error
+	ImageOrigin(ctx context.Context, spaceID int64) (string, error)
+	SwapSpaceImage(ctx context.Context, spaceID int64, slot profilemedia.Slot, url string, at time.Time) (string, error)
 	UpdateSpaceName(ctx context.Context, spaceID int64, name, nameAcronym string, updatedAt time.Time) error
 
 	// DeleteSpace removes the space row and every table keyed only by space_id: roles,
@@ -670,26 +671,28 @@ func (r *repo) UpdateEveryoneRoleID(ctx context.Context, spaceID, roleID int64) 
 	return err
 }
 
-func (r *repo) UpdateSpaceIcon(ctx context.Context, spaceID int64, icon string, updatedAt time.Time) error {
-	q := r.session.Session.Query(
-		"UPDATE spaces SET icon = ?, updated_at = ? WHERE id = ?",
-		icon, updatedAt, spaceID,
-	).WithContext(ctx)
-	err := q.Exec()
-	q.Release()
-	return err
-}
+func (r *repo) ImageIndex() profilemedia.Index { return profilemedia.Manifest{DB: r.session} }
 
-func (r *repo) UpdateSpaceBanner(ctx context.Context, spaceID int64, banner string, updatedAt time.Time) error {
-	q := r.session.Session.Query(
-		"UPDATE spaces SET banner = ?, updated_at = ? WHERE id = ?",
-		banner, updatedAt, spaceID,
-	).WithContext(ctx)
-	err := q.Exec()
-	q.Release()
-	return err
+// Distinguish "local" from a failed mirror lookup before allocating a disposable
+// key. A temporary database error must not grant deletion authority.
+func (r *repo) ImageOrigin(ctx context.Context, spaceID int64) (string, error) {
+	var origin string
+	q := r.session.Session.Query("SELECT origin_domain FROM federated_spaces WHERE space_id = ?", spaceID).WithContext(ctx).Consistency(gocql.Quorum)
+	defer q.Release()
+	err := q.Scan(&origin)
+	if err == gocql.ErrNotFound {
+		return "", nil
+	}
+	return origin, err
 }
-
+func (r *repo) SwapSpaceImage(ctx context.Context, spaceID int64, slot profilemedia.Slot, url string, at time.Time) (string, error) {
+	col := "icon"
+	if slot == profilemedia.SpaceBanner {
+		col = "banner"
+	}
+	old, err := profilemedia.Swap(ctx, r.session, spaceID, []profilemedia.Slot{slot}, col+" = ?, updated_at = ?", []any{url, at})
+	return old[slot], err
+}
 func (r *repo) UpdateSpaceName(ctx context.Context, spaceID int64, name, nameAcronym string, updatedAt time.Time) error {
 	q := r.session.Session.Query(
 		"UPDATE spaces SET name = ?, name_acronym = ?, updated_at = ? WHERE id = ?",
@@ -1184,6 +1187,10 @@ func (r *repo) DeleteSpace(ctx context.Context, spaceID int64) error {
 			return err
 		}
 	}
-	stmt, names := spacesTable.Delete()
-	return r.session.Query(stmt, names).WithContext(ctx).Bind(spaceID).ExecRelease()
+	// This is the final cascade step: serialize the row deletion with slot swaps,
+	// without making an otherwise usable space read-only if an earlier step failed.
+	q := r.session.Session.Query("DELETE FROM spaces WHERE id = ? IF EXISTS", spaceID).WithContext(ctx).SerialConsistency(gocql.Serial).Consistency(gocql.Quorum)
+	defer q.Release()
+	_, err := q.MapScanCAS(map[string]any{})
+	return err
 }

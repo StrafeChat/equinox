@@ -7,6 +7,7 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 	"github.com/StrafeChat/equinox/internal/stargate"
 )
 
@@ -107,7 +108,7 @@ func (s *Service) DeleteSpace(ctx context.Context, actorID, spaceID int64, confi
 	if s.fed != nil {
 		s.fed.AfterSpaceDeleted(ctx, sp)
 	}
-	return s.deleteSpaceCascade(ctx, actorID, sp)
+	return s.deleteLocalSpace(ctx, actorID, sp)
 }
 
 // TakeDownSpace removes a space on an instance administrator's authority, owner or not.
@@ -130,7 +131,15 @@ func (s *Service) TakeDownSpace(ctx context.Context, actorID, spaceID int64) err
 	if s.fed != nil {
 		s.fed.AfterSpaceDeleted(ctx, sp)
 	}
-	return s.deleteSpaceCascade(ctx, actorID, sp)
+	return s.deleteLocalSpace(ctx, actorID, sp)
+}
+
+func (s *Service) deleteLocalSpace(ctx context.Context, actorID int64, sp *Space) error {
+	if err := s.deleteSpaceCascade(ctx, actorID, sp); err != nil {
+		return err
+	}
+	s.images.Purge(ctx, sp.ID, profilemedia.SpaceIcon, profilemedia.SpaceBanner)
+	return nil
 }
 
 // deleteSpaceCascade is the removal itself, shared by the owner's delete, an

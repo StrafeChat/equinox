@@ -537,3 +537,29 @@ An absent event is never listed and cannot send a reminder. Absence markers
 contain no event content and persist until the mirror is removed. Apply the
 additive migration 091 and upgrade all API workers together; old receivers
 cannot enforce these fences.
+
+### Disposable profile images
+
+Apply migration 093 and upgrade **all API and Stargate writers together** before
+accepting image updates. Older binaries rewrite untouched profile columns and
+cannot honor the cleanup fence. New local user/bot avatars and banners and
+origin-hosted space icons and banners get a fresh object under `profile-media/`,
+indexed by owner and slot before upload. A URL is not ownership: never backfill
+from existing URLs, attach a managed URL by PATCH or federation, or enumerate
+Nebula looking for candidates. An echoed current user URL is a no-op. Legacy
+files (including those shared before the upgrade) and URLs forwarded by mirrors
+are not collected on replacement. Account deletion retains its pre-upgrade cleanup
+of the last matching local legacy avatar/banner, not a scan of historical URLs.
+
+Only the actual predecessor displaced by a Scylla conditional update is retired.
+A rejected upload is removed; an uncertain write retains its file and manifest
+entry rather than breaking an active image. The final space-row deletion is conditional,
+so a failed earlier cascade step does not lock its images. The account-delete
+fence is set directly before its final identity batch, after authorization has
+already been revoked. If that batch's result is ambiguous, retry the deletion
+rather than re-opening a possibly deleted identity. The confirmed owner's
+manifest can then be drained. Explicit retirements are retried after Nebula errors.
+An interruption before retirement is recorded can leave a file in the owner's
+manifest until teardown. Deleting from Nebula invalidates the origin URL, not
+copies already downloaded, or responses cached by a browser or external CDN
+until its cache TTL expires.

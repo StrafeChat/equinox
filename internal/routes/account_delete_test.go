@@ -1,6 +1,21 @@
 package routes
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/StrafeChat/equinox/internal/config"
+	"github.com/StrafeChat/equinox/internal/modules/auth"
+)
+
+// A shadow's original pictures and an unconfigured storage service must not
+// trigger either manifest queries or a storage request.
+func TestDeleteProfileImagesSkipsShadows(t *testing.T) {
+	remote := int64(77)
+	cfg := &config.Config{}
+	deleteProfileImages(t.Context(), Deps{Config: cfg}, &auth.User{ID: 7})
+	cfg.Nebula = config.NebulaConfig{BaseURL: "https://unused.invalid", UploadSecret: "test"}
+	deleteProfileImages(t.Context(), Deps{Config: cfg}, &auth.User{ID: 7, HomeDomain: "elsewhere.test", RemoteID: &remote})
+}
 
 // A deleted account's profile images are removed from the object store only when the URL is
 // one of its own uploads on this instance: never someone else's object, never another host's.

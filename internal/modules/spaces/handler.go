@@ -16,6 +16,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 	"github.com/StrafeChat/equinox/internal/stargate"
 )
 
@@ -83,6 +84,10 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return oe.Status, oe.Message, true
 	}
 	switch {
+	case errors.Is(err, profilemedia.ErrBusy):
+		return http.StatusConflict, err.Error(), true
+	case errors.Is(err, errUploadSpaceImage):
+		return http.StatusBadRequest, err.Error(), true
 	case errors.Is(err, ErrAnnouncementEncrypted):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, rooms.ErrInvalidLinkURL), errors.Is(err, rooms.ErrTooManyForumTags), errors.Is(err, rooms.ErrInvalidForumTag),

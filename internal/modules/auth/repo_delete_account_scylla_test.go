@@ -22,6 +22,9 @@ import (
 // an application keyspace and never runs migrations.
 
 func scyllaDeleteAccountRepo(t *testing.T) (*scyllaUserRepo, *gocql.Session) {
+	return scyllaAccountFixture(t, true)
+}
+func scyllaAccountFixture(t *testing.T, profileMediaColumn bool) (*scyllaUserRepo, *gocql.Session) {
 	t.Helper()
 	addr := os.Getenv("AUTH_TEST_SCYLLA")
 	if addr == "" {
@@ -70,6 +73,10 @@ func scyllaDeleteAccountRepo(t *testing.T) (*scyllaUserRepo, *gocql.Session) {
 		}
 		admin.Close()
 	})
+	var mediaColumn string
+	if profileMediaColumn {
+		mediaColumn = ", profile_media_closed boolean"
+	}
 	for _, stmt := range []string{
 		"CREATE TYPE " + keyspace + ".user_presence (online boolean, status text, custom_status text)",
 		"CREATE TABLE " + keyspace + `.users (
@@ -79,7 +86,7 @@ func scyllaDeleteAccountRepo(t *testing.T) (*scyllaUserRepo, *gocql.Session) {
 			spaces set<bigint>, blocks set<bigint>, ignores set<bigint>, date_of_birth timestamp, verified_email boolean,
 			about_me text, accent_color text, locale text, presence frozen<user_presence>,
 			created_at timestamp, updated_at timestamp, home_domain text, remote_id bigint,
-			totp_enabled boolean, totp_secret text, deleted_at timestamp)`,
+			totp_enabled boolean, totp_secret text, deleted_at timestamp` + mediaColumn + ")",
 		"CREATE TABLE " + keyspace + ".users_by_email (email text PRIMARY KEY, user_id bigint)",
 		"CREATE TABLE " + keyspace + ".users_by_username (username text PRIMARY KEY, user_id bigint)",
 		"CREATE TABLE " + keyspace + ".users_by_remote (home_domain text, remote_id bigint, user_id bigint, PRIMARY KEY (home_domain, remote_id))",

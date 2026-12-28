@@ -2,6 +2,7 @@ package users
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/modules/oauth"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/nebula"
+	"github.com/StrafeChat/equinox/internal/profilemedia"
 	"github.com/StrafeChat/equinox/internal/stargate"
 )
 
@@ -28,6 +30,7 @@ type ProfileFederator interface {
 }
 
 type Handler struct {
+	images    profilemedia.Index
 	userRepo  auth.UserRepository
 	roomsRepo rooms.Repository
 	redis     *redis.Client
@@ -112,6 +115,14 @@ func (h *Handler) PatchMe(c fiber.Ctx) error {
 	// only clear them or point at something this instance's CDN already hosts. An
 	// arbitrary URL here would be loaded by everyone who views the profile - a tracking
 	// pixel that reports each viewer's IP to whoever set it.
+	// Echoing the current URL is a no-op, not a way to re-install it after a
+	// concurrent replacement. Other managed URLs must come through a fresh upload.
+	if upd.Avatar != nil && *upd.Avatar == user.Avatar && *upd.Avatar != "" {
+		upd.Avatar = nil
+	}
+	if upd.Banner != nil && *upd.Banner == user.Banner && *upd.Banner != "" {
+		upd.Banner = nil
+	}
 	if upd.Avatar != nil && !h.isOwnAssetURL(*upd.Avatar) {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "avatar must be uploaded via POST /users/@me/avatar"})
 	}
@@ -119,8 +130,12 @@ func (h *Handler) PatchMe(c fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "banner must be uploaded via POST /users/@me/banner"})
 	}
 
+	h.releaseReplaced(c.Context(), user.ID, &upd)
 	previous := user.Presence
 	updated, err := h.userRepo.UpdateProfile(c.Context(), user.ID, &upd)
+	if errors.Is(err, profilemedia.ErrBusy) {
+		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error()})
+	}
 	if err != nil {
 		logger.Err("users", err, map[string]any{"user_id": user.ID})
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
@@ -170,7 +185,7 @@ func (h *Handler) isOwnAssetURL(u string) bool {
 		return false
 	}
 	base := nebula.PublicBase(h.cfg.Nebula.BaseURL, h.cfg.Nebula.PublicURL)
-	return base != "" && strings.HasPrefix(u, base+"/v1/")
+	return base != "" && strings.HasPrefix(u, base+"/v1/") && profilemedia.Linkable(u)
 }
 
 func hasProfileUpdate(u *auth.ProfileUpdate) bool {
