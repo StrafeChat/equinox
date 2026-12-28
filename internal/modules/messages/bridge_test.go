@@ -30,6 +30,14 @@ type brRepo struct {
 	reactions []Reaction
 }
 
+func (r *brRepo) WithReactionWrite(ctx context.Context, roomID, messageID int64, write func(context.Context, []Reaction) error) error {
+	rows, err := r.ListReactions(ctx, roomID, messageID)
+	if err != nil {
+		return err
+	}
+	return write(ctx, rows)
+}
+
 func (r *brRepo) AddReaction(_ context.Context, roomID, msgID, userID int64, emoji string) error {
 	r.reactions = append(r.reactions, Reaction{RoomID: roomID, MessageID: msgID, UserID: userID, Emoji: emoji})
 	return nil

@@ -53,6 +53,8 @@ type Repository interface {
 	SetAttachmentMessage(ctx context.Context, roomID, attachmentID, msgID int64) error
 	DeleteAttachment(ctx context.Context, roomID, attachmentID int64) error
 
+	// WithReactionWrite serializes the distinct emoji check and insert per message.
+	WithReactionWrite(ctx context.Context, roomID, messageID int64, write func(context.Context, []Reaction) error) error
 	AddReaction(ctx context.Context, roomID, messageID, userID int64, emoji string) error
 	RemoveReaction(ctx context.Context, roomID, messageID, userID int64, emoji string) (bool, error)
 	ListReactions(ctx context.Context, roomID, messageID int64) ([]Reaction, error)

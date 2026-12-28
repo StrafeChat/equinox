@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gocql/gocql"
 	"github.com/scylladb/gocqlx/v3/table"
 
+	"github.com/StrafeChat/equinox/internal/cluster"
 	"github.com/StrafeChat/equinox/internal/db"
 	"github.com/StrafeChat/equinox/internal/id"
 )
@@ -121,9 +123,27 @@ func summarize(rows []Reaction, viewerID int64) []ReactionSummary {
 	return out
 }
 
+func (r *repo) WithReactionWrite(ctx context.Context, roomID, messageID int64, write func(context.Context, []Reaction) error) error {
+	ctx, release, err := cluster.BeginListWrite(ctx, r.session, "reactions:"+id.Format(roomID)+":"+id.Format(messageID))
+	if err != nil {
+		return err
+	}
+	defer release()
+	stmt, names := reactionsTable.Select()
+	q := r.session.Query(stmt, names).WithContext(ctx)
+	defer q.Release()
+	q.Consistency(gocql.Quorum)
+	var rows []Reaction
+	if err := q.Bind(roomID, messageID).Select(&rows); err != nil {
+		return err
+	}
+	return write(ctx, rows)
+}
+
 func (r *repo) AddReaction(ctx context.Context, roomID, messageID, userID int64, emoji string) error {
 	stmt, names := reactionsTable.Insert()
 	q := r.session.Query(stmt, names).WithContext(ctx)
+	q.Consistency(gocql.Quorum)
 	return q.BindStruct(&Reaction{
 		RoomID:    roomID,
 		MessageID: messageID,

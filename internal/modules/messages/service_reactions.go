@@ -28,32 +28,35 @@ func (s *Service) getLiveMessage(ctx context.Context, roomID, msgID int64) (*Mes
 // was written. mayStartNew, when set, is consulted only if nobody has reacted with this
 // emoji yet - Discord's rule that Add Reactions gates new reactions while joining an
 // existing one is open to anyone who can read the message.
-func (s *Service) addReactionRow(ctx context.Context, roomID, msgID, userID int64, emoji string, mayStartNew func() error) ([]Reaction, bool, error) {
-	existing, err := s.repo.ListReactions(ctx, roomID, msgID)
-	if err != nil {
-		return nil, false, err
-	}
-	distinct := make(map[string]bool, len(existing))
-	for _, r := range existing {
-		distinct[r.Emoji] = true
-		if r.Emoji == emoji && r.UserID == userID {
-			return existing, false, nil
+func (s *Service) addReactionRow(ctx context.Context, roomID, msgID, userID int64, emoji string, mayStartNew func(context.Context) error) ([]Reaction, bool, error) {
+	var existing []Reaction
+	var added bool
+	err := s.repo.WithReactionWrite(ctx, roomID, msgID, func(ctx context.Context, rows []Reaction) error {
+		existing = rows
+		distinct := make(map[string]bool, MaxReactionsPerMessage)
+		for _, row := range rows {
+			if row.Emoji == emoji && row.UserID == userID {
+				return nil
+			}
+			distinct[row.Emoji] = true
 		}
-	}
-	if !distinct[emoji] {
-		if mayStartNew != nil {
-			if err := mayStartNew(); err != nil {
-				return nil, false, err
+		if !distinct[emoji] {
+			if mayStartNew != nil {
+				if err := mayStartNew(ctx); err != nil {
+					return err
+				}
+			}
+			if len(distinct) >= MaxReactionsPerMessage {
+				return ErrTooManyReactions
 			}
 		}
-		if len(distinct) >= MaxReactionsPerMessage {
-			return nil, false, ErrTooManyReactions
+		if err := s.repo.AddReaction(ctx, roomID, msgID, userID, emoji); err != nil {
+			return err
 		}
-	}
-	if err := s.repo.AddReaction(ctx, roomID, msgID, userID, emoji); err != nil {
-		return nil, false, err
-	}
-	return existing, true, nil
+		added = true
+		return nil
+	})
+	return existing, added, err
 }
 
 // publishReaction sends a reaction event on the room's channel; room is nil when the caller
@@ -91,7 +94,7 @@ func (s *Service) AddReaction(ctx context.Context, userID, roomID, msgID int64, 
 	if _, err := s.getLiveMessage(ctx, roomID, msgID); err != nil {
 		return nil, err
 	}
-	existing, added, err := s.addReactionRow(ctx, roomID, msgID, userID, emoji, func() error {
+	existing, added, err := s.addReactionRow(ctx, roomID, msgID, userID, emoji, func(ctx context.Context) error {
 		return s.checkChannelPerms(ctx, userID, roomID, room, permissions.PermAddReactions)
 	})
 	if err != nil {
