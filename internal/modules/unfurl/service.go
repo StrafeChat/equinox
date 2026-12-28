@@ -114,8 +114,7 @@ func (s *Service) Unfurl(ctx context.Context, rawURL string) (Metadata, error) {
 		s.redis.Set(ctx, key, "{}", negativeCacheTTL)
 		return Metadata{}, err
 	}
-	// The client loads image/video as subresources: on an https page an http one is blocked as
-	// mixed content and flips the tab to "not secure", so never hand back an http media URL.
+	// Prefer HTTPS for image probes and proxy fetches.
 	upgradeInsecureMedia(&meta)
 	// A card whose image size we know renders in its final shape at once; one whose size we
 	// don't shifts the conversation when the image arrives. Learn it from the file's header
@@ -472,11 +471,7 @@ func setIfEmpty(dst *string, v string) {
 	}
 }
 
-// upgradeInsecureMedia rewrites http media URLs (image/video/icon - the fields the client fetches
-// as subresources) to https. Many hosts advertise an http og:image/og:video even when the asset is
-// also served over https (discord.mx does); leaving it http makes an https page block it as mixed
-// content and show "not secure". Link fields (url/author_url) are navigation targets, not
-// subresources, so they're left alone.
+// Prefer HTTPS for media sources without changing navigation targets.
 func upgradeInsecureMedia(m *Metadata) {
 	up := func(s string) string {
 		if strings.HasPrefix(s, "http://") {

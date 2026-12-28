@@ -16,7 +16,7 @@ func SetupUnfurlRoutes(d Deps) {
 	sessionRepo := auth.NewCachedSessionRepository(auth.NewSessionRepository(d.Scylla), d.Redis, d.Config)
 	requireAuth := middleware.RequireAuth(sessionRepo, userRepo)
 
-	h := unfurl.NewHandler(unfurl.NewService(d.Redis))
+	h := unfurl.NewHandler(unfurl.NewService(d.Redis), d.Media)
 	lim := sharedLimiter("unfurl", 60, time.Minute, clientKey)
 
 	d.App.Get("/unfurl", requireAuth, lim, h.Get)
