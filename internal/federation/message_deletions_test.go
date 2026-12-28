@@ -112,7 +112,7 @@ func TestEarlyPMDeleteDoesNotNeedMappingAndIsRoomScoped(t *testing.T) {
 	if len(m.store.stored) != 0 {
 		t.Fatal("late PM was stored")
 	}
-	k := messageKey{room.ID, "a.example", 902}
+	k := m.sc.messageKey("a.example", 902)
 	if err := m.s.checkMessageDeletion(ctx, k); !errors.Is(err, messages.ErrMessageNotFound) {
 		t.Fatalf("marker missing: %v", err)
 	}
@@ -147,10 +147,10 @@ func TestDeleteCommitsWhileHistoryWaitsToStore(t *testing.T) {
 	r := &historyWaits{msgFedRepo: base, waiting: make(chan struct{}), deleted: make(chan struct{})}
 	m.s.repo = r
 	ctx := context.Background()
-	k := messageKey{m.sc.room.ID, m.sc.mapping.OriginDomain, 903}
+	k := m.sc.messageKey(m.sc.mapping.OriginDomain, 903)
 	done := make(chan error, 1)
 	go func() {
-		done <- m.s.storeHistory(ctx, m.sc, &messages.Message{ID: k.originID, RoomID: k.roomID, Plaintext: "stale"})
+		done <- m.s.storeHistory(ctx, m.sc, &messages.Message{ID: k.originID, RoomID: m.sc.room.ID, Plaintext: "stale"})
 	}()
 	<-r.waiting
 	if err := base.rememberMessageDeletion(ctx, k); err != nil {
@@ -177,5 +177,66 @@ func TestLegacyDeletedChannelRowWithoutMappingStaysDeleted(t *testing.T) {
 	}
 	if m.store.stored[904].Plaintext != "" || m.store.stored[904].DeletedAt == nil {
 		t.Fatal("scrubbed legacy message was overwritten")
+	}
+}
+
+type rejoinedMessages struct {
+	*msgFedRepo
+	oldRoom    int64
+	oldMapping *RoomMapping
+	forward    *MessageMapping
+}
+
+func (r *rejoinedMessages) GetRoomMapping(ctx context.Context, roomID int64) (*RoomMapping, error) {
+	if roomID == r.oldRoom {
+		return r.oldMapping, nil
+	}
+	return r.msgFedRepo.GetRoomMapping(ctx, roomID)
+}
+func (r *rejoinedMessages) putForwardMessageMapping(_ context.Context, m *MessageMapping) error {
+	r.forward = m
+	return nil
+}
+
+// Dropping a space mirror removes its room mappings; rejoining allocates a new
+// local room. A marker must follow the wire room identity, not that allocation.
+func TestRejoiningMirrorPreservesDeletionsAndCanCacheLiveHistory(t *testing.T) {
+	m := msgMirror(t, fiber.New())
+	ctx := context.Background()
+	k := m.sc.messageKey("a.example", 905)
+	if err := m.s.deleteMessageCopy(ctx, m.sc, k); err != nil {
+		t.Fatal(err)
+	}
+	r := &rejoinedMessages{msgFedRepo: m.s.repo.(*msgFedRepo), oldRoom: m.sc.room.ID}
+	m.s.repo = r
+	m.sc.room.ID++
+	m.sc.mapping.RoomID = m.sc.room.ID
+	for _, msgID := range []int64{905, 906, 907} {
+		key := m.sc.messageKey("a.example", msgID)
+		if err := r.PutMessageMapping(ctx, key.mapping(r.oldRoom, msgID)); err != nil {
+			t.Fatal(err)
+		}
+		if msgID == 907 {
+			r.oldMapping = &RoomMapping{RoomID: r.oldRoom, OriginDomain: key.roomDomain, OriginRoomID: key.roomID + 1}
+		}
+		msg := &messages.Message{ID: msgID, RoomID: m.sc.room.ID, Plaintext: "from origin"}
+		err := m.s.storeHistory(ctx, m.sc, msg)
+		switch msgID {
+		case 905:
+			if !errors.Is(err, messages.ErrMessageNotFound) || m.store.stored[msgID] != nil {
+				t.Fatalf("rejoin resurrected message: %v", err)
+			}
+		case 906:
+			if err != nil || m.store.stored[msgID] == nil || r.forward == nil || r.forward.RoomID != m.sc.room.ID {
+				t.Fatalf("rejoin could not recover live message: %v", err)
+			}
+		case 907:
+			if !errors.Is(err, ErrInvalidFID) || m.store.stored[msgID] != nil {
+				t.Fatalf("accepted id mapped to another active room: %v", err)
+			}
+		}
+		if r.mapped[msgID].RoomID != r.oldRoom {
+			t.Fatal("moved an old reverse mapping across local rooms")
+		}
 	}
 }

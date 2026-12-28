@@ -89,7 +89,7 @@ func TestLiveMessageDeletionSurvivesWriterAndFencesOtherClient(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	k := messageKey{roomID: 1, domain: "a.example", originID: 42}
+	k := messageKey{roomDomain: "home.example", roomID: 1, domain: "a.example", originID: 42}
 	a, b := &repo{session: writer}, &repo{session: reader}
 	work, release, err := a.beginMessageWrite(ctx, k)
 	if err != nil {
@@ -137,6 +137,20 @@ func TestLiveMessageDeletionSurvivesWriterAndFencesOtherClient(t *testing.T) {
 		t.Fatalf("forward mapping: %+v, %v", got, err)
 	}
 
+	// Recreated mirrors can write a new forward reference without overwriting
+	// an existing global origin mapping.
+	rejoined := *want
+	rejoined.RoomID++
+	if err := b.putForwardMessageMapping(ctx, &rejoined); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.GetMessageByOrigin(ctx, want.OriginDomain, want.OriginMessageID); err != nil || got == nil || *got != *want {
+		t.Fatalf("rebound another room's reverse mapping: %+v, %v", got, err)
+	}
+	if got, err := a.GetMessageMapping(ctx, rejoined.RoomID, rejoined.MessageID); err != nil || got == nil || *got != rejoined {
+		t.Fatalf("missing new forward mapping: %+v, %v", got, err)
+	}
+
 	// Run both delivery orders through independent service and storage clients,
 	// then inspect the actual message row (not just the deletion ledger).
 	copyService := func(db gocqlx.Session) *mirrorMsgs {
@@ -148,8 +162,8 @@ func TestLiveMessageDeletionSurvivesWriterAndFencesOtherClient(t *testing.T) {
 	}
 	cache, del := copyService(writer), copyService(reader)
 	for i, seeded := range []bool{false, true} {
-		key := messageKey{cache.sc.room.ID, cache.sc.mapping.OriginDomain, int64(8100 + i)}
-		msg := &messages.Message{ID: key.originID, RoomID: key.roomID, SenderID: rpMemberB, Plaintext: "do not replay"}
+		key := cache.sc.messageKey(cache.sc.mapping.OriginDomain, int64(8100+i))
+		msg := &messages.Message{ID: key.originID, RoomID: cache.sc.room.ID, SenderID: rpMemberB, Plaintext: "do not replay"}
 		if seeded {
 			if err := cache.s.storeHistory(ctx, cache.sc, msg); err != nil {
 				t.Fatal(err)
@@ -161,9 +175,18 @@ func TestLiveMessageDeletionSurvivesWriterAndFencesOtherClient(t *testing.T) {
 		if err := cache.s.storeHistory(ctx, cache.sc, msg); !errors.Is(err, messages.ErrMessageNotFound) {
 			t.Fatalf("seeded=%t: late history returned %v", seeded, err)
 		}
-		stored, err := cache.s.msgRepo.GetByID(ctx, key.roomID, key.originID)
+		stored, err := cache.s.msgRepo.GetByID(ctx, cache.sc.room.ID, key.originID)
 		if err != nil || (!seeded && stored != nil) || (seeded && (stored == nil || stored.DeletedAt == nil || stored.DeletedAt.IsZero() || stored.Plaintext != "")) {
 			t.Fatalf("seeded=%t: persisted row %+v, %v", seeded, stored, err)
+		}
+	}
+
+	cache.sc.room.ID++
+	cache.sc.mapping.RoomID = cache.sc.room.ID
+	for _, msgID := range []int64{8100, 8101} {
+		stale := &messages.Message{ID: msgID, RoomID: cache.sc.room.ID, Plaintext: "from before rejoin"}
+		if err := cache.s.storeHistory(ctx, cache.sc, stale); !errors.Is(err, messages.ErrMessageNotFound) {
+			t.Fatalf("message %d returned after remirroring the room: %v", msgID, err)
 		}
 	}
 }

@@ -14,13 +14,39 @@ import (
 // Identical origin message ids in different rooms (or on different instances)
 // do not denote the same deletion. The positive marker contains no message data.
 type messageKey struct {
-	roomID   int64
-	domain   string
-	originID int64
+	roomDomain string
+	roomID     int64 // origin room ID, stable across removing and rejoining a mirror
+	domain     string
+	originID   int64
 }
 
-func (k messageKey) mapping(localID int64) *MessageMapping {
-	return &MessageMapping{RoomID: k.roomID, MessageID: localID, OriginDomain: k.domain, OriginMessageID: k.originID}
+func (sc *roomScope) messageKey(domain string, originID int64) messageKey {
+	return messageKey{sc.mapping.OriginDomain, sc.mapping.OriginRoomID, domain, originID}
+}
+
+func (k messageKey) mapping(roomID, localID int64) *MessageMapping {
+	return &MessageMapping{RoomID: roomID, MessageID: localID, OriginDomain: k.domain, OriginMessageID: k.originID}
+}
+
+// A channel uses the origin's message id directly. When a space is remirrored
+// into a fresh local room, its old reverse mapping may outlive that room.
+// In that case only write the new room's forward reference. Never transfer an
+// unproven origin mapping (including a PM's allocated id) to a different room.
+func (s *Service) copyMapping(ctx context.Context, sc *roomScope, k messageKey) (*MessageMapping, func(context.Context, *MessageMapping) error, error) {
+	m, err := s.repo.GetMessageByOrigin(ctx, k.domain, k.originID)
+	if err != nil || m == nil || m.RoomID == sc.room.ID {
+		return m, s.repo.PutMessageMapping, err
+	}
+	if sc.spaceID != 0 && m.MessageID == k.originID {
+		old, err := s.repo.GetRoomMapping(ctx, m.RoomID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if old == nil || (old.OriginDomain == k.roomDomain && old.OriginRoomID == k.roomID) {
+			return nil, s.repo.putForwardMessageMapping, nil
+		}
+	}
+	return nil, nil, ErrInvalidFID
 }
 
 func (r *repo) beginMessageWrite(ctx context.Context, k messageKey) (context.Context, func(), error) {
@@ -31,7 +57,7 @@ func (r *repo) beginMessageWrite(ctx context.Context, k messageKey) (context.Con
 
 func (r *repo) hasMessageDeletion(ctx context.Context, k messageKey) (bool, error) {
 	var n int64
-	q := r.session.Session.Query("SELECT origin_message_id FROM federated_message_deletions WHERE room_id = ? AND origin_domain = ? AND origin_message_id = ?", k.roomID, k.domain, k.originID).WithContext(ctx).Consistency(gocql.Quorum)
+	q := r.session.Session.Query("SELECT origin_message_id FROM federated_message_deletions WHERE origin_room_domain = ? AND origin_room_id = ? AND origin_domain = ? AND origin_message_id = ?", k.roomDomain, k.roomID, k.domain, k.originID).WithContext(ctx).Consistency(gocql.Quorum)
 	defer q.Release()
 	err := q.Scan(&n)
 	if errors.Is(err, gocql.ErrNotFound) {
@@ -41,7 +67,7 @@ func (r *repo) hasMessageDeletion(ctx context.Context, k messageKey) (bool, erro
 }
 
 func (r *repo) rememberMessageDeletion(ctx context.Context, k messageKey) error {
-	q := r.session.Session.Query("INSERT INTO federated_message_deletions (room_id, origin_domain, origin_message_id) VALUES (?, ?, ?)", k.roomID, k.domain, k.originID).WithContext(ctx).Consistency(gocql.Quorum)
+	q := r.session.Session.Query("INSERT INTO federated_message_deletions (origin_room_domain, origin_room_id, origin_domain, origin_message_id) VALUES (?, ?, ?, ?)", k.roomDomain, k.roomID, k.domain, k.originID).WithContext(ctx).Consistency(gocql.Quorum)
 	defer q.Release()
 	return q.Exec()
 }
@@ -75,12 +101,12 @@ func (s *Service) deleteMessageCopy(ctx context.Context, sc *roomScope, k messag
 		if err != nil {
 			return err
 		}
-		if m == nil || m.RoomID != k.roomID {
+		if m == nil || m.RoomID != sc.room.ID {
 			return nil
 		}
 		localID = m.MessageID
 	}
-	return s.msgSvc.DeleteFederated(ctx, k.roomID, localID)
+	return s.msgSvc.DeleteFederated(ctx, sc.room.ID, localID)
 }
 
 func relayMessageKey(sc *roomScope, from string, ref MessageRef) (messageKey, error) {
@@ -91,5 +117,5 @@ func relayMessageKey(sc *roomScope, from string, ref MessageRef) (messageKey, er
 	if from == "" || ref.OriginDomain != from {
 		return messageKey{}, ErrPeerNotAllowed
 	}
-	return messageKey{roomID: sc.room.ID, domain: from, originID: n}, nil
+	return sc.messageKey(from, n), nil
 }

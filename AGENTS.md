@@ -125,7 +125,7 @@ Go identifiers, error strings, docs:
 - **Federation hooks**: services that touch cross-instance state implement a small
   `Federator` interface (`AfterMessageCreated`, etc.) — calls are best-effort and must
   never block or fail the local request. Received message deletes leave permanent, content-free
-  markers keyed by local room, origin instance and origin message id (migration 090). Every
+  markers keyed by federated room identity, origin instance and origin message id (migration 090). Every
   mirror path that stores message content, including a history/search/pin read, must respect
   them. Apply the migration before updating API replicas. This does not reconcile a delete
   the peer never received; the outgoing relay queue still has a seven-day retention period.

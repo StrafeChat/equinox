@@ -1485,7 +1485,7 @@ func (s *Service) EditRemote(ctx context.Context, origin string, room *rooms.Roo
 		if serr != nil {
 			return nil, serr
 		}
-		if err := s.checkMessageDeletion(ctx, messageKey{room.ID, origin, msgID}); err != nil {
+		if err := s.checkMessageDeletion(ctx, sc.messageKey(origin, msgID)); err != nil {
 			return nil, err
 		}
 		return s.messageFromEvent(ctx, origin, sc, reply)
@@ -1506,7 +1506,7 @@ func (s *Service) DeleteRemote(ctx context.Context, origin string, room *rooms.R
 	if _, err := s.client.Do(ctx, origin, http.MethodPost, "/spaces/messages/delete", req, nil); err != nil {
 		return messageOriginError(err, origin, "/spaces/messages/delete")
 	}
-	return s.deleteMessageCopy(ctx, sc, messageKey{room.ID, origin, msgID})
+	return s.deleteMessageCopy(ctx, sc, sc.messageKey(origin, msgID))
 }
 
 func (s *Service) ReactRemote(ctx context.Context, origin string, room *rooms.Room, userID, msgID int64, emoji string, remove bool) ([]messages.ReactionSummary, error) {
@@ -1690,14 +1690,14 @@ func (s *Service) GetRemote(ctx context.Context, origin string, room *rooms.Room
 // storeHistory keeps a message read from the origin, without the bookkeeping a new
 // message gets (it is history, not news).
 func (s *Service) storeHistory(ctx context.Context, sc *roomScope, m *messages.Message) error {
-	k := messageKey{roomID: sc.room.ID, domain: sc.mapping.OriginDomain, originID: m.ID}
+	k := sc.messageKey(sc.mapping.OriginDomain, m.ID)
 	// The hot path (already cached) does not take a lease. Reject a deleted row even
 	// if it predates deletion markers. A marker wins even when scrubbing was retried.
 	checkStored := func(ctx context.Context) (bool, error) {
 		if err := s.checkMessageDeletion(ctx, k); err != nil {
 			return false, err
 		}
-		existing, err := s.msgRepo.GetByID(ctx, k.roomID, m.ID)
+		existing, err := s.msgRepo.GetByID(ctx, sc.room.ID, m.ID)
 		if err != nil {
 			return false, err
 		}
@@ -1717,15 +1717,15 @@ func (s *Service) storeHistory(ctx context.Context, sc *roomScope, m *messages.M
 	if stored, err := checkStored(ctx); err != nil || stored {
 		return err
 	}
-	mapping, err := s.repo.GetMessageByOrigin(ctx, k.domain, k.originID)
+	mapping, saveMapping, err := s.copyMapping(ctx, sc, k)
 	if err != nil {
 		return err
 	}
 	if mapping == nil {
-		if err := s.repo.PutMessageMapping(ctx, k.mapping(m.ID)); err != nil {
+		if err := saveMapping(ctx, k.mapping(sc.room.ID, m.ID)); err != nil {
 			return err
 		}
-	} else if mapping.RoomID != k.roomID || mapping.MessageID != m.ID {
+	} else if mapping.MessageID != m.ID {
 		return ErrInvalidFID // never replace another room's reverse mapping
 	}
 	return s.msgRepo.Insert(ctx, m)

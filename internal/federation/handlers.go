@@ -532,20 +532,17 @@ func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomSc
 	if err := s.checkMessageDeletion(ctx, k); err != nil {
 		return nil, err
 	}
-	mapping, err := s.repo.GetMessageByOrigin(ctx, k.domain, k.originID)
+	mapping, saveMapping, err := s.copyMapping(ctx, sc, k)
 	if err != nil {
 		return nil, err
 	}
 	if mapping != nil {
-		if mapping.RoomID != k.roomID {
-			return nil, ErrInvalidFID
-		}
 		msg.ID = mapping.MessageID
 	}
 	// A channel uses the origin's id directly, even if an old best-effort
 	// mapping write failed. A legacy soft-delete still wins over replay.
 	if mapping != nil || sc.spaceID != 0 {
-		existing, err := s.msgRepo.GetByID(ctx, k.roomID, msg.ID)
+		existing, err := s.msgRepo.GetByID(ctx, sc.room.ID, msg.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -554,7 +551,7 @@ func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomSc
 				return nil, messages.ErrMessageNotFound
 			}
 			if mapping == nil {
-				if err := s.repo.PutMessageMapping(ctx, k.mapping(msg.ID)); err != nil {
+				if err := saveMapping(ctx, k.mapping(sc.room.ID, msg.ID)); err != nil {
 					return nil, err
 				}
 			}
@@ -569,7 +566,7 @@ func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomSc
 	if mapping == nil {
 		// Record a PM's allocated local id before inserting its content. A retry or
 		// delete after a crash must still find the very same local message.
-		if err := s.repo.PutMessageMapping(ctx, k.mapping(msg.ID)); err != nil {
+		if err := saveMapping(ctx, k.mapping(sc.room.ID, msg.ID)); err != nil {
 			return nil, err
 		}
 	}
