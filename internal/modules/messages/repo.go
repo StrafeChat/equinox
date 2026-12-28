@@ -57,6 +57,7 @@ type Repository interface {
 	WithReactionWrite(ctx context.Context, roomID, messageID int64, write func(context.Context, []Reaction) error) error
 	AddReaction(ctx context.Context, roomID, messageID, userID int64, emoji string) error
 	RemoveReaction(ctx context.Context, roomID, messageID, userID int64, emoji string) (bool, error)
+	ListReactorIDs(ctx context.Context, roomID, messageID int64, emoji string) ([]int64, error)
 	ListReactions(ctx context.Context, roomID, messageID int64) ([]Reaction, error)
 	// ListReactionsForMessages batches the per-message reads a page of history needs.
 	ListReactionsForMessages(ctx context.Context, roomID int64, messageIDs []int64) (map[int64][]Reaction, error)

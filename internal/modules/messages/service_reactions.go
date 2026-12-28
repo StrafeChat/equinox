@@ -24,7 +24,7 @@ func (s *Service) getLiveMessage(ctx context.Context, roomID, msgID int64) (*Mes
 }
 
 // addReactionRow records userID's reaction unless it is already there, enforcing the
-// distinct-emoji cap. Returns the rows as they stood before the write and whether a row
+// distinct-emoji cap. Returns the resulting rows and whether a row
 // was written. mayStartNew, when set, is consulted only if nobody has reacted with this
 // emoji yet - Discord's rule that Add Reactions gates new reactions while joining an
 // existing one is open to anyone who can read the message.
@@ -53,6 +53,7 @@ func (s *Service) addReactionRow(ctx context.Context, roomID, msgID, userID int6
 		if err := s.repo.AddReaction(ctx, roomID, msgID, userID, emoji); err != nil {
 			return err
 		}
+		existing = append(existing, Reaction{RoomID: roomID, MessageID: msgID, Emoji: emoji, UserID: userID, CreatedAt: time.Now().UTC()})
 		added = true
 		return nil
 	})
@@ -110,7 +111,6 @@ func (s *Service) AddReaction(ctx context.Context, userID, roomID, msgID int64, 
 	if s.bridgeFeed != nil {
 		s.bridgeFeed.ReactionChanged(ctx, room, msgID, userID, emoji, nil, true)
 	}
-	existing = append(existing, Reaction{RoomID: roomID, MessageID: msgID, Emoji: emoji, UserID: userID, CreatedAt: time.Now().UTC()})
 	return summarize(existing, userID), nil
 }
 
@@ -230,15 +230,9 @@ func (s *Service) ListReactorsWithPuppets(ctx context.Context, userID, roomID, m
 	if _, _, err := s.authorize(ctx, userID, roomID, permissions.PermViewRoom, permissions.PermReadMessageHistory); err != nil {
 		return nil, nil, err
 	}
-	rows, err := s.repo.ListReactions(ctx, roomID, msgID)
+	reactorIDs, err := s.repo.ListReactorIDs(ctx, roomID, msgID, emoji)
 	if err != nil {
 		return nil, nil, err
-	}
-	var reactorIDs []int64
-	for _, r := range rows {
-		if r.Emoji == emoji {
-			reactorIDs = append(reactorIDs, r.UserID)
-		}
 	}
 	if len(reactorIDs) == 0 || s.userRepo == nil {
 		return nil, nil, nil

@@ -397,6 +397,7 @@ func (s *Service) ReactAsPuppet(ctx context.Context, roomID, msgID int64, p Pupp
 	if _, err := s.getLiveMessage(ctx, roomID, msgID); err != nil {
 		return nil, err
 	}
+	var rows []Reaction
 	event := "MESSAGE_REACTION_ADD"
 	if remove {
 		event = "MESSAGE_REACTION_REMOVE"
@@ -408,12 +409,13 @@ func (s *Service) ReactAsPuppet(ctx context.Context, roomID, msgID int64, p Pupp
 			return s.Reactions(ctx, p.PuppetID, roomID, msgID)
 		}
 	} else {
-		existing, added, err := s.addReactionRow(ctx, roomID, msgID, p.PuppetID, emoji, nil)
+		var added bool
+		rows, added, err = s.addReactionRow(ctx, roomID, msgID, p.PuppetID, emoji, nil)
 		if err != nil {
 			return nil, err
 		}
 		if !added {
-			return summarize(existing, p.PuppetID), nil
+			return summarize(rows, p.PuppetID), nil
 		}
 	}
 	s.publishPuppetReaction(ctx, room, event, roomID, msgID, p, emoji)
@@ -423,9 +425,8 @@ func (s *Service) ReactAsPuppet(ctx context.Context, roomID, msgID int64, p Pupp
 	if s.bridgeFeed != nil {
 		s.bridgeFeed.ReactionChanged(ctx, room, msgID, p.PuppetID, emoji, &p, !remove)
 	}
-	rows, err := s.repo.ListReactions(ctx, roomID, msgID)
-	if err != nil {
-		return nil, err
+	if remove {
+		return s.Reactions(ctx, p.PuppetID, roomID, msgID)
 	}
 	return summarize(rows, p.PuppetID), nil
 }

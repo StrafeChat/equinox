@@ -158,6 +158,14 @@ func (r *repo) RemoveReaction(ctx context.Context, roomID, messageID, userID int
 	return r.session.Session.Query(stmt+" IF EXISTS", roomID, messageID, emoji, userID).WithContext(ctx).MapScanCAS(map[string]any{})
 }
 
+// Emoji is the first clustering column, so this reads just the requested group.
+func (r *repo) ListReactorIDs(ctx context.Context, roomID, messageID int64, emoji string) ([]int64, error) {
+	var ids []int64
+	err := r.session.Query("SELECT user_id FROM message_reactions WHERE room_id = ? AND message_id = ? AND emoji = ?", nil).
+		WithContext(ctx).Bind(roomID, messageID, emoji).SelectRelease(&ids)
+	return ids, err
+}
+
 // ListReactions returns every reaction on one message - a single-partition read.
 func (r *repo) ListReactions(ctx context.Context, roomID, messageID int64) ([]Reaction, error) {
 	stmt, names := reactionsTable.Select()

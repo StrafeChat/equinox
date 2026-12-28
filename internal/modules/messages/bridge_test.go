@@ -55,6 +55,16 @@ func (r *brRepo) RemoveReaction(_ context.Context, _, msgID, userID int64, emoji
 	return len(out) < before, nil
 }
 
+func (r *brRepo) ListReactorIDs(_ context.Context, roomID, messageID int64, emoji string) ([]int64, error) {
+	var ids []int64
+	for _, row := range r.reactions {
+		if row.RoomID == roomID && row.MessageID == messageID && row.Emoji == emoji {
+			ids = append(ids, row.UserID)
+		}
+	}
+	return ids, nil
+}
+
 func (r *brRepo) ListReactions(_ context.Context, _, msgID int64) ([]Reaction, error) {
 	var out []Reaction
 	for _, x := range r.reactions {

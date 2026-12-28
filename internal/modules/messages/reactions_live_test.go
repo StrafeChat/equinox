@@ -1,11 +1,15 @@
 package messages
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/gofiber/fiber/v3"
@@ -74,5 +78,49 @@ func TestLiveReactionLimit(t *testing.T) {
 	var leases int
 	if err := db.Session.Query("SELECT count(*) FROM cluster_leases").Scan(&leases); err != nil || leases != 0 {
 		t.Fatalf("outstanding reaction leases %d, err %v", leases, err)
+	}
+}
+
+// Fail if the tooltip falls back to loading reactions for unrelated emoji.
+type reactorsOnly struct{ Repository }
+
+func (reactorsOnly) ListReactions(context.Context, int64, int64) ([]Reaction, error) {
+	return nil, errors.New("unexpected full reaction scan")
+}
+
+func TestLiveReactionPeople(t *testing.T) {
+	r, db := liveMessages(t)
+	if err := db.ExecStmt("CREATE TABLE message_reactions (room_id bigint, message_id bigint, emoji text, user_id bigint, created_at timestamp, PRIMARY KEY ((room_id,message_id),emoji,user_id))"); err != nil {
+		t.Fatal(err)
+	}
+	for uid, emoji := range map[int64]string{alice: "👍", bob: "👍", carol: "👋"} {
+		if err := r.AddReaction(t.Context(), mirrorRoom, 901, uid, emoji); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := newBrWorld(nil)
+	w.svc.repo = reactorsOnly{r}
+	app := fiber.New()
+	app.Get("/rooms/:id/messages/:msg_id/reactions/:emoji", func(c fiber.Ctx) error {
+		c.Locals(auth.LocalsKeyUser, &auth.User{ID: alice})
+		return NewHandler(w.svc).ListReactors(c)
+	})
+	res, err := app.Test(httptest.NewRequest("GET", fmt.Sprintf("/rooms/%d/messages/901/reactions/%%F0%%9F%%91%%8D", mirrorRoom), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("reactors HTTP %d", res.StatusCode)
+	}
+	var users []struct {
+		ID      string
+		Deleted bool
+	}
+	if err := json.NewDecoder(res.Body).Decode(&users); err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 2 || users[0].ID != id.Format(alice) || users[0].Deleted || users[1].ID != id.Format(bob) || !users[1].Deleted {
+		t.Fatalf("wrong reactors: %+v", users)
 	}
 }
