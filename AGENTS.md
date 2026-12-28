@@ -124,7 +124,11 @@ Go identifiers, error strings, docs:
   reproduces the failure against a reversed read.
 - **Federation hooks**: services that touch cross-instance state implement a small
   `Federator` interface (`AfterMessageCreated`, etc.) — calls are best-effort and must
-  never block or fail the local request.
+  never block or fail the local request. Received message deletes leave permanent, content-free
+  markers keyed by local room, origin instance and origin message id (migration 090). Every
+  mirror path that stores message content, including a history/search/pin read, must respect
+  them. Apply the migration before updating API replicas. This does not reconcile a delete
+  the peer never received; the outgoing relay queue still has a seven-day retention period.
 - **Fiber gotcha**: `UnescapePath` is off (the default) — a route param that can contain
   non-ASCII (e.g. a unicode emoji) arrives at `c.Params()` still percent-encoded. Decode
   it explicitly with `url.PathUnescape` in the handler; don't flip the app-wide config.

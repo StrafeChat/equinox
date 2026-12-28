@@ -15,6 +15,7 @@ import (
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
+	"github.com/StrafeChat/equinox/internal/modules/messages"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/modules/spaces"
@@ -361,6 +362,9 @@ func (s *Service) applyRelay(ctx context.Context, origin string, ev RelayEvent) 
 			return err
 		}
 		_, err = s.applyMessageEvent(ctx, origin, sc, b)
+		if errors.Is(err, messages.ErrMessageNotFound) {
+			return nil
+		}
 		return err
 	case "/rooms/messages/delete":
 		var b MessageDelete
@@ -371,10 +375,11 @@ func (s *Service) applyRelay(ctx context.Context, origin string, ev RelayEvent) 
 		if err != nil {
 			return err
 		}
-		if msgID := s.localMessageID(ctx, sc, b.Message); msgID != 0 {
-			return s.msgSvc.DeleteFederated(ctx, sc.room.ID, msgID)
+		k, err := relayMessageKey(sc, origin, b.Message)
+		if err != nil {
+			return err
 		}
-		return nil
+		return s.deleteMessageCopy(ctx, sc, k)
 	}
 	// Typing, presence, voice and anything else: nothing a management reply needs.
 	return nil

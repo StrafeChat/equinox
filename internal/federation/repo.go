@@ -163,6 +163,11 @@ type Repository interface {
 	GetMessageByOrigin(ctx context.Context, originDomain string, originMessageID int64) (*MessageMapping, error)
 	PutMessageMapping(ctx context.Context, m *MessageMapping) error
 
+	// Received message copies and their final deletions share a cross-replica writer.
+	beginMessageWrite(ctx context.Context, k messageKey) (context.Context, func(), error)
+	hasMessageDeletion(ctx context.Context, k messageKey) (bool, error)
+	rememberMessageDeletion(ctx context.Context, k messageKey) error
+
 	GetPeer(ctx context.Context, domain string) (*Peer, error)
 	UpsertPeer(ctx context.Context, p *Peer) error
 	ListPeers(ctx context.Context) ([]Peer, error)
@@ -380,6 +385,7 @@ func (r *repo) GetMessageByOrigin(ctx context.Context, originDomain string, orig
 	var row messageByOrigin
 	stmt, names := messagesByOriginTable.Get()
 	q := r.session.Query(stmt, names).WithContext(ctx)
+	q.SetConsistency(gocql.Quorum)
 	defer q.Release()
 	if err := q.Bind(originDomain, originMessageID).Get(&row); err != nil {
 		if err == gocql.ErrNotFound {
@@ -391,13 +397,12 @@ func (r *repo) GetMessageByOrigin(ctx context.Context, originDomain string, orig
 }
 
 func (r *repo) PutMessageMapping(ctx context.Context, m *MessageMapping) error {
-	stmt, names := messagesTable.Insert()
-	if err := r.session.Query(stmt, names).WithContext(ctx).BindStruct(m).ExecRelease(); err != nil {
-		return err
-	}
-	row := messageByOrigin{OriginDomain: m.OriginDomain, OriginMessageID: m.OriginMessageID, RoomID: m.RoomID, MessageID: m.MessageID}
-	stmt, names = messagesByOriginTable.Insert()
-	return r.session.Query(stmt, names).WithContext(ctx).BindStruct(&row).ExecRelease()
+	// A PM's local id must be recoverable on another replica even after a crash.
+	b := r.session.Session.NewBatch(gocql.LoggedBatch).WithContext(ctx)
+	b.SetConsistency(gocql.Quorum)
+	b.Query("INSERT INTO federated_messages (room_id, message_id, origin_domain, origin_message_id) VALUES (?, ?, ?, ?)", m.RoomID, m.MessageID, m.OriginDomain, m.OriginMessageID)
+	b.Query("INSERT INTO federated_messages_by_origin (origin_domain, origin_message_id, room_id, message_id) VALUES (?, ?, ?, ?)", m.OriginDomain, m.OriginMessageID, m.RoomID, m.MessageID)
+	return r.session.Session.ExecuteBatch(b)
 }
 
 func (r *repo) GetPeer(ctx context.Context, domain string) (*Peer, error) {

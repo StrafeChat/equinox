@@ -505,14 +505,14 @@ func (s *Service) readMessage(ctx context.Context, from string, sc *roomScope, e
 // applyMessageEvent stores a relayed message (idempotent on its origin id) with the
 // bookkeeping a new message gets, and returns the local row.
 func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomScope, ev MessageEvent) (*messages.Message, error) {
-	originMsgID, err := id.Parse(ev.Message.OriginMessageID)
+	k, err := relayMessageKey(sc, from, ev.Message)
 	if err != nil {
-		return nil, ErrInvalidFID
+		return nil, err
 	}
-	if existing, err := s.repo.GetMessageByOrigin(ctx, ev.Message.OriginDomain, originMsgID); err == nil && existing != nil {
-		if m, err := s.msgRepo.GetByID(ctx, existing.RoomID, existing.MessageID); err == nil && m != nil {
-			return m, nil
-		}
+	// A replay of an already deleted message is complete, even if its sender's
+	// profile is now gone. Do not fetch profiles or record emoji references for it.
+	if err := s.checkMessageDeletion(ctx, k); err != nil {
+		return nil, err
 	}
 	msg, err := s.messageFromEvent(ctx, from, sc, ev)
 	if err != nil {
@@ -521,16 +521,60 @@ func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomSc
 	if msg.Flags&messages.FlagWithheld != 0 {
 		return nil, errBotBlocked
 	}
+	// Translate profiles before taking the bounded write lease; that work can involve
+	// another instance. Everything that stores, publishes or removes the copy below
+	// is serialized with late history and delete relays on all API replicas.
+	ctx, release, err := s.repo.beginMessageWrite(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if err := s.checkMessageDeletion(ctx, k); err != nil {
+		return nil, err
+	}
+	mapping, err := s.repo.GetMessageByOrigin(ctx, k.domain, k.originID)
+	if err != nil {
+		return nil, err
+	}
+	if mapping != nil {
+		if mapping.RoomID != k.roomID {
+			return nil, ErrInvalidFID
+		}
+		msg.ID = mapping.MessageID
+	}
+	// A channel uses the origin's id directly, even if an old best-effort
+	// mapping write failed. A legacy soft-delete still wins over replay.
+	if mapping != nil || sc.spaceID != 0 {
+		existing, err := s.msgRepo.GetByID(ctx, k.roomID, msg.ID)
+		if err != nil {
+			return nil, err
+		}
+		if existing != nil {
+			if existing.DeletedAt != nil && !existing.DeletedAt.IsZero() {
+				return nil, messages.ErrMessageNotFound
+			}
+			if mapping == nil {
+				if err := s.repo.PutMessageMapping(ctx, k.mapping(msg.ID)); err != nil {
+					return nil, err
+				}
+			}
+			return existing, nil
+		}
+	}
 	// News has to come from someone in the room, unlike history: a peer may not invent a sender.
 	// A webhook is not a member; that it came from the space's origin was checked already.
 	if msg.SenderID != 0 && !msg.IsWebhookMessage() && !s.inRoom(ctx, sc, msg.SenderID) {
 		return nil, errNotInRoom
 	}
+	if mapping == nil {
+		// Record a PM's allocated local id before inserting its content. A retry or
+		// delete after a crash must still find the very same local message.
+		if err := s.repo.PutMessageMapping(ctx, k.mapping(msg.ID)); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.msgSvc.CreateFederated(ctx, sc.room.ID, s.roomParticipants(ctx, sc), msg); err != nil {
 		return nil, err
-	}
-	if err := s.repo.PutMessageMapping(ctx, &MessageMapping{RoomID: sc.room.ID, MessageID: msg.ID, OriginDomain: ev.Message.OriginDomain, OriginMessageID: originMsgID}); err != nil {
-		logger.Err("federation", err, map[string]any{"room_id": sc.room.ID, "message_id": msg.ID})
 	}
 	return msg, nil
 }
@@ -831,6 +875,8 @@ func (h *Handler) MessageCreate(c fiber.Ctx) error {
 	switch {
 	case err == nil:
 		return c.Status(http.StatusCreated).JSON(fiber.Map{"message_id": id.Format(msg.ID)})
+	case errors.Is(err, messages.ErrMessageNotFound):
+		return c.SendStatus(http.StatusNoContent) // a delayed delivery of a deleted message
 	case errors.Is(err, errNotInRoom):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "sender is not in this room"})
 	case errors.Is(err, messages.ErrInvalidInput):
@@ -951,12 +997,12 @@ func (h *Handler) MessageDelete(c fiber.Ctx) error {
 	if sc.spaceID != 0 && !sc.fromOrigin {
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "a channel's messages come from its origin"})
 	}
-	msgID := h.localMessageID(c, sc, body.Message)
-	if msgID == 0 {
-		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
+	k, err := relayMessageKey(sc, RequesterDomain(c), body.Message)
+	if err != nil {
+		return fail(c, err, nil)
 	}
-	if err := h.svc.msgSvc.DeleteFederated(c.Context(), sc.room.ID, msgID); err != nil {
-		return fail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
+	if err := h.svc.deleteMessageCopy(c.Context(), sc, k); err != nil {
+		return fail(c, err, map[string]any{"room_id": sc.room.ID})
 	}
 	return c.SendStatus(http.StatusNoContent)
 }

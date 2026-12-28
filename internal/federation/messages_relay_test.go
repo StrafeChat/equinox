@@ -497,7 +497,11 @@ func (msgRooms) SetMentionCountBaseline(context.Context, int64, int64, int64) er
 
 type msgFedRepo struct {
 	*mirrorFedRepo
-	mapped map[int64]*MessageMapping
+	mapped       map[int64]*MessageMapping
+	messageWrite sync.Mutex
+	deletionMu   sync.RWMutex
+	deletions    map[messageKey]bool
+	deletionErr  error
 }
 
 func (r *msgFedRepo) GetMessageByOrigin(_ context.Context, _ string, originID int64) (*MessageMapping, error) {
