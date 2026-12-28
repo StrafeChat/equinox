@@ -33,7 +33,8 @@ func (op keyOperation) limit() int {
 
 var (
 	ErrKeyBudgetUnavailable = errors.New("device key budget unavailable")
-	ErrKeyBatchTooLarge     = errors.New("key batch exceeds one target's budget; split the request")
+	ErrKeyBatchTooLarge     = errors.New("too many key lookups for the same target in one request")
+	ErrDuplicateKeyClaim    = errors.New("duplicate target device in key claim")
 )
 
 type KeyRateLimitError struct{ RetryAfter time.Duration }
@@ -47,9 +48,16 @@ func (s *Service) reserveKeyBudget(ctx context.Context, requester int64, op keyO
 	if len(weights) == 0 {
 		return nil
 	}
-	for _, cost := range weights {
+	for target, cost := range weights {
 		if cost > op.limit() {
-			return ErrKeyBatchTooLarge
+			if op != claimBudget {
+				return ErrKeyBatchTooLarge
+			}
+			// A user can legitimately have more devices than the window's nominal
+			// allowance. ClaimKeys admits at most one take per distinct device in
+			// this request. A large bootstrap batch consumes the entire allowance
+			// and can therefore succeed only in a fresh window.
+			weights[target] = op.limit()
 		}
 	}
 	if s.budget == nil {

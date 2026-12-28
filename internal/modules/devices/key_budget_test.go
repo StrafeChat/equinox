@@ -42,6 +42,13 @@ func TestKeyBudgetHTTPFailClosed(t *testing.T) {
 			t.Fatalf("%s without a budget store: %d %#v", tc.path, status, out)
 		}
 	}
+	// A store was configured but lost: never fall back to per-process counters.
+	closed := redis.NewClient(&redis.Options{Addr: "127.0.0.1:0"})
+	_ = closed.Close()
+	configured := keyBudgetApp(NewService(r, closed, nil), 1)
+	if code, _ := call(t, configured, http.MethodPost, "/keys/claim", `{"one_time_keys":{"2":{"5":"signed_curve25519"}}}`); code != 503 {
+		t.Fatalf("configured but closed Redis: %d", code)
+	}
 	if len(r.tried) != 0 {
 		t.Fatal("touched one-time keys without an authoritative budget")
 	}
@@ -51,12 +58,11 @@ func TestKeyBudgetHTTPFailClosed(t *testing.T) {
 	}
 }
 
-// An oversized single-target batch cannot succeed on retry unchanged; reject it
-// before looking at storage, including if it used several spellings for one user.
-func TestKeyBudgetOversizedClaim(t *testing.T) {
+// One request must not take two keys for one target device under different spellings.
+func TestKeyBudgetDuplicateClaim(t *testing.T) {
 	r := &keyRepo{taken: map[int64]int{}}
 	s := &Service{repo: r, budget: func(context.Context, int64, keyOperation, map[int64]int) error {
-		t.Fatal("oversized batch reached budget storage")
+		t.Fatal("duplicate device reached budget storage")
 		return nil
 	}}
 	a := map[string]string{}
@@ -64,11 +70,11 @@ func TestKeyBudgetOversizedClaim(t *testing.T) {
 		a[strconv.Itoa(d+1)] = "signed_curve25519"
 	}
 	b, _ := json.Marshal(ClaimKeysInput{OneTimeKeys: map[string]map[string]string{
-		"2": a, "@002:home.test": {"51": "signed_curve25519"},
+		"2": a, "@002:home.test": {"001": "signed_curve25519"},
 	}})
 	code, _ := call(t, keyBudgetApp(s, 1), http.MethodPost, "/keys/claim", string(b))
 	if code != 400 || len(r.tried) != 0 {
-		t.Fatalf("oversized: status=%d takes=%d", code, len(r.tried))
+		t.Fatalf("duplicate: status=%d takes=%d", code, len(r.tried))
 	}
 }
 
@@ -175,6 +181,19 @@ func TestKeyBudgetLiveRedis(t *testing.T) {
 	if code != 429 || denied["retry_after"] == nil || r.tried[701] != 0 {
 		t.Fatalf("refusal: %d %+v, took %d", code, denied, r.tried[701])
 	}
+	// A fresh large-device bootstrap is not forced into smaller requests by
+	// the peer budget. It does spend the full window for subsequent claims.
+	large := make(map[string]string)
+	for i := range claimBudget.limit() + 5 {
+		large[strconv.Itoa(200+i)] = "signed_curve25519"
+	}
+	if _, err := s2.ClaimKeys(ctx, 7, map[string]map[string]string{"4": large}); err != nil {
+		t.Fatalf("fresh large bootstrap: %v", err)
+	}
+	if _, err := s2.ClaimKeys(ctx, 7, map[string]map[string]string{"4": {"77": "signed_curve25519"}}); err == nil || r.tried[77] != 0 {
+		t.Fatal("large bootstrap did not spend the full window")
+	}
+
 	// Separate targets, actors and query-vs-claim budgets still work.
 	for _, pair := range [][2]int64{{1, 3}, {7, 2}} {
 		if _, err := s2.ClaimKeys(ctx, pair[0], map[string]map[string]string{strconv.FormatInt(pair[1], 10): {"5": "signed_curve25519"}}); err != nil {

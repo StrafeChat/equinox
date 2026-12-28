@@ -132,15 +132,17 @@ Both use a one-minute cooldown. A full cache evicts the oldest entry first.
 ### Device key exchange
 
 Local and federated key requests also share a Redis budget for each requester and
-target account at the target's home instance: 12 device-list lookups and 32
-one-time-key claims per minute, with separate fixed windows. Each requested
-device counts as one claim. User ID aliases share the same budget; the limits do
-not combine a room's different members or apply to one's own devices. This is
+target account at the target's home instance: 12 device-list lookups and 32 claim
+units per minute, with separate fixed windows. A claim costs one unit per device.
+A single request for more than 32 distinct devices can still bootstrap all of
+them at once, but only in a fresh window; it spends the whole allowance.
+A batch cannot claim two keys for the same device under different ID spellings.
+User ID aliases share the same budget; the limits do not combine a room's
+different members or apply to one's own devices. This is
 in addition to, not a replacement for, the relationship and route checks.
 
 When a pair is rate limited the key endpoint returns 429 with `Retry-After`.
-Split a single claim for more than 32 devices of one peer into batches spread over
-the window (an oversized batch returns 400). An unavailable budget store returns
+An unavailable budget store returns
 503 before any local or remote claim is attempted. If a contacted instance replies
 429, a client working with several instances gets the remaining results plus
 `M_LIMIT_EXCEEDED` for that domain in `failures`, not an empty device list.

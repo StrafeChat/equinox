@@ -227,7 +227,7 @@ func ReplyKeyBudgetError(c fiber.Ctx, err error) (bool, error) {
 	case errors.Is(err, ErrKeyBudgetUnavailable):
 		logger.Err("devices", err, map[string]any{"op": "key_budget"})
 		return true, c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "device key budget temporarily unavailable"})
-	case errors.Is(err, ErrKeyBatchTooLarge):
+	case errors.Is(err, ErrKeyBatchTooLarge), errors.Is(err, ErrDuplicateKeyClaim):
 		return true, c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	default:
 		return false, nil

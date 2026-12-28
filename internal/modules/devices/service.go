@@ -464,6 +464,7 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 		userID, deviceID   int64
 	}
 	var local []claim
+	seen := make(map[[2]int64]struct{})
 	weights := make(map[int64]int)
 	for userIDStr, byDevice := range req {
 		idPart, server := splitMatrixUserID(userIDStr)
@@ -480,6 +481,11 @@ func (s *Service) ClaimKeys(ctx context.Context, requesterID int64, req map[stri
 		}
 		for deviceIDStr := range byDevice {
 			if deviceID, err := id.Parse(deviceIDStr); err == nil {
+				pair := [2]int64{userID, deviceID}
+				if _, exists := seen[pair]; exists {
+					return nil, ErrDuplicateKeyClaim
+				}
+				seen[pair] = struct{}{}
 				local = append(local, claim{userIDStr, deviceIDStr, userID, deviceID})
 				weights[userID]++
 			}
