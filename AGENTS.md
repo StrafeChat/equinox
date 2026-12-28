@@ -521,3 +521,15 @@ The five default roles, each label named after its role: `needs-triage`, `needs-
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repository root, created when a term or decision is settled. See `docs/agents/domain.md`.
+
+### Mirrored space event removals
+
+An origin's permanent deletion wins over every upsert of that id. Moving an
+event out of view instead withdraws the description at its `updated_at`
+revision and preserves local RSVPs/reminders; a newer visible edition restores
+it. A legacy id-only delete cannot distinguish these cases, so the mirror
+waits for a snapshot requested after the removal before showing it again.
+An absent event is never listed and cannot send a reminder. Absence markers
+contain no event content and persist until the mirror is removed. Apply the
+additive migration 091 and upgrade all API workers together; old receivers
+cannot enforce these fences.

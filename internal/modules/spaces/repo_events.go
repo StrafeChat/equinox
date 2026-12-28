@@ -19,6 +19,12 @@ type EventStore interface {
 	// receives the timing fields for counting upcoming events and, for an
 	// edit (eventID != 0), the current event read after taking the lease.
 	WithEventSchedule(ctx context.Context, spaceID, eventID int64, write func(context.Context, []SpaceEvent, *SpaceEvent) error) error
+	// WithMirrorEvent serializes changes to one mirrored event across API replicas.
+	WithMirrorEvent(ctx context.Context, spaceID, eventID int64, write func(context.Context, *SpaceEvent, *MirrorEventAbsence) error) error
+	SetMirrorEventAbsence(ctx context.Context, spaceID, eventID int64, mark *MirrorEventAbsence) error
+	DeleteMirrorEventAbsences(ctx context.Context, spaceID int64) error
+	HideMirrorEvent(ctx context.Context, spaceID, eventID int64) error
+	DeleteEventAnswers(ctx context.Context, spaceID, eventID int64) error
 	// WithCapacityChange checks attendance and excludes new going answers until the edit commits.
 	WithCapacityChange(ctx context.Context, e *SpaceEvent, write func(context.Context) error) error
 	ListEvents(ctx context.Context, spaceID int64) ([]SpaceEvent, error)
@@ -150,9 +156,13 @@ func (r *repo) SetEventCounts(ctx context.Context, spaceID, eventID int64, c RSV
 
 func (r *repo) DeleteEvent(ctx context.Context, spaceID, eventID int64) error {
 	// The event first: nobody answers it any more while the answers go.
-	if _, err := r.cql(ctx, "DELETE FROM space_events WHERE space_id = ? AND id = ? IF EXISTS", spaceID, eventID).MapScanCAS(map[string]any{}); err != nil {
+	if err := r.HideMirrorEvent(ctx, spaceID, eventID); err != nil {
 		return err
 	}
+	return r.DeleteEventAnswers(ctx, spaceID, eventID)
+}
+
+func (r *repo) DeleteEventAnswers(ctx context.Context, spaceID, eventID int64) error {
 	for after := int64(0); ; {
 		list, err := r.ListRSVPs(ctx, spaceID, eventID, after, 1000)
 		if err != nil {

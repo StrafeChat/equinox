@@ -111,6 +111,7 @@ func TestLiveListLimits(t *testing.T) {
 		"CREATE TABLE space_events (space_id bigint,id bigint,creator_id bigint,title text,description text,start_at timestamp,end_at timestamp,timezone text,recurrence text,room_id bigint,location text,cover text,capacity int,on_discover boolean,going_count int,interested_count int,declined_count int,rsvp_rev int,created_at timestamp,updated_at timestamp,PRIMARY KEY(space_id,id))",
 		"CREATE TABLE space_event_rsvps (space_id bigint,event_id bigint,user_id bigint,status text,remind_minutes int,answered_at timestamp,going_count int static,interested_count int static,declined_count int static,rev int static,PRIMARY KEY ((space_id,event_id),user_id))",
 		"CREATE TABLE space_event_rsvps_by_user (user_id bigint,space_id bigint,event_id bigint,PRIMARY KEY(user_id,space_id,event_id))",
+		"CREATE TABLE mirror_event_absences (space_id bigint,event_id bigint,revision_ms bigint,observed_at timestamp,terminal boolean,PRIMARY KEY(space_id,event_id))",
 		"CREATE TABLE space_event_queue (bucket text,at timestamp,space_id bigint,event_id bigint,kind text,PRIMARY KEY(bucket,at,space_id,event_id,kind))",
 		"CREATE TABLE applications (id bigint PRIMARY KEY,owner_id bigint,name text,description text,icon text,secret_hash text,bot_user_id bigint,bot_public boolean,redirect_uris list<text>,created_at timestamp,updated_at timestamp,install_permissions bigint,disclosure text,asks_changed_at timestamp)",
 		"CREATE TABLE applications_by_owner (owner_id bigint,id bigint,created_at timestamp,PRIMARY KEY(owner_id,id))",
@@ -326,6 +327,47 @@ func TestLiveListLimits(t *testing.T) {
 		}
 		if ref, err := repo.GetEmojiByID(t.Context(), match.ID); err != nil || ref != nil {
 			t.Errorf("lookup after deletion: %+v, %v", ref, err)
+		}
+	})
+	t.Run("event withdrawal across replicas", func(t *testing.T) {
+		const spaceID, eventID = 57, 14
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		event := func() *spaces.SpaceEvent {
+			return &spaces.SpaceEvent{SpaceID: spaceID, ID: eventID, Title: "Meet", Location: "Park", StartAt: now.Add(time.Hour), EndAt: now.Add(2 * time.Hour), CreatedAt: now, UpdatedAt: now}
+		}
+		service := func() *spaces.Service {
+			return spaces.NewService(spaces.NewRepository(db), nil, nil, nil, &config.Config{})
+		}
+		store := spaces.NewRepository(db).(spaces.EventStore)
+		ctx := t.Context()
+		if err := service().ApplyMirrorEvent(ctx, event()); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		results := make(chan error, 6)
+		for i := range cap(results) {
+			go func() {
+				svc := service()
+				<-start
+				if i%2 == 0 {
+					results <- svc.WithdrawMirrorEvent(ctx, spaceID, eventID, now, true)
+				} else {
+					results <- svc.ApplyMirrorEvent(ctx, event())
+				}
+			}()
+		}
+		close(start)
+		for range cap(results) {
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		ok, err := service().ApplyMirrorEventAt(ctx, event(), now.Add(time.Hour))
+		if ok || err != nil {
+			t.Fatalf("fresh replica accepted a stale snapshot: %v, %v", ok, err)
+		}
+		if got, err := store.GetEvent(ctx, spaceID, eventID); got != nil || err != nil {
+			t.Fatalf("deleted event: %+v, %v", got, err)
 		}
 	})
 	t.Run("capacity", func(t *testing.T) {

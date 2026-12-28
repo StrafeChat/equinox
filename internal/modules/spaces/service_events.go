@@ -443,6 +443,11 @@ func (s *Service) DeleteEvent(ctx context.Context, actorID, spaceID, eventID int
 
 // dropEvent deletes an event here and tells whoever could see it, other instances included.
 func (s *Service) dropEvent(ctx context.Context, e *SpaceEvent) error {
+	if s.mirrorOrigin(ctx, e.SpaceID) != "" {
+		// Local cleanup of a room or an expired event is not an authoritative
+		// terminal deletion. A later origin edit or snapshot may restore it.
+		return s.PruneMirrorEvent(ctx, e.SpaceID, e.ID, e.UpdatedAt)
+	}
 	if err := s.events.DeleteEvent(ctx, e.SpaceID, e.ID); err != nil {
 		return err
 	}
@@ -774,7 +779,7 @@ func (s *Service) deleteEvents(ctx context.Context, spaceID int64) error {
 		}
 		s.releaseEventCover(ctx, spaceID, list[i].Cover, false)
 	}
-	return nil
+	return s.events.DeleteMirrorEventAbsences(ctx, spaceID)
 }
 
 // ---- mirrors ------------------------------------------------------------------------------------
@@ -790,13 +795,44 @@ func (s *Service) HostedEvents(ctx context.Context, spaceID int64) ([]SpaceEvent
 // ApplyMirrorEvent stores an event as the origin described it, unless a newer description is
 // already here, and tells this instance's members what changed.
 func (s *Service) ApplyMirrorEvent(ctx context.Context, e *SpaceEvent) error {
+	_, err := s.ApplyMirrorEventAt(ctx, e, time.Time{})
+	return err
+}
+
+// ApplyMirrorEventAt returns false when an origin withdrawal supersedes this
+// copy. snapshotAsked is nonzero only for a snapshot fetched by this mirror;
+// the sender cannot choose that time. A stale snapshot is no more authoritative
+// than a stale relay.
+func (s *Service) ApplyMirrorEventAt(ctx context.Context, e *SpaceEvent, snapshotAsked time.Time) (bool, error) {
 	if err := e.validate(); err != nil {
-		return err
+		return false, err
 	}
-	was, err := s.events.GetEvent(ctx, e.SpaceID, e.ID)
-	if err != nil {
-		return err
-	}
+	accepted := false
+	err := s.events.WithMirrorEvent(ctx, e.SpaceID, e.ID, func(ctx context.Context, was *SpaceEvent, mark *MirrorEventAbsence) error {
+		if mark != nil {
+			freshSnapshot := snapshotAsked.Truncate(time.Millisecond).After(mark.Observed)
+			newerEdit := !mark.Revision.IsZero() && e.UpdatedAt.After(mark.Revision)
+			// A later snapshot can restore access after a room permission
+			// change, even if the event description did not itself change.
+			if mark.Final || !(newerEdit || freshSnapshot && !e.UpdatedAt.Before(mark.Revision)) {
+				return nil
+			}
+		}
+		if err := s.applyMirrorEventLocked(ctx, e, was); err != nil {
+			return err
+		}
+		if mark != nil {
+			if err := s.events.SetMirrorEventAbsence(ctx, e.SpaceID, e.ID, nil); err != nil {
+				return err
+			}
+		}
+		accepted = true
+		return nil
+	})
+	return accepted, err
+}
+
+func (s *Service) applyMirrorEventLocked(ctx context.Context, e, was *SpaceEvent) error {
 	now := s.nowUTC()
 	if was == nil {
 		if err := s.queueEvent(ctx, e, now); err != nil {
@@ -831,6 +867,7 @@ func (s *Service) ApplyMirrorEvent(ctx context.Context, e *SpaceEvent) error {
 			s.releaseEventCover(ctx, e.SpaceID, was.Cover, true)
 		}
 	} else if e.Counts == was.Counts {
+		*e = *was // a forwarded operation must return the current description
 		return nil
 	} else {
 		counts := e.Counts
@@ -841,13 +878,64 @@ func (s *Service) ApplyMirrorEvent(ctx context.Context, e *SpaceEvent) error {
 	return nil
 }
 
-// DropMirrorEvent forgets an event the origin deleted, or that nobody here may see any more.
+// DropMirrorEvent handles an older origin's ambiguous, id-only withdrawal.
 func (s *Service) DropMirrorEvent(ctx context.Context, spaceID, eventID int64) error {
-	e, err := s.events.GetEvent(ctx, spaceID, eventID)
-	if err != nil || e == nil {
+	return s.WithdrawMirrorEvent(ctx, spaceID, eventID, time.Time{}, false)
+}
+
+// WithdrawMirrorEvent records the origin's decision even when nothing is here
+// yet. Final deletions dominate every revision; moves remove only an older or
+// equal description. A receiver must understand both before trusting an upsert.
+func (s *Service) WithdrawMirrorEvent(ctx context.Context, spaceID, eventID int64, revision time.Time, final bool) error {
+	return s.withdrawMirrorEvent(ctx, spaceID, eventID, revision, final, false)
+}
+
+// PruneMirrorEvent withdraws the row observed missing in a complete snapshot.
+// Check the observed revision again under the lease: a newer relay may have
+// arrived between listing the rows and acquiring the lease.
+func (s *Service) PruneMirrorEvent(ctx context.Context, spaceID, eventID int64, revision time.Time) error {
+	return s.withdrawMirrorEvent(ctx, spaceID, eventID, revision, false, true)
+}
+
+func (s *Service) withdrawMirrorEvent(ctx context.Context, spaceID, eventID int64, rev time.Time, final, prune bool) error {
+	terminal := false
+	err := s.events.WithMirrorEvent(ctx, spaceID, eventID, func(ctx context.Context, was *SpaceEvent, prior *MirrorEventAbsence) error {
+		if prune && (was == nil || !was.UpdatedAt.Equal(rev)) {
+			return nil
+		}
+		if !final && !rev.IsZero() && (was != nil && was.UpdatedAt.After(rev) || prior != nil && prior.Revision.After(rev)) {
+			return nil
+		}
+		mark := MirrorEventAbsence{Revision: rev, Observed: s.nowUTC().Truncate(time.Millisecond), Final: final}
+		if prune || prior != nil && !prior.Final && prior.Revision.IsZero() && !final {
+			// A snapshot omission or a legacy deletion has no origin revision.
+			// Never infer a new lower bound from an older relay.
+			mark.Revision = time.Time{}
+		}
+		if prior != nil && prior.Final {
+			mark = *prior
+		}
+		// Record first. A failed cleanup can then be retried without a stale
+		// upsert slipping into the gap, including after a process restart.
+		if err := s.events.SetMirrorEventAbsence(ctx, spaceID, eventID, &mark); err != nil {
+			return err
+		}
+		if err := s.events.HideMirrorEvent(ctx, spaceID, eventID); err != nil {
+			return err
+		}
+		terminal = mark.Final
+		if was != nil {
+			s.releaseEventCover(ctx, spaceID, was.Cover, true)
+			s.publishEvent(ctx, "SPACE_EVENT_DELETE", was)
+		}
+		return nil
+	})
+	if err != nil || !terminal {
 		return err
 	}
-	return s.dropEvent(ctx, e)
+	// A terminal id can never reappear. The potentially large RSVP sweep
+	// need not fit in the short write lease; retries finish partial cleanup.
+	return s.events.DeleteEventAnswers(ctx, spaceID, eventID)
 }
 
 // ---- time passing ------------------------------------------------------------------------------
