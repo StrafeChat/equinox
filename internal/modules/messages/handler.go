@@ -398,6 +398,9 @@ func (h *Handler) Edit(c fiber.Ctx) error {
 		if err == ErrForbidden {
 			return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "cannot edit this message"})
 		}
+		if errors.Is(err, errEditRaced) {
+			return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error()})
+		}
 		if err == ErrInvalidInput {
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "plaintext required when E2EE is off; ciphertext required when E2EE is on"})
 		}
@@ -406,7 +409,7 @@ func (h *Handler) Edit(c fiber.Ctx) error {
 		}
 		if errors.Is(err, ErrInvalidEmbed) || errors.Is(err, ErrEmbedsForBots) || errors.Is(err, ErrBotEncrypted) || errors.Is(err, ErrEmbedForbidden) ||
 			errors.Is(err, ErrInvalidComponent) || errors.Is(err, ErrComponentsForBots) ||
-			errors.Is(err, ErrAutomod) {
+			errors.Is(err, ErrAutomod) || errors.Is(err, ErrTooManyMentions) {
 			status, body, _ := HTTPError(err)
 			return c.Status(status).JSON(body)
 		}

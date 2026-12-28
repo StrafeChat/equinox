@@ -410,7 +410,7 @@ func (f embedMessages) Create(ctx context.Context, m *Message) error {
 	return f.Insert(ctx, m)
 }
 
-func (f embedMessages) Update(_ context.Context, _, msgID int64, ciphertext, plaintext string, embeds, components *string) (*Message, error) {
+func (f embedMessages) Update(_ context.Context, _, msgID int64, ciphertext, plaintext string, embeds, components *string, mentions *MentionWrite) (*Message, error) {
 	m := f.stored[msgID]
 	if m == nil {
 		return nil, nil
@@ -424,6 +424,9 @@ func (f embedMessages) Update(_ context.Context, _, msgID int64, ciphertext, pla
 	}
 	if embeds != nil {
 		cp.EmbedsJSON = *embeds
+	}
+	if mentions != nil {
+		cp.setMentioned(mentions.To)
 	}
 	f.stored[msgID] = &cp
 	return &cp, nil
@@ -585,11 +588,16 @@ func TestAutomodReadsEdits(t *testing.T) {
 	if got := w.repo.stored[m.ID]; got.Plaintext != "hi" || got.Embeds()[0].Title != "clean" {
 		t.Fatalf("a refused edit was stored: %+v", got)
 	}
-	// The same text again and again, mentioning more than the cap: an edit sends nothing.
+	// The same text again and again: an edit sends nothing.
 	for i := 0; i < repeatThreshold+1; i++ {
-		if err := edit(&EditMessageInput{Plaintext: "the very same text once more, <@2> <@3>"}); err != nil {
+		if err := edit(&EditMessageInput{Plaintext: "the very same text once more, <@2>"}); err != nil {
 			t.Fatalf("edit %d: %v", i, err)
 		}
+	}
+	// Naming more people than the cap moves their badges, so an edit is held to it.
+	var aerr *AutomodError
+	if err := edit(&EditMessageInput{Plaintext: "<@2> <@3>"}); !errors.As(err, &aerr) || aerr.Rule != AutomodRuleMentions {
+		t.Errorf("past the mention cap: %v", err)
 	}
 	// A moderator (no policy applies) is not held to it.
 	w.policy.policy = nil
@@ -772,10 +780,10 @@ func TestRelayedEmbeds(t *testing.T) {
 
 	w = newEmbedWorld()
 	w.repo.stored[901] = relayed(Embed{Title: "t"})
-	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "", &[]Embed{}, nil); err != nil || w.repo.stored[901].EmbedsJSON != "" {
+	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "", &[]Embed{}, nil, nil); err != nil || w.repo.stored[901].EmbedsJSON != "" {
 		t.Fatalf("a relayed clear: %v, %q", err, w.repo.stored[901].EmbedsJSON)
 	}
-	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "edited", nil, nil); err != nil || w.repo.stored[901].Plaintext != "edited" {
+	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "edited", nil, nil, nil); err != nil || w.repo.stored[901].Plaintext != "edited" {
 		t.Fatalf("a relayed text edit: %v", err)
 	}
 }

@@ -38,8 +38,9 @@ type Repository interface {
 	// ListAfter returns up to limit non-deleted messages immediately after afterID, oldest-first.
 	ListAfter(ctx context.Context, roomID, afterID int64, limit int) ([]Message, error)
 	// Update writes an edit: the body column the room uses, and the embeds' stored JSON
-	// and the components' unless nil (kept as they are).
-	Update(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds, components *string) (*Message, error)
+	// and the components' unless nil (kept as they are). mentions, unless nil, writes who the
+	// message mentions with them, or fails with errEditRaced (edit_mentions.go).
+	Update(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds, components *string, mentions *MentionWrite) (*Message, error)
 	// ReplaceEmbeds rewrites the stored embeds only while they are still from, and is not an
 	// edit (updated_at stays): the sizes the image proxy learned, written in the background.
 	ReplaceEmbeds(ctx context.Context, roomID, msgID int64, from, to string) (bool, error)
@@ -278,8 +279,13 @@ func (r *repo) window(ctx context.Context, roomID, lo, hi int64, most int) ([]Me
 // wins this condition may roll back mentions, thread counts and other effects.
 // Requiring a sender also prevents an update from creating an absent row.
 func (r *repo) updateLive(ctx context.Context, cols []string, values ...any) (bool, error) {
+	return r.updateLiveIf(ctx, cols, "", values...)
+}
+
+// updateLiveIf is updateLive with more conditions, whose values follow the row's key.
+func (r *repo) updateLiveIf(ctx context.Context, cols []string, conditions string, values ...any) (bool, error) {
 	stmt, _ := messagesTable.Update(cols...)
-	return r.session.Session.Query(stmt+" IF deleted_at = null AND sender_id != null", values...).WithContext(ctx).MapScanCAS(map[string]any{})
+	return r.session.Session.Query(stmt+" IF deleted_at = null AND sender_id != null"+conditions, values...).WithContext(ctx).MapScanCAS(map[string]any{})
 }
 
 // Update writes exactly one of ciphertext/plaintext (the other passed as ""), matching
@@ -287,7 +293,7 @@ func (r *repo) updateLive(ctx context.Context, cols []string, values ...any) (bo
 // regardless of the room's setting, so editing was effectively broken for plaintext rooms.
 // embeds and components, when not nil, are their new stored JSON ("" clears them); an edit of
 // those alone passes both bodies empty and leaves the text as it is.
-func (r *repo) Update(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds, components *string) (*Message, error) {
+func (r *repo) Update(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds, components *string, mentions *MentionWrite) (*Message, error) {
 	m, err := r.GetByID(ctx, roomID, msgID)
 	if err != nil || m == nil {
 		return m, err
@@ -310,15 +316,45 @@ func (r *repo) Update(ctx context.Context, roomID, msgID int64, ciphertext, plai
 	if components != nil {
 		cols, values = append(cols, "components"), append(values, *components)
 	}
+	conditions, expected := "", []interface{}(nil)
+	if mentions != nil {
+		from := mentions.From
+		if !m.UpdatedAt.Equal(from.UpdatedAt) || m.Flags != from.Flags {
+			return nil, errEditRaced
+		}
+		if !now.Truncate(time.Millisecond).After(from.UpdatedAt) {
+			now = from.UpdatedAt.Add(time.Millisecond) // every edit is told apart by its time
+		}
+		conditions, expected = " AND updated_at = ?", []interface{}{timeOrNull(from.UpdatedAt)}
+		flags := m.Flags
+		m.setMentioned(mentions.To)
+		cols = append(cols, "mentions", "mention_roles", "mention_everyone")
+		values = append(values, m.Mentions, m.MentionRoles, m.MentionEveryone)
+		if m.Flags != flags {
+			cols, values = append(cols, "flags"), append(values, m.Flags)
+			conditions, expected = conditions+" AND flags = ?", append(expected, flags)
+		}
+	}
 	cols = append(cols, "updated_at")
 	values = append(values, now)
 	if r.gatewayRecovery {
 		cols = append(cols, "gateway_dirty")
 		values = append(values, gatewayWriteRevision(ctx))
 	}
-	values = append(values, roomID, msgID)
-	if applied, err := r.updateLive(ctx, cols, values...); err != nil || !applied {
+	values = append(append(values, roomID, msgID), expected...)
+	applied, err := r.updateLiveIf(ctx, cols, conditions, values...)
+	if last := len(values) - 1; err == nil && !applied && len(expected) == 2 && values[last] == 0 {
+		values[last] = nil // a message from before flags has none, which reads as 0
+		applied, err = r.updateLiveIf(ctx, cols, conditions, values...)
+	}
+	if err != nil {
 		return nil, err
+	}
+	if !applied {
+		if mentions != nil {
+			return nil, errEditRaced // or deleted, which reading it again tells
+		}
+		return nil, nil
 	}
 	if r.gatewayRecovery {
 		regionalMutationBarrier("edit", roomID, msgID)
@@ -415,4 +451,11 @@ func (r *repo) UpdateWebhookMessage(ctx context.Context, m *Message) error {
 		return ErrMessageNotFound
 	}
 	return err
+}
+
+func timeOrNull(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t
 }

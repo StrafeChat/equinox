@@ -24,10 +24,22 @@ import (
 // embedStore is memMessages with edits applied, as the real repository applies them.
 type embedStore struct{ *memMessages }
 
-func (s embedStore) Update(_ context.Context, _, msgID int64, ciphertext, plaintext string, embeds, components *string) (*messages.Message, error) {
+func (s embedStore) GetByID(_ context.Context, _, msgID int64) (*messages.Message, error) {
 	m := s.stored[msgID]
 	if m == nil {
 		return nil, nil
+	}
+	cp := *m
+	return &cp, nil
+}
+
+func (s embedStore) Update(_ context.Context, _, msgID int64, ciphertext, plaintext string, embeds, components *string, mentions *messages.MentionWrite) (*messages.Message, error) {
+	m := s.stored[msgID]
+	if m == nil {
+		return nil, nil
+	}
+	if mentions != nil {
+		m.Mentions, m.MentionRoles, m.MentionEveryone = mentions.To.Users, mentions.To.Roles, mentions.To.Everyone
 	}
 	switch {
 	case plaintext != "":

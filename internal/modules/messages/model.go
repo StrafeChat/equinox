@@ -257,6 +257,13 @@ type EditMessageInput struct {
 	Embeds EmbedList `json:"embeds,omitzero"`
 	// Components, by the same rule.
 	Components ComponentList `json:"components,omitzero"`
+	// Who the new text mentions, as in CreateMessageInput: read only for an end-to-end encrypted
+	// message, whose text the server cannot. Without Mentions (an older client) they stay as
+	// they are; [] says there are none.
+	Mentions        *[]string `json:"mentions,omitempty"`
+	MentionRoles    []string  `json:"mention_roles,omitempty"`
+	MentionEveryone bool      `json:"mention_everyone,omitempty"`
+	MentionHere     bool      `json:"mention_here,omitempty"`
 }
 
 // Pin is one row of room_pins: a room's pinned messages, newest pin first.

@@ -740,10 +740,14 @@ func TestDeletingAMessageNeverStoredHereWritesNothing(t *testing.T) {
 
 type countingHooks struct {
 	created, deleted int
+	named            []int64
 }
 
 func (h *countingHooks) OnThreadMessage(context.Context, *rooms.Room, int64, []int64) { h.created++ }
-func (h *countingHooks) OnThreadMessageDeleted(context.Context, *rooms.Room)          { h.deleted++ }
+func (h *countingHooks) OnThreadMentions(_ context.Context, _ *rooms.Room, _ int64, users []int64) {
+	h.named = append(h.named, users...)
+}
+func (h *countingHooks) OnThreadMessageDeleted(context.Context, *rooms.Room) { h.deleted++ }
 
 // The engine's messages service has the thread hooks too, now the origin needs them. A mirror's
 // copy of a message never counted it in, so its delete must not count it out.
@@ -992,7 +996,7 @@ func TestFederatedRoomBody(t *testing.T) {
 			}
 			before := &Message{ID: 901, SenderID: carol}
 			w.repo.stored[901] = before
-			if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, tc.cipher, tc.plain, nil, nil); !errors.Is(err, ErrInvalidInput) || w.repo.stored[901] != before {
+			if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, tc.cipher, tc.plain, nil, nil, nil); !errors.Is(err, ErrInvalidInput) || w.repo.stored[901] != before {
 				t.Errorf("edit: %v", err)
 			}
 		})
@@ -1041,7 +1045,7 @@ func TestEncryptedRelayKeepsAuthorizedMentionsAndEdits(t *testing.T) {
 	if err := w.svc.CreateFederated(ctx, mirrorRoom, []int64{alice, bob, carol}, m); err != nil || !w.repo.stored[901].MentionEveryone || len(w.rooms.incremented) != 2 {
 		t.Fatalf("create: %v, notified %v", err, w.rooms.incremented)
 	}
-	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "updated", "", nil, nil); err != nil || w.repo.stored[901].Ciphertext != "updated" {
+	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "updated", "", nil, nil, nil); err != nil || w.repo.stored[901].Ciphertext != "updated" {
 		t.Fatalf("edit: %v", err)
 	}
 }

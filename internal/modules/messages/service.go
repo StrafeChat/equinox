@@ -208,6 +208,8 @@ type SpaceChannelAuth interface {
 // routes; nil when threads are not wired (tests).
 type ThreadHooks interface {
 	OnThreadMessage(ctx context.Context, room *rooms.Room, senderID int64, mentioned []int64)
+	// OnThreadMentions: an edit named people who were not named before.
+	OnThreadMentions(ctx context.Context, room *rooms.Room, senderID int64, mentioned []int64)
 	OnThreadMessageDeleted(ctx context.Context, room *rooms.Room)
 }
 
@@ -437,8 +439,9 @@ func (s *Service) CreateFederated(ctx context.Context, roomID int64, participant
 
 // EditFederated applies an edit relayed by another instance. embeds, when not nil, replaces
 // the message's embeds (empty clears them), held to the rules a relayed create is
-// (relayedEmbeds); nil leaves them as they are. components likewise.
-func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds *[]Embed, components *[]Component) (*Message, error) {
+// (relayedEmbeds); nil leaves them as they are. components likewise. mentions, when not nil,
+// is who the message mentions now; an instance from before it leaves that out.
+func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, ciphertext, plaintext string, embeds *[]Embed, components *[]Component, mentions *Mentioned) (*Message, error) {
 	if ciphertext == "" && plaintext == "" && embeds == nil && components == nil {
 		return nil, ErrInvalidInput
 	}
@@ -480,7 +483,26 @@ func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, cipher
 		}
 		storedComponents = &m.ComponentsJSON
 	}
-	updated, err := s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored, storedComponents)
+	var was *Message
+	var updated *Message
+	for attempt := 1; ; attempt++ {
+		var write *MentionWrite
+		if mentions != nil {
+			if was, err = s.repo.GetByID(ctx, roomID, msgID); err != nil {
+				return nil, err
+			}
+			if was == nil {
+				return nil, ErrMessageNotFound
+			}
+			to := *mentions
+			to.Users = to.Users[:min(len(to.Users), MaxMentionsPerMessage)]
+			write = &MentionWrite{From: was, To: s.allowedMentions(ctx, room, was, to)}
+		}
+		updated, err = s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored, storedComponents, write)
+		if !errors.Is(err, errEditRaced) || attempt == editAttempts {
+			break
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -491,7 +513,14 @@ func (s *Service) EditFederated(ctx context.Context, roomID, msgID int64, cipher
 		s.warmEmbeds(updated)
 	}
 	if s.redis != nil && s.cfg != nil {
-		s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, updated))
+		s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageUpdatePayload(ctx, updated))
+	}
+	if was != nil {
+		var participants []int64
+		if room.SpaceID == nil {
+			participants, _ = s.rooms.GetParticipants(ctx, roomID)
+		}
+		s.reconcileMentions(ctx, room, participants, was, updated, true)
 	}
 	return updated, nil
 }
@@ -1470,6 +1499,9 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	if err := validateContent(in.Plaintext, in.Ciphertext); err != nil {
 		return nil, err
 	}
+	if (in.Mentions != nil && len(*in.Mentions) > MaxMentionsPerMessage) || len(in.MentionRoles) > MaxMentionsPerMessage {
+		return nil, ErrTooManyMentions
+	}
 	// Only a bot puts embeds on a message, and in a space room only with Embed Links; taking
 	// them off (null or []) needs neither.
 	hasEmbeds := len(in.Embeds.List) > 0
@@ -1562,6 +1594,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 	// message was effectively broken in any plaintext (non-E2EE) room.
 	var ciphertext, plaintext string
 	var stored, storedComponents *string
+	policy := s.sendPolicy(ctx, userID, roomID, room)
 	if clear && !s.ClearEdit(ctx, room, msg) {
 		return nil, ErrBotEncrypted
 	}
@@ -1583,13 +1616,13 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 			components = msg.Components()
 		}
 		// What the message will say is held to the space automod's content rules, as a send
-		// is, or an edit would carry an invite link past them. The rules that count sends
-		// (repeated messages, the mention cap) are a send's alone: an edit notifies nobody.
+		// is, or an edit would carry an invite link past them. Repeating oneself is a rule for
+		// sends alone; the limit on mentions is held to below.
 		text := plaintext
 		if text == "" {
 			text = msg.Plaintext
 		}
-		if err := s.enforceAutomodContent(ctx, room, s.sendPolicy(ctx, userID, roomID, room), withComponentsText(withEmbedsText(text, embeds), components)); err != nil {
+		if err := s.enforceAutomodContent(ctx, room, policy, withComponentsText(withEmbedsText(text, embeds), components)); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1605,7 +1638,34 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 		return nil, ErrInvalidInput
 	}
 	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
-	updated, err := s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored, storedComponents)
+	var updated *Message
+	for attempt := 1; ; attempt++ {
+		// Who the new text mentions: read from it, or in an encrypted room said by the client.
+		// An edit of the embeds alone, or one that says nothing about it, changes nobody.
+		var to *Mentioned
+		if clear && plaintext != "" {
+			q := s.editedMentions(ctx, msg, plaintext)
+			to = &q
+		} else if !clear {
+			to = in.DeclaredMentions()
+		}
+		var write *MentionWrite
+		if to != nil {
+			if err := s.enforceAutomodEditedMentions(ctx, policy, msg, *to); err != nil {
+				return nil, err
+			}
+			write = &MentionWrite{From: msg, To: s.allowedMentions(ctx, room, msg, *to)}
+		}
+		updated, err = s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored, storedComponents, write)
+		if !errors.Is(err, errEditRaced) || attempt == editAttempts {
+			break
+		}
+		if msg, err = s.repo.GetByID(ctx, roomID, msgID); err != nil {
+			return nil, err
+		} else if msg == nil || (msg.DeletedAt != nil && !msg.DeletedAt.IsZero()) {
+			return nil, ErrMessageNotFound
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1616,8 +1676,9 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 		s.warmEmbeds(updated)
 	}
 	if s.redis != nil && s.cfg != nil {
-		gatewayReceipt.complete(ctx, roomID, msgID, s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, updated)))
+		gatewayReceipt.complete(ctx, roomID, msgID, s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageUpdatePayload(ctx, updated)))
 	}
+	s.reconcileMentions(ctx, room, participants, msg, updated, false)
 	if s.federator != nil {
 		s.federator.AfterMessageEdited(ctx, roomID, participants, updated)
 	}
@@ -1751,22 +1812,24 @@ func lastMessageParticipants(room *rooms.Room, participants []int64) []int64 {
 
 var (
 	rollbackPoolOnce sync.Once
-	rollbackPoolCh   chan func()
+	rollbackPoolCh   [4]chan func()
 )
 
-func enqueueRollback(fn func()) {
+// enqueueRollback runs fn in the background. Jobs for one message share a worker, so an edit's
+// badges are settled before those of the delete that follows it.
+func enqueueRollback(msgID int64, fn func()) {
 	rollbackPoolOnce.Do(func() {
-		rollbackPoolCh = make(chan func(), 256)
-		for range 4 {
+		for i := range rollbackPoolCh {
+			rollbackPoolCh[i] = make(chan func(), 64)
 			safego.Go("messages-rollback", func() {
-				for job := range rollbackPoolCh {
+				for job := range rollbackPoolCh[i] {
 					safego.Run("messages-rollback", job)
 				}
 			})
 		}
 	})
 	select {
-	case rollbackPoolCh <- fn:
+	case rollbackPoolCh[uint64(msgID)%uint64(len(rollbackPoolCh))] <- fn:
 	default:
 		fn()
 	}
@@ -1776,18 +1839,9 @@ func (s *Service) rollbackDeletedMentions(ctx context.Context, room *rooms.Room,
 	if msg == nil {
 		return
 	}
-	if len(fanout) > 20 && room != nil {
-		roomCopy := *room
-		msgCopy := *msg
-		fanoutCopy := append([]int64(nil), fanout...)
-		enqueueRollback(func() {
-			bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			s.rollbackDeletedMentionsSync(bgCtx, &roomCopy, fanoutCopy, &msgCopy)
-		})
-		return
-	}
-	s.rollbackDeletedMentionsSync(ctx, room, fanout, msg)
+	s.badgeWork(ctx, msg.ID, len(fanout), func(ctx context.Context) {
+		s.rollbackDeletedMentionsSync(ctx, room, fanout, msg)
+	})
 }
 
 func (s *Service) rollbackDeletedMentionsSync(ctx context.Context, room *rooms.Room, fanout []int64, msg *Message) {
@@ -1799,7 +1853,12 @@ func (s *Service) rollbackDeletedMentionsSync(ctx context.Context, room *rooms.R
 		notifyUserIDs = append(append([]int64{}, msg.Mentions...), fromRoles...)
 	}
 	everyone := msg.MentionEveryone && (!msg.MentionsHere() || s.hereRemembered(ctx, msg.ID))
-	notify := s.withoutUncounted(ctx, msg.ID, resolveMentionNotifySet(msg.SenderID, fanout, notifyUserIDs, everyone))
+	s.takeBackMentions(ctx, room, msg.ID, s.withoutUncounted(ctx, msg.ID, resolveMentionNotifySet(msg.SenderID, fanout, notifyUserIDs, everyone)))
+}
+
+// takeBackMentions lowers the badge of everyone in notify who still has msgID's mention
+// outstanding, and tells them.
+func (s *Service) takeBackMentions(ctx context.Context, room *rooms.Room, msgID int64, notify []int64) {
 	if len(notify) == 0 {
 		return
 	}
@@ -1818,7 +1877,7 @@ func (s *Service) rollbackDeletedMentionsSync(ctx context.Context, room *rooms.R
 		if row != nil {
 			// A positive display count may belong entirely to newer messages.
 			// Deleting a mention already behind the read cursor must not consume it.
-			if row.LastReadMessageID != nil && msg.ID <= *row.LastReadMessageID {
+			if row.LastReadMessageID != nil && msgID <= *row.LastReadMessageID {
 				continue
 			}
 			if row.MentionCountBaseline != nil {

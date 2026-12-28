@@ -416,7 +416,7 @@ type WebhookEdit struct {
 }
 
 // EditWebhookMessage edits a message the webhook posted. The mentions are parsed again from
-// the new text and gated as a send's are; an edit notifies nobody (as a member's never does).
+// the new text and gated as a send's are; badges follow, and nobody gets a notification.
 func (s *Service) EditWebhookMessage(ctx context.Context, in *WebhookEdit) (*Message, error) {
 	room, m, err := s.webhookMessage(ctx, in.WebhookID, in.RoomID, in.MessageID)
 	if err != nil {
@@ -480,8 +480,9 @@ func (s *Service) EditWebhookMessage(ctx context.Context, in *WebhookEdit) (*Mes
 		s.warmEmbeds(&updated)
 	}
 	if s.redis != nil && s.cfg != nil {
-		s.publishRoom(ctx, room, room.ID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, &updated))
+		s.publishRoom(ctx, room, room.ID, "MESSAGE_UPDATE", s.messageUpdatePayload(ctx, &updated))
 	}
+	s.reconcileMentions(ctx, room, nil, m, &updated, false)
 	if s.federator != nil {
 		s.federator.AfterMessageEdited(ctx, room.ID, nil, &updated)
 	}

@@ -353,6 +353,9 @@ type threadHookSpy struct {
 func (h *threadHookSpy) OnThreadMessage(ctx context.Context, _ *rooms.Room, _ int64, _ []int64) {
 	h.excluded = append(h.excluded, excludedPeer(ctx))
 }
+func (h *threadHookSpy) OnThreadMentions(ctx context.Context, _ *rooms.Room, _ int64, _ []int64) {
+	h.excluded = append(h.excluded, excludedPeer(ctx))
+}
 func (h *threadHookSpy) OnThreadMessageDeleted(context.Context, *rooms.Room) { h.deleted++ }
 
 // The hook's own relay, an unarchive, is what the reply to the writer's mirror does not say.
@@ -461,7 +464,7 @@ func (m *memMessages) SoftDelete(_ context.Context, _, msgID int64) (bool, error
 	return true, nil
 }
 
-func (m *memMessages) Update(_ context.Context, _, msgID int64, _, _ string, embeds, _ *string) (*messages.Message, error) {
+func (m *memMessages) Update(_ context.Context, _, msgID int64, _, _ string, embeds, _ *string, _ *messages.MentionWrite) (*messages.Message, error) {
 	return m.stored[msgID], nil
 }
 

@@ -299,6 +299,12 @@ type SpaceMessageEditRequest struct {
 	Embeds     *[]messages.Embed     `json:"embeds,omitempty"`
 	Components *[]messages.Component `json:"components,omitempty"`
 	Emojis     []EmojiRef            `json:"emojis,omitempty"`
+	// Mentions (FIDs) and the rest are who the member's client says an end-to-end encrypted
+	// message mentions now; left out when it said nothing. A plain message's are in its text.
+	Mentions        *[]string `json:"mentions,omitempty"`
+	MentionRoles    []string  `json:"mention_roles,omitempty"`
+	MentionEveryone bool      `json:"mention_everyone,omitempty"`
+	MentionHere     bool      `json:"mention_here,omitempty"`
 }
 
 // SpaceMessageRequestRef: POST /spaces/messages/delete and /spaces/messages/get.
@@ -1447,6 +1453,11 @@ func (s *Service) EditRemote(ctx context.Context, origin string, room *rooms.Roo
 		components := append([]messages.Component{}, in.Components.List...)
 		req.Components = &components
 	}
+	if said := in.DeclaredMentions(); said != nil && in.Ciphertext != "" {
+		fids := s.mentionsToWire(ctx, said.Users)
+		req.Mentions, req.MentionRoles = &fids, formatIDs(said.Roles)
+		req.MentionEveryone, req.MentionHere = said.Everyone, said.Here
+	}
 	var reply MessageEvent
 	if _, err := s.client.Do(ctx, origin, http.MethodPatch, "/spaces/messages", req, &reply); err != nil {
 		return nil, messageOriginError(err, origin, "/spaces/messages")
@@ -1463,7 +1474,10 @@ func (s *Service) EditRemote(ctx context.Context, origin string, room *rooms.Roo
 		list := s.acceptEmbeds(ctx, room, clear, user, false, reply.Ciphertext, reply.Embeds)
 		embeds = &list
 	}
-	updated, err := s.msgSvc.EditFederated(ctx, room.ID, msgID, reply.Ciphertext, s.textFromWire(ctx, reply.Plaintext), embeds, components)
+	updated, err := s.msgSvc.EditFederated(ctx, room.ID, msgID, reply.Ciphertext, s.textFromWire(ctx, reply.Plaintext), embeds, components, &messages.Mentioned{
+		Users: s.mentionsFromWire(ctx, reply.Mentions), Roles: roleIDsFromWire(reply.MentionRoles),
+		Everyone: reply.MentionEveryone, Here: reply.Flags&messages.FlagMentionHere != 0,
+	})
 	if errors.Is(err, messages.ErrMessageNotFound) {
 		// Edited something this instance never stored (pre-join history): hand back the
 		// origin's copy as-is.
@@ -1977,6 +1991,11 @@ func (h *Handler) SpaceMessageEdit(c fiber.Ctx) error {
 	}
 	if body.Components != nil {
 		in.Components = messages.ComponentList{Set: true, List: *body.Components}
+	}
+	if body.Mentions != nil {
+		users := formatIDs(h.svc.mentionsFromWire(ctx, *body.Mentions))
+		in.Mentions, in.MentionRoles = &users, body.MentionRoles
+		in.MentionEveryone, in.MentionHere = body.MentionEveryone, body.MentionHere
 	}
 	updated, err := h.svc.msgSvc.Edit(ctx, actor.ID, sc.room.ID, msgID, in)
 	if err != nil {

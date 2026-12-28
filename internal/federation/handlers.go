@@ -463,22 +463,8 @@ func (s *Service) readMessage(ctx context.Context, from string, sc *roomScope, e
 			msg.ReplyToID = &rid
 		}
 	}
-	for _, fid := range ev.Mentions {
-		if len(msg.Mentions) >= messages.MaxMentionsPerMessage {
-			break
-		}
-		if uid, err := s.ResolveLocalID(ctx, fid); err == nil {
-			msg.Mentions = append(msg.Mentions, uid)
-		}
-	}
-	for _, raw := range ev.MentionRoles {
-		if len(msg.MentionRoles) >= messages.MaxMentionsPerMessage {
-			break
-		}
-		if rid, err := id.Parse(raw); err == nil {
-			msg.MentionRoles = append(msg.MentionRoles, rid)
-		}
-	}
+	msg.Mentions = s.mentionsFromWire(ctx, ev.Mentions)
+	msg.MentionRoles = roleIDsFromWire(ev.MentionRoles)
 	if sender != nil && ev.SystemType == "" && s.botBlocked(ctx, sender) {
 		// History keeps its place, so a page is as long as the origin said; what it says does not
 		// come in. News of it is refused by the callers.
@@ -924,7 +910,14 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 		components = &list
 	}
 	if body.Ciphertext != "" || body.Plaintext != "" || embeds != nil || components != nil {
-		if _, err := h.svc.msgSvc.EditFederated(c.Context(), sc.room.ID, msgID, body.Ciphertext, h.svc.textFromWire(c.Context(), body.Plaintext), embeds, components); err != nil {
+		var mentions *messages.Mentioned
+		if body.Mentions != nil {
+			mentions = &messages.Mentioned{
+				Users: h.svc.mentionsFromWire(c.Context(), *body.Mentions), Roles: roleIDsFromWire(body.MentionRoles),
+				Everyone: body.MentionEveryone, Here: body.Flags != nil && *body.Flags&messages.FlagMentionHere != 0,
+			}
+		}
+		if _, err := h.svc.msgSvc.EditFederated(c.Context(), sc.room.ID, msgID, body.Ciphertext, h.svc.textFromWire(c.Context(), body.Plaintext), embeds, components, mentions); err != nil {
 			return fail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
 		}
 	}

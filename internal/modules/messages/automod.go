@@ -144,14 +144,8 @@ func (s *Service) enforceAutomod(ctx context.Context, userID int64, room *rooms.
 	if p == nil || p.AutomodFlags == 0 {
 		return nil
 	}
-	if p.AutomodFlags&spaces.AutomodMassMentions != 0 {
-		limit := p.AutomodMentionLimit
-		if limit <= 0 {
-			limit = spaces.DefaultAutomodMentionLimit
-		}
-		if distinctCount(mentionUserIDs)+distinctCount(mentionRoleIDs) > limit {
-			return &AutomodError{Rule: AutomodRuleMentions}
-		}
+	if err := enforceMentionLimit(p, mentionUserIDs, mentionRoleIDs); err != nil {
+		return err
 	}
 	if !e2eeOff || plaintext == "" {
 		return nil
@@ -161,6 +155,21 @@ func (s *Service) enforceAutomod(ctx context.Context, userID int64, room *rooms.
 	}
 	if p.AutomodFlags&spaces.AutomodRepeatedMessages != 0 && s.repeatedMessage(ctx, userID, *room.SpaceID, plaintext) {
 		return &AutomodError{Rule: AutomodRuleRepeated}
+	}
+	return nil
+}
+
+// enforceMentionLimit is the rule on how many people and roles one message may name.
+func enforceMentionLimit(p *spaces.SendPolicy, userIDs, roleIDs []int64) error {
+	if p == nil || p.AutomodFlags&spaces.AutomodMassMentions == 0 {
+		return nil
+	}
+	limit := p.AutomodMentionLimit
+	if limit <= 0 {
+		limit = spaces.DefaultAutomodMentionLimit
+	}
+	if distinctCount(userIDs)+distinctCount(roleIDs) > limit {
+		return &AutomodError{Rule: AutomodRuleMentions}
 	}
 	return nil
 }

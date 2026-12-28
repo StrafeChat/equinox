@@ -14,18 +14,23 @@ import (
 // editableMessages is fakeMessages that can also edit what it stored.
 type editableMessages struct{ *fakeMessages }
 
-func (f editableMessages) Update(_ context.Context, _, msgID int64, _, plaintext string, embeds, components *string) (*Message, error) {
+func (f editableMessages) Update(_ context.Context, _, msgID int64, _, plaintext string, embeds, components *string, mentions *MentionWrite) (*Message, error) {
 	m := f.stored[msgID]
 	if m == nil {
 		return nil, nil
 	}
+	cp := *m
 	if plaintext != "" {
-		m.Plaintext = plaintext
+		cp.Plaintext = plaintext
 	}
 	if embeds != nil {
-		m.EmbedsJSON = *embeds
+		cp.EmbedsJSON = *embeds
 	}
-	return m, nil
+	if mentions != nil {
+		cp.setMentioned(mentions.To)
+	}
+	f.stored[msgID] = &cp
+	return &cp, nil
 }
 
 // unreadableRooms is fakeRooms whose room read fails.
@@ -86,7 +91,7 @@ func TestMessageEventsNameTheirSpaceAndRoom(t *testing.T) {
 			if err := w.svc.CreateFederated(ctx, mirrorRoom, []int64{alice, bob, carol}, m); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "hi again", nil, nil); err != nil {
+			if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "hi again", nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := w.svc.DeleteFederated(ctx, mirrorRoom, 901); err != nil {
@@ -152,7 +157,7 @@ func TestFederatedWriteNeedsRoomPolicy(t *testing.T) {
 	}
 	before := &Message{ID: 901, RoomID: mirrorRoom, SenderID: carol, Ciphertext: "sealed"}
 	w.repo.stored[901] = before
-	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "plain", nil, nil); err == nil || w.repo.stored[901] != before || len(published.Published()) != 0 {
+	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "plain", nil, nil, nil); err == nil || w.repo.stored[901] != before || len(published.Published()) != 0 {
 		t.Fatalf("edit without room policy: %v, events %+v", err, published.Published())
 	}
 }

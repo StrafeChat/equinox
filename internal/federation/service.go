@@ -199,6 +199,11 @@ func (h peerThreadHooks) OnThreadMessage(ctx context.Context, room *rooms.Room, 
 	h.ThreadHooks.OnThreadMessage(withoutExcludedPeer(ctx), room, senderID, mentioned)
 }
 
+// OnThreadMentions: likewise, the reply to an edit says nothing about who joined.
+func (h peerThreadHooks) OnThreadMentions(ctx context.Context, room *rooms.Room, senderID int64, mentioned []int64) {
+	h.ThreadHooks.OnThreadMentions(withoutExcludedPeer(ctx), room, senderID, mentioned)
+}
+
 // infoProvider is the read-only slice of the engine (room / space → global identity)
 // for processes that never relay anything, like the gateway's READY builder.
 type infoProvider struct {
@@ -1085,18 +1090,8 @@ func (s *Service) messageEvent(ctx context.Context, ref RoomRef, m *messages.Mes
 		r := s.messageRef(ctx, m.RoomID, *m.ReplyToID)
 		ev.ReplyTo = &r
 	}
-	if len(m.Mentions) > 0 {
-		if users, err := s.users.GetByIDs(ctx, m.Mentions); err == nil {
-			for _, u := range users {
-				if u != nil {
-					ev.Mentions = append(ev.Mentions, s.FIDOf(u))
-				}
-			}
-		}
-	}
-	for _, rid := range m.MentionRoles {
-		ev.MentionRoles = append(ev.MentionRoles, id.Format(rid))
-	}
+	ev.Mentions = s.mentionsToWire(ctx, m.Mentions)
+	ev.MentionRoles = formatIDs(m.MentionRoles)
 	if m.PinnedBy != 0 {
 		if u, _ := s.users.GetByID(ctx, m.PinnedBy); u != nil {
 			ev.PinnedBy = s.FIDOf(u)
@@ -1125,6 +1120,59 @@ func (s *Service) AfterMessageCreated(ctx context.Context, roomID int64, partici
 	s.fanOut(ctx, targets, http.MethodPost, "/rooms/messages", s.messageEvent(ctx, ref, m, nil))
 }
 
+// mentionsToWire names mentioned users by FID; never nil, which an edit takes as "not said".
+func (s *Service) mentionsToWire(ctx context.Context, ids []int64) []string {
+	out := []string{}
+	if len(ids) == 0 {
+		return out
+	}
+	users, err := s.users.GetByIDs(ctx, ids)
+	if err != nil {
+		return out
+	}
+	for _, u := range users {
+		if u != nil {
+			out = append(out, s.FIDOf(u))
+		}
+	}
+	return out
+}
+
+// mentionsFromWire is mentionsToWire read back, as far as a message may name people.
+func (s *Service) mentionsFromWire(ctx context.Context, fids []string) []int64 {
+	var out []int64
+	for _, fid := range fids {
+		if len(out) >= messages.MaxMentionsPerMessage {
+			break
+		}
+		if uid, err := s.ResolveLocalID(ctx, fid); err == nil {
+			out = append(out, uid)
+		}
+	}
+	return out
+}
+
+func formatIDs(ids []int64) []string {
+	var out []string
+	for _, rid := range ids {
+		out = append(out, id.Format(rid))
+	}
+	return out
+}
+
+func roleIDsFromWire(raw []string) []int64 {
+	var out []int64
+	for _, v := range raw {
+		if len(out) >= messages.MaxMentionsPerMessage {
+			break
+		}
+		if rid, err := id.Parse(v); err == nil {
+			out = append(out, rid)
+		}
+	}
+	return out
+}
+
 func (s *Service) AfterMessageEdited(ctx context.Context, roomID int64, participants []int64, m *messages.Message) {
 	targets, _ := s.relayTargets(ctx, roomID, participants)
 	if len(targets) == 0 {
@@ -1136,6 +1184,8 @@ func (s *Service) AfterMessageEdited(ctx context.Context, roomID int64, particip
 	}
 	flags := messages.CleanFlags(m.Flags)
 	body := MessageEdit{Room: ref, Message: s.messageRef(ctx, roomID, m.ID), Ciphertext: m.Ciphertext, Plaintext: s.textToWire(ctx, m.Plaintext), Flags: &flags}
+	mentions := s.mentionsToWire(ctx, m.Mentions)
+	body.Mentions, body.MentionRoles, body.MentionEveryone = &mentions, formatIDs(m.MentionRoles), m.MentionEveryone
 	var embeds []messages.Embed
 	if m.Ciphertext == "" {
 		// The whole new list, [] when there is none, so a peer drops what its copy had.

@@ -859,6 +859,29 @@ func (s *Service) OnThreadMessage(ctx context.Context, room *rooms.Room, senderI
 	if senderID != 0 {
 		join = append(join, senderID)
 	}
+	s.autoJoin(ctx, room, append(join, s.mentionedViewers(ctx, room, senderID, mentioned)...))
+	if unarchived {
+		if updated, err := s.loadThread(ctx, room.ID); err == nil {
+			if th, err := s.thread(ctx, senderID, updated); err == nil {
+				s.publishOpening(ctx, updated, "THREAD_UPDATE", s.threadJSON(th))
+			}
+		}
+		s.spaces.FedRoomChanged(ctx, *room.SpaceID, room.ID, false)
+	}
+}
+
+// OnThreadMentions runs after an edit named people the message did not name before: they join as
+// they would have by the message itself. Nothing else about the thread changes.
+func (s *Service) OnThreadMentions(ctx context.Context, room *rooms.Room, senderID int64, mentioned []int64) {
+	if room == nil || room.Type != rooms.TypeThread || room.SpaceID == nil || len(mentioned) == 0 {
+		return
+	}
+	s.autoJoin(ctx, room, s.mentionedViewers(ctx, room, senderID, mentioned))
+}
+
+// mentionedViewers is who of those a message mentions can see the thread.
+func (s *Service) mentionedViewers(ctx context.Context, room *rooms.Room, senderID int64, mentioned []int64) []int64 {
+	var out []int64
 	for i, uid := range mentioned {
 		if i >= MaxAutoJoinMentions {
 			break
@@ -867,19 +890,15 @@ func (s *Service) OnThreadMessage(ctx context.Context, room *rooms.Room, senderI
 			continue
 		}
 		if p, err := s.spaces.EffectiveChannelPermissions(ctx, uid, *room.SpaceID, room.ID); err == nil && permissions.Has(p, permissions.PermViewRoom) {
-			join = append(join, uid)
+			out = append(out, uid)
 		}
 	}
-	if err := s.addMembers(ctx, room, join); err != nil {
+	return out
+}
+
+func (s *Service) autoJoin(ctx context.Context, room *rooms.Room, userIDs []int64) {
+	if err := s.addMembers(ctx, room, userIDs); err != nil {
 		logger.Err("threads", err, map[string]any{"thread_id": room.ID, "step": "auto-join"})
-	}
-	if unarchived {
-		if updated, err := s.loadThread(ctx, room.ID); err == nil {
-			if th, err := s.thread(ctx, senderID, updated); err == nil {
-				s.publishOpening(ctx, updated, "THREAD_UPDATE", s.threadJSON(th))
-			}
-		}
-		s.spaces.FedRoomChanged(ctx, *room.SpaceID, room.ID, false)
 	}
 }
 

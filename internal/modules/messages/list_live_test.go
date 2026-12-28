@@ -2,6 +2,7 @@ package messages
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -270,5 +271,55 @@ func TestLiveSearchCountsDeletedRowsAndResumes(t *testing.T) {
 	got, floor, err = s.scanRoom(ctx, 7, &SearchOptions{}, "match", &floor, 10, 2)
 	if err != nil || len(got) != 1 || got[0].ID != 1 || floor != 0 {
 		t.Fatalf("last page %v floor %d: %v", ids(got), floor, err)
+	}
+}
+
+// An edit writes its mentions only over the message it read.
+func TestLiveEditWithMentions(t *testing.T) {
+	r, session := liveMessages(t)
+	ctx := context.Background()
+	if err := r.Create(ctx, &Message{RoomID: 7, ID: 1, SenderID: 1, Plaintext: "hi", Mentions: []int64{5}, Flags: FlagPublished}); err != nil {
+		t.Fatal(err)
+	}
+	from, _ := r.GetByID(ctx, 7, 1)
+	to := &MentionWrite{From: from, To: Mentioned{Users: []int64{3, 4}, Roles: []int64{9}, Everyone: true, Here: true}}
+	if m, err := r.Update(ctx, 7, 1, "", "one", nil, nil, to); err != nil || !m.MentionsHere() {
+		t.Fatalf("%+v, %v", m, err)
+	}
+	got, _ := r.GetByID(ctx, 7, 1)
+	if got.Plaintext != "one" || !got.mentioned().same(to.To) || got.Flags != FlagPublished|FlagMentionHere {
+		t.Fatalf("stored %+v", got)
+	}
+	if _, err := r.Update(ctx, 7, 1, "", "late", nil, nil, to); !errors.Is(err, errEditRaced) {
+		t.Errorf("an edit of what is gone: %v", err)
+	}
+	// Two at once from the same copy: one wins.
+	done := make(chan error, 2)
+	for i := range 2 {
+		go func() {
+			_, err := r.Update(ctx, 7, 1, "", fmt.Sprint("race ", i), nil, nil, &MentionWrite{From: got, To: Mentioned{Users: []int64{int64(i + 20)}}})
+			done <- err
+		}()
+	}
+	if a, b := <-done, <-done; (a == nil) == (b == nil) || !errors.Is(errors.Join(a, b), errEditRaced) {
+		t.Errorf("raced: %v, %v", a, b)
+	}
+	if got, _ = r.GetByID(ctx, 7, 1); len(got.Mentions) != 1 || got.Plaintext != fmt.Sprint("race ", got.Mentions[0]-20) || got.MentionEveryone || got.Flags != FlagPublished {
+		t.Errorf("stored %+v", got)
+	}
+	// A row from before flags has none at all.
+	if err := session.ExecStmt("DELETE flags FROM messages WHERE room_id = 7 AND id = 1"); err != nil {
+		t.Fatal(err)
+	}
+	from, _ = r.GetByID(ctx, 7, 1)
+	if m, err := r.Update(ctx, 7, 1, "", "@here", nil, nil, &MentionWrite{From: from, To: Mentioned{Everyone: true, Here: true}}); err != nil || !m.MentionsHere() {
+		t.Errorf("no flags: %+v, %v", m, err)
+	}
+	if ok, err := r.SoftDelete(ctx, 7, 1); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	from, _ = r.GetByID(ctx, 7, 1)
+	if m, err := r.Update(ctx, 7, 1, "", "x", nil, nil, &MentionWrite{From: from}); m != nil || err != nil {
+		t.Errorf("deleted: %+v, %v", m, err)
 	}
 }

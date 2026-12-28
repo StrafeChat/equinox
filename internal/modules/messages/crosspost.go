@@ -114,7 +114,7 @@ func (s *Service) UpdateCopy(ctx context.Context, webhookID, roomID, msgID int64
 		return err
 	}
 	if s.redis != nil && s.cfg != nil {
-		s.publishRoom(ctx, room, room.ID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, &updated))
+		s.publishRoom(ctx, room, room.ID, "MESSAGE_UPDATE", s.messageUpdatePayload(ctx, &updated))
 	}
 	if s.federator != nil {
 		s.federator.AfterMessageEdited(ctx, room.ID, nil, &updated)
@@ -174,7 +174,7 @@ func (s *Service) MarkPublished(ctx context.Context, room *rooms.Room, m *Messag
 	}
 	m.Flags = flags
 	if s.redis != nil && s.cfg != nil {
-		s.publishRoom(ctx, room, room.ID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, m))
+		s.publishRoom(ctx, room, room.ID, "MESSAGE_UPDATE", s.messageUpdatePayload(ctx, m))
 	}
 	if s.federator != nil {
 		s.federator.AfterMessageEdited(ctx, room.ID, nil, m)
@@ -197,7 +197,7 @@ func (s *Service) SetFlagsFederated(ctx context.Context, roomID, msgID int64, fl
 	}
 	m.Flags = flags
 	if room, err := s.rooms.GetByID(ctx, roomID); err == nil && room != nil && s.redis != nil && s.cfg != nil {
-		s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, m))
+		s.publishRoom(ctx, room, roomID, "MESSAGE_UPDATE", s.messageUpdatePayload(ctx, m))
 	}
 	return nil
 }

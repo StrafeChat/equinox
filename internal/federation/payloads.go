@@ -186,6 +186,12 @@ type MessageEdit struct {
 	Emojis     []EmojiRef            `json:"emojis,omitempty"`
 	// Flags is the message's flags now (a message was published); absent from older origins.
 	Flags *int `json:"flags,omitempty"`
+	// Mentions is everyone the message names now, as FIDs, [] for nobody; the roles and
+	// @everyone go with it, and whether that is an @here is in Flags. An instance from before
+	// it leaves it out, and the copy goes on mentioning whom it did.
+	Mentions        *[]string `json:"mentions,omitempty"`
+	MentionRoles    []string  `json:"mention_roles,omitempty"`
+	MentionEveryone bool      `json:"mention_everyone,omitempty"`
 }
 
 // MessageDelete: POST /rooms/messages/delete.

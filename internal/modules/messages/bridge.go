@@ -324,8 +324,8 @@ type BridgeEdit struct {
 }
 
 // EditBridgeMessage edits a bridged message. The identity (masquerade) never changes; the
-// text is held to the automod content rules again; mentions stay as they were sent (an edit
-// notifies nobody).
+// text is held to the automod content rules again; who it mentions stays as it was sent:
+// a bridged text pings nobody (CreateFromBridge).
 func (s *Service) EditBridgeMessage(ctx context.Context, in *BridgeEdit) (*Message, error) {
 	room, m, err := s.bridgeMessage(ctx, in.BridgeID, in.RoomID, in.MessageID)
 	if err != nil {
@@ -362,7 +362,7 @@ func (s *Service) EditBridgeMessage(ctx context.Context, in *BridgeEdit) (*Messa
 		s.warmEmbeds(&updated)
 	}
 	if s.redis != nil && s.cfg != nil {
-		s.publishRoom(ctx, room, room.ID, "MESSAGE_UPDATE", s.messageEventPayloadEnriched(ctx, &updated))
+		s.publishRoom(ctx, room, room.ID, "MESSAGE_UPDATE", s.messageUpdatePayload(ctx, &updated))
 	}
 	if s.federator != nil {
 		s.federator.AfterMessageEdited(ctx, room.ID, nil, &updated)

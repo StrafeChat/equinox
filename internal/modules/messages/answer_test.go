@@ -143,11 +143,11 @@ func TestARelayedAnswerInAnEncryptedRoom(t *testing.T) {
 	w := encryptedWorld()
 	w.repo.stored[901] = &Message{RoomID: mirrorRoom, ID: 901, SenderID: embedBot, Plaintext: "42", Flags: FlagAnswer}
 	embeds := embedsIn(Embed{Title: "t"}).List
-	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "43", &embeds, nil); err != nil || w.repo.stored[901].Plaintext != "43" || len(w.repo.stored[901].Embeds()) != 1 {
+	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 901, "", "43", &embeds, nil, nil); err != nil || w.repo.stored[901].Plaintext != "43" || len(w.repo.stored[901].Embeds()) != 1 {
 		t.Errorf("its edit: %v", err)
 	}
 	w.repo.stored[902] = &Message{RoomID: mirrorRoom, ID: 902, SenderID: carol, Ciphertext: "sealed"}
-	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 902, "", "plain", nil, nil); !errors.Is(err, ErrInvalidInput) {
+	if _, err := w.svc.EditFederated(ctx, mirrorRoom, 902, "", "plain", nil, nil, nil); !errors.Is(err, ErrInvalidInput) {
 		t.Errorf("an edit that would decrypt: %v", err)
 	}
 }
