@@ -75,6 +75,11 @@ type Room struct {
 	// a moderator brought on stage may speak or share video, everyone else listens and can
 	// raise a hand. Set when the room is created and never changed. See voice/stage.go.
 	Stage *bool `db:"stage" json:"stage,omitempty"`
+	// AgeRestricted marks a space's room as for adults only; a thread is as its room is, and a
+	// space can be so as a whole. spaces/age.go keeps younger people out.
+	AgeRestricted *bool `db:"age_restricted" json:"age_restricted,omitempty"`
+	// Spoiler: clients say what the room is about and ask before opening it. It keeps nobody out.
+	Spoiler *bool `db:"spoiler" json:"spoiler,omitempty"`
 	// Thread state (TypeThread only; see the threads module). A thread is a room inside a
 	// space text channel: ParentID is that channel and CreatorID its owner. A public thread
 	// is visible to whoever can view the channel, a private one to its members
@@ -107,6 +112,17 @@ type Room struct {
 // IsAnnouncement reports whether the room is an announcement room.
 func (r *Room) IsAnnouncement() bool {
 	return r != nil && r.Type == TypeSpaceText && r.Announcement != nil && *r.Announcement
+}
+
+// IsAgeRestricted reports whether the room itself is marked, which its space or a thread's room may
+// be instead.
+func (r *Room) IsAgeRestricted() bool {
+	return r != nil && r.AgeRestricted != nil && *r.AgeRestricted
+}
+
+// IsSpoiler reports whether the room itself is a spoiler room; a thread is one when its room is.
+func (r *Room) IsSpoiler() bool {
+	return r != nil && r.Spoiler != nil && *r.Spoiler
 }
 
 // IsStage reports whether the room is a stage room.

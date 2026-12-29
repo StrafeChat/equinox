@@ -305,7 +305,8 @@ func (jc *jobCtx) basePayload(recipient int64, t string, withReadMark bool) ([]b
 }
 
 // messagePayload builds a "msg" payload for one recipient. The body preview is included
-// only for a room that is not end-to-end encrypted and a device that wants previews.
+// only for a room that is neither end-to-end encrypted nor a spoiler room, and a device that
+// wants previews.
 func (jc *jobCtx) messagePayload(ctx context.Context, recipient int64, preview, mentioned bool) ([]byte, error) {
 	j, m := jc.job, jc.job.Message
 	p := Payload{
@@ -327,7 +328,7 @@ func (jc *jobCtx) messagePayload(ctx context.Context, recipient int64, preview, 
 	if jc.parent != nil {
 		p.ParentName = jc.parent.Name
 	}
-	if preview && !m.E2EE {
+	if preview && !m.E2EE && !jc.room.Spoiler && (jc.parent == nil || !jc.parent.Spoiler) {
 		p.Body = jc.previewText(ctx, recipient)
 	}
 	return marshalPayload(&p)

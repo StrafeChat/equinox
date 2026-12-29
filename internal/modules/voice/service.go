@@ -618,17 +618,18 @@ func (s *Service) applyPerms(ctx context.Context, room *rooms.RoomWithParticipan
 // OnRoomAccessLost is what the spaces module calls with members who can no longer view a room
 // after a permission change: any of them connected there is disconnected, as on Discord. A
 // room's media and its rotated keys are for the people who may be in it, and a client left
-// connected would keep receiving them. Only the instance hosting the call acts; a mirror hears
-// the leave from it.
+// connected would keep receiving them. A mirror acts for its own people alone and hears of the
+// others: the instance hosting the call cannot know who is too young for the room (spaces/age.go).
 func (s *Service) OnRoomAccessLost(ctx context.Context, spaceID, roomID int64, userIDs []int64) {
 	states, err := s.store.RoomStates(ctx, roomID)
 	if err != nil || len(states) == 0 {
 		return
 	}
 	room, err := s.rooms.LoadRoom(ctx, roomID)
-	if err != nil || s.remoteOrigin(room) != "" {
+	if err != nil {
 		return
 	}
+	hosted := s.remoteOrigin(room) == ""
 	lost := make(map[int64]bool, len(userIDs))
 	for _, uid := range userIDs {
 		lost[uid] = true
@@ -636,6 +637,11 @@ func (s *Service) OnRoomAccessLost(ctx context.Context, spaceID, roomID int64, u
 	for i := range states {
 		if !lost[states[i].UserID] {
 			continue
+		}
+		if !hosted {
+			if u, err := s.users.GetByID(ctx, states[i].UserID); err != nil || u == nil || u.IsRemote() {
+				continue
+			}
 		}
 		if err := s.leave(ctx, states[i].UserID, roomID, true); err != nil {
 			logger.Err("voice", err, map[string]any{"user_id": states[i].UserID, "room_id": roomID, "stage": "access lost"})

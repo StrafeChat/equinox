@@ -171,6 +171,8 @@ type SpaceCard struct {
 	// FederationPolicy and FederationInstances say whose accounts it lets in, when not everyone's.
 	FederationPolicy    int      `json:"federation_policy,omitempty"`
 	FederationInstances []string `json:"federation_instances,omitempty"`
+	// AgeRestricted spaces are listed only for an adult who asked, and not on other instances.
+	AgeRestricted bool `json:"age_restricted,omitempty"`
 }
 
 // BotCard is a listed bot: its application's public face and the bot account. OriginDomain is

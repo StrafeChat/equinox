@@ -61,6 +61,8 @@ type Space struct {
 	// (service_federation_policy.go), FederationInstances the ones listed for FederationListed.
 	FederationPolicy    int      `db:"federation_policy" json:"federation_policy"`
 	FederationInstances []string `db:"federation_instances" json:"federation_instances"`
+	// AgeRestricted: every room is for adults only (age.go).
+	AgeRestricted bool `db:"age_restricted" json:"age_restricted"`
 	// AutomodRulesRev is the rev of the space's own rules (service_automod.go), 0 without any.
 	AutomodRulesRev int64     `db:"automod_rules_rev" json:"-"`
 	CreatedAt       time.Time `db:"created_at" json:"created_at"`
@@ -302,6 +304,7 @@ type PatchSpaceInput struct {
 	// Which instances accounts are let in from (Federation*), and the ones listed.
 	FederationPolicy    *int      `json:"federation_policy,omitempty"`
 	FederationInstances *[]string `json:"federation_instances,omitempty"`
+	AgeRestricted       *bool     `json:"age_restricted,omitempty"`
 }
 
 // SpaceInvite is an invite link/code for joining a space. MaxUses 0 = unlimited;
@@ -397,6 +400,10 @@ type UpdateRoomInput struct {
 	// Announcement makes a text room an announcement room (internal/modules/announcements) or
 	// a plain one again, which ends every follow of it. Never with E2EE on.
 	Announcement *bool `json:"announcement,omitempty"`
+	// AgeRestricted marks a room of any type for adults only, with its threads (age.go).
+	AgeRestricted *bool `json:"age_restricted,omitempty"`
+	// Spoiler makes it a spoiler room (not a section or a link room): clients ask before opening it.
+	Spoiler *bool `json:"spoiler,omitempty"`
 	// Voice rooms only: how many people may be connected at once (0 = unlimited, max 99)
 	// and the audio bitrate in bits per second (8000-384000; 0 = the default 64 kbps).
 	UserLimit *int `json:"user_limit,omitempty"`
@@ -423,7 +430,9 @@ type CreateRoomInput struct {
 	UserLimit *int
 	Bitrate   *int
 	// Stage makes a voice room a stage room (rooms.Room.Stage). Refused for any other type.
-	Stage bool
+	Stage         bool
+	AgeRestricted bool
+	Spoiler       bool
 	// Link rooms: the URL (required). Forum rooms: the settings (optional; defaults).
 	LinkURL string
 	Forum   *rooms.ForumSettings

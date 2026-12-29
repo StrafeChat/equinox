@@ -20,7 +20,7 @@ func (s *Service) EffectiveChannelPermissions(ctx context.Context, userID, space
 		return 0, err
 	}
 	if snap.OwnerID == userID {
-		return permissions.AllRoom, nil
+		return snap.roomPermissions(roomID, userID, 0, nil, nil), nil
 	}
 	roleIDs, ok, err := s.repo.MemberRoleIDs(ctx, spaceID, userID)
 	if err != nil || !ok {

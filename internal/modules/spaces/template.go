@@ -63,6 +63,7 @@ type planRoom struct {
 	parent       int // index into templatePlan.rooms, -1 for none
 	announcement bool
 	stage        bool
+	restricted   bool
 	slowmode     int
 	userLimit    int
 	bitrate      int
@@ -83,7 +84,7 @@ type templatePlan struct {
 	afkRoom, systemRoom     int // index into rooms, -1 for none
 	afkTimeout              int
 	systemFlags             int
-	skipped                 int // channels of a kind Strafe has no room for
+	skipped                 int // channels of a kind Strafe has no room for, or this instance does not allow
 }
 
 func (s *Service) fetchTemplate(ctx context.Context, in *TemplateInput) (*templatePlan, error) {
@@ -101,7 +102,7 @@ func (s *Service) fetchTemplate(ctx context.Context, in *TemplateInput) (*templa
 	if err != nil {
 		return nil, err
 	}
-	return buildTemplatePlan(t), nil
+	return buildTemplatePlan(t, s.ShowsAgeRestricted()), nil
 }
 
 func truncateRunes(s string, n int) string {
@@ -228,8 +229,9 @@ func sameOverrides(a, b []planOverride) bool {
 	return true
 }
 
-// buildTemplatePlan converts a Discord template. Pure, so preview and create agree.
-func buildTemplatePlan(t *discordtemplate.Template) *templatePlan {
+// buildTemplatePlan converts a Discord template, leaving its age-restricted channels out unless
+// this instance has such rooms. Pure, so preview and create agree.
+func buildTemplatePlan(t *discordtemplate.Template, ageRestricted bool) *templatePlan {
 	g := &t.Guild
 	p := &templatePlan{
 		code:        t.Code,
@@ -274,7 +276,7 @@ func buildTemplatePlan(t *discordtemplate.Template) *templatePlan {
 	}
 	for i := range g.Channels {
 		c := &g.Channels[i]
-		if _, _, ok := roomTypeFor(c.Type); !ok {
+		if _, _, ok := roomTypeFor(c.Type); !ok || (c.NSFW && !ageRestricted && c.Type != discordtemplate.ChannelCategory) {
 			p.skipped++
 			continue
 		}
@@ -312,7 +314,7 @@ func buildTemplatePlan(t *discordtemplate.Template) *templatePlan {
 		if name == "" {
 			name = "room"
 		}
-		r := planRoom{key: c.ID.Int(), typ: typ, name: name, parent: parent, announcement: announcement, stage: c.Type == discordtemplate.ChannelStage,
+		r := planRoom{key: c.ID.Int(), typ: typ, name: name, parent: parent, announcement: announcement, stage: c.Type == discordtemplate.ChannelStage, restricted: c.NSFW && typ != rooms.TypeRoomSection,
 			overrides: overrideSet(c, known)}
 		switch typ {
 		case rooms.TypeSpaceText:
@@ -409,6 +411,9 @@ func (s *Service) PreviewTemplate(ctx context.Context, in *TemplateInput) (map[s
 		if r.stage {
 			m["stage"] = true
 		}
+		if r.restricted {
+			m["age_restricted"] = true
+		}
 		if roomPrivate(p, r) {
 			m["private"] = true
 		}
@@ -488,6 +493,10 @@ func (s *Service) applyTemplate(ctx context.Context, sp *Space, p *templatePlan)
 		if r.stage {
 			on := true
 			room.Stage = &on
+		}
+		if r.restricted {
+			on := true
+			room.AgeRestricted = &on
 		}
 		if err := s.roomRepo.CreateSpaceRoom(ctx, room); err != nil {
 			return err

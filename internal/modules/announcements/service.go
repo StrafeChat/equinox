@@ -39,8 +39,10 @@ const (
 // Errors (handler.go maps them).
 var (
 	ErrNotAnnouncement = errors.New("this room is not an announcement room")
-	ErrFollowSelf      = errors.New("a room cannot follow itself")
-	ErrNoAccess        = errors.New("you cannot see that announcement room")
+	// ErrAgeRestricted: what is published leaves for rooms that need not be, so nothing is.
+	ErrAgeRestricted = errors.New("an age-restricted room cannot be followed or published")
+	ErrFollowSelf    = errors.New("a room cannot follow itself")
+	ErrNoAccess      = errors.New("you cannot see that announcement room")
 )
 
 // PublishRateError: the room published PublishLimit messages within the window.
@@ -74,6 +76,7 @@ type Webhooks interface {
 type Spaces interface {
 	EffectiveChannelPermissions(ctx context.Context, userID, spaceID, roomID int64) (int64, error)
 	GetSpace(ctx context.Context, spaceID int64) (*spaces.Space, error)
+	RoomAgeRestricted(ctx context.Context, room *rooms.Room) (bool, error)
 }
 
 // Rooms loads rooms.
@@ -171,7 +174,7 @@ func (s *Service) perms(ctx context.Context, userID int64, room *rooms.Room) (in
 	return p, err
 }
 
-// announcementRoom loads an announcement room the user can see.
+// announcementRoom loads an announcement room the user can see and that may be published.
 func (s *Service) announcementRoom(ctx context.Context, userID, roomID int64) (*rooms.Room, int64, error) {
 	room, err := s.rooms.GetByID(ctx, roomID)
 	if err != nil {
@@ -189,6 +192,11 @@ func (s *Service) announcementRoom(ctx context.Context, userID, roomID int64) (*
 	}
 	if !room.IsAnnouncement() {
 		return nil, 0, ErrNotAnnouncement
+	}
+	if restricted, err := s.sp.RoomAgeRestricted(ctx, room); err != nil {
+		return nil, 0, err
+	} else if restricted {
+		return nil, 0, ErrAgeRestricted
 	}
 	return room, p, nil
 }

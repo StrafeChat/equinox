@@ -1077,6 +1077,20 @@ func TestLosingViewOnAMirrorLeavesItToTheOrigin(t *testing.T) {
 	}
 }
 
+// Its own people it hangs up itself: only it knows who is too young for the room.
+func TestLosingViewOnAMirrorHangsUpItsOwn(t *testing.T) {
+	w := newWorld(t).mirror()
+	w.put(w.state(wSecret, wRemote, "s1"))
+	w.put(w.state(wSecret, wCarol, "s2"))
+	w.svc.OnRoomAccessLost(context.Background(), wSpace, wSecret, []int64{wRemote, wCarol})
+	if got := w.held(wSecret); !eq(got, []string{"4:s1"}) {
+		t.Fatalf("held %v", got)
+	}
+	if len(w.fed.leaves) != 1 {
+		t.Fatalf("forwarded %v", w.fed.leaves)
+	}
+}
+
 func TestDeletingARoomEndsItsCall(t *testing.T) {
 	ctx := context.Background()
 	w := newWorld(t)

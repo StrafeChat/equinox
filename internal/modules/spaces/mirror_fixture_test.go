@@ -187,6 +187,9 @@ func (r *visRepo) UpdateSpaceFields(_ context.Context, spaceID int64, set map[st
 	if v, ok := set["birthday_channel_id"].(int64); ok {
 		sp.BirthdayChannelID = &v
 	}
+	if v, ok := set["age_restricted"].(bool); ok {
+		sp.AgeRestricted = v
+	}
 	if v, ok := set["official"].(bool); ok {
 		sp.Official = v
 	}
@@ -299,6 +302,18 @@ func (r *visRooms) UpdateRoomE2EEEnabled(_ context.Context, roomID int64, enable
 func (r *visRooms) UpdateRoomAnnouncement(_ context.Context, roomID int64, on bool) error {
 	r.wrote("announcement", roomID)
 	r.byID[roomID].Announcement = &on
+	return nil
+}
+
+func (r *visRooms) UpdateRoomAgeRestricted(_ context.Context, roomID int64, on bool) error {
+	r.wrote("age", roomID)
+	r.byID[roomID].AgeRestricted = &on
+	return nil
+}
+
+func (r *visRooms) UpdateRoomSpoiler(_ context.Context, roomID int64, on bool) error {
+	r.wrote("spoiler", roomID)
+	r.byID[roomID].Spoiler = &on
 	return nil
 }
 

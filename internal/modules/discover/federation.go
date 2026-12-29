@@ -101,7 +101,7 @@ func (s *Service) SharedListings(ctx context.Context, peer string) ([]RemoteList
 	out := make([]RemoteListing, 0, len(entries))
 	for i := range entries {
 		e := entries[i]
-		if !e.Listing.Federated() || e.Space == nil {
+		if !e.Listing.Federated() || e.Space == nil || e.Space.AgeRestricted {
 			continue
 		}
 		if sp := (&spaces.Space{FederationPolicy: e.Space.FederationPolicy, FederationInstances: e.Space.FederationInstances}); !sp.Admits(peer) {
@@ -137,7 +137,11 @@ func (s *Service) SharesSpace(ctx context.Context, spaceID int64) (bool, error) 
 	if err != nil || l == nil {
 		return false, err
 	}
-	return l.Status == StatusApproved && l.Federated(), nil
+	if l.Status != StatusApproved || !l.Federated() {
+		return false, nil
+	}
+	sp, err := s.spaces.GetSpace(ctx, spaceID)
+	return err == nil && sp != nil && !sp.AgeRestricted, err
 }
 
 // RefreshRemote asks every peer for its directory and replaces what we held for each.

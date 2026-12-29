@@ -430,6 +430,19 @@ Go identifiers, error strings, docs:
   without a person: asking for more only shows as `new_asks` against what was asked at the last
   approval, kept by the space's origin. Members' reports go to the space's managers without who made
   them, and to the bot's home (`tell_home`) without it either.
+- **Age restrictions (`spaces/age.go`)**: a room's, its threads' or a whole space's `age_restricted`
+  is the first thing `Snapshot.roomPermissions` looks at, before owner and Administrator, so whatever
+  asks who may view a room holds it already. `auth.User.Underage` is only ever asked about this
+  instance's own people (false for remote ones, whose home decides) and never told to anyone but the
+  person: do not put it, or a reason that gives it away, in a member list, a log or a relay. Ages are
+  read lazily and an account that cannot be read counts as too young. Copies of a restricted room's
+  messages must not leave it (`announcements.ErrAgeRestricted`). The confirmation adults see is the
+  client's. The whole of it is behind `AGE_RESTRICTED_ROOMS` (`Service.ShowsAgeRestricted`), **off
+  by default and off on the official instance, whose rules forbid adult content**: keep it that way.
+  Off, `ages.keepsOut` is true for everyone, marking and joining are refused, and a mirror keeps no
+  copy of what is said there (`federation.keepsContent`).
+- **Spoiler rooms (`rooms.spoiler`)** are the client's to ask about and keep nobody out. The server's
+  part is to leave what was said out of push previews (`push/payload.go`).
 - **Which instances a space lets in (`spaces/service_federation_policy.go`, `federation/space_policy.go`)**:
   `federation_policy` / `federation_instances`, decided by the origin. Every way of becoming a member,
   person or bot, asks `spaces.admits` (bans and this), so a new one does too; a mirror only shows its

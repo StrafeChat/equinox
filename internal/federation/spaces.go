@@ -122,6 +122,11 @@ type SpaceRoomWire struct {
 	// Announcement marks an announcement room (a text room others follow). A pointer for the
 	// same reason as PermissionsSynced: turning it off has to travel.
 	Announcement *bool `json:"announcement,omitempty"`
+	// AgeRestricted marks a room for adults only; a pointer for the same reason. Each instance
+	// keeps its own young people out (spaces/age.go).
+	AgeRestricted *bool `json:"age_restricted,omitempty"`
+	// Spoiler: clients ask before opening the room.
+	Spoiler *bool `json:"spoiler,omitempty"`
 	// Stage marks a stage room (a voice room with speakers and an audience). It never changes
 	// after the room is made, so it is only sent when set; an instance that predates it shows
 	// a voice room where its people can listen.
@@ -507,6 +512,10 @@ func (s *Service) roomWire(ctx context.Context, room *rooms.Room, ov spaces.Room
 		w.Announcement = &ann
 	}
 	w.Stage = room.IsStage()
+	if rooms.IsSpaceChannel(room.Type) {
+		restricted, spoiler := room.IsAgeRestricted(), room.IsSpoiler()
+		w.AgeRestricted, w.Spoiler = &restricted, &spoiler
+	}
 	switch room.Type {
 	case rooms.TypeLink:
 		w.LinkURL = room.LinkURL
@@ -741,6 +750,9 @@ func (s *Service) applySpaceInfo(ctx context.Context, sp *spaces.Space, origin s
 	if info.FederationPolicy != nil {
 		sp.FederationPolicy, sp.FederationInstances = info.read()
 	}
+	if info.AgeRestricted != nil {
+		sp.AgeRestricted = *info.AgeRestricted
+	}
 	if info.BirthdayRoom != nil {
 		sp.BirthdayChannelID = roomID(*info.BirthdayRoom)
 	}
@@ -797,6 +809,14 @@ func (s *Service) mirrorRoom(ctx context.Context, origin string, w SpaceRoomWire
 	if w.Type == rooms.TypeSpaceText && w.Announcement != nil {
 		ann := *w.Announcement
 		room.Announcement = &ann
+	}
+	if rooms.IsSpaceChannel(w.Type) && w.AgeRestricted != nil {
+		restricted := *w.AgeRestricted
+		room.AgeRestricted = &restricted
+	}
+	if rooms.IsSpaceChannel(w.Type) && w.Spoiler != nil {
+		spoiler := *w.Spoiler
+		room.Spoiler = &spoiler
 	}
 	if w.Type == rooms.TypeSpaceVoice && w.Stage {
 		stage := true
@@ -1178,6 +1198,7 @@ func (s *Service) PreviewRemoteInvite(ctx context.Context, domain, code string) 
 		Federation:  &spaces.SpaceFederation{OriginDomain: domain, OriginID: reply.Space.OriginSpaceID},
 	}
 	sp.FederationPolicy, sp.FederationInstances = reply.read()
+	sp.AgeRestricted = reply.AgeRestricted != nil && *reply.AgeRestricted
 	// Already mirrored here (someone local is in it): use the local id, so a client can
 	// tell it already has the space.
 	if m, err := s.repo.GetSpaceByOrigin(ctx, domain, originSpaceID); err == nil && m != nil {

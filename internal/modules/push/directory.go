@@ -64,6 +64,7 @@ type RoomInfo struct {
 	SpaceID  int64 // 0 outside a space
 	ParentID int64 // a thread's channel
 	Name     string
+	Spoiler  bool // what is said there is not shown before the room is opened
 }
 
 // RoomSettings is a user's per-room notification override (rooms.RoomRow's fields).

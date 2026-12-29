@@ -31,10 +31,10 @@ func TestInsertRoomsByUserArityMatchesCallers(t *testing.T) {
 }
 
 // Create and CreateSpaceRoom bind the rooms row positionally too; the voice columns
-// (user_limit, bitrate), then permissions_synced, then the eight thread columns, then announcement, link_url, forum, post and stage
+// (user_limit, bitrate), then permissions_synced, then the eight thread columns, then announcement, link_url, forum, post, stage, age_restricted and spoiler
 // were added after the rest, and both callers pass them.
 func TestInsertRoomArityMatchesCallers(t *testing.T) {
-	const wantValues = 29
+	const wantValues = 31
 	if got := strings.Count(insertRoomStmt, "?"); got != wantValues {
 		t.Fatalf("statement has %d bind markers, callers pass %d: %s", got, wantValues, insertRoomStmt)
 	}

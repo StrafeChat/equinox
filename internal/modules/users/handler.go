@@ -70,7 +70,7 @@ func (h *Handler) Me(c fiber.Ctx) error {
 		presence = stargate.SelfPresence(c.Context(), user)
 	}
 
-	return c.JSON(fiber.Map{
+	me := fiber.Map{
 		"id":              id.Format(user.ID),
 		"email":           email,
 		"verified_email":  verified,
@@ -90,7 +90,11 @@ func (h *Handler) Me(c fiber.Ctx) error {
 		// The account's age decides whether a space's verification level lets it talk.
 		"created_at": user.CreatedAt,
 		"presence":   presence,
-	})
+	}
+	if !thirdParty {
+		me["underage"] = user.Underage() // no scope asks for this either
+	}
+	return c.JSON(me)
 }
 
 // PatchMe updates the current user's profile. Requires auth.

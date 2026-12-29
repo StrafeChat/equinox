@@ -65,6 +65,11 @@ func (s *Service) PatchSpace(ctx context.Context, actorID, spaceID int64, in *Pa
 	if in == nil {
 		return nil, ErrNothingToPatch
 	}
+	if in.AgeRestricted != nil {
+		if err := s.checkAgeMark(ctx, actorID, *in.AgeRestricted); err != nil {
+			return nil, err
+		}
+	}
 	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
 		return nil, err
 	} else if origin != "" {
@@ -235,13 +240,22 @@ func (s *Service) PatchSpace(ctx context.Context, actorID, spaceID int64, in *Pa
 		return nil, err
 	}
 
+	var before *Snapshot // from before the age restriction changed
+	if in.AgeRestricted != nil && *in.AgeRestricted != sp.AgeRestricted {
+		set["age_restricted"] = *in.AgeRestricted
+		diff(changes, "age_restricted", sp.AgeRestricted, *in.AgeRestricted)
+		if before, err = s.Snapshot(ctx, spaceID); err != nil {
+			return nil, err
+		}
+	}
+
 	if len(set) == 0 {
 		if in.Name == nil && in.Description == nil && in.SystemRoomID == nil && in.SystemRoomFlags == nil &&
 			in.DefaultMessageNotif == nil && in.AFKRoomID == nil && in.AFKTimeout == nil &&
 			in.WidgetEnabled == nil && in.WidgetRoomID == nil &&
 			in.BirthdayChannelID == nil && in.BirthdayMessage == nil &&
 			in.VerificationLevel == nil && in.AutomodFlags == nil && in.AutomodMentionLimit == nil &&
-			in.FederationPolicy == nil && in.FederationInstances == nil {
+			in.FederationPolicy == nil && in.FederationInstances == nil && in.AgeRestricted == nil {
 			return nil, ErrNothingToPatch
 		}
 		// Everything supplied already matched: nothing to write, nothing to announce.
@@ -258,6 +272,9 @@ func (s *Service) PatchSpace(ctx context.Context, actorID, spaceID int64, in *Pa
 	}
 	if s.redis != nil {
 		s.publishToSpaceChannel(ctx, stargate.InSpace(spaceID), "SPACE_UPDATE", spaceToEventPayload(sp))
+	}
+	if before != nil {
+		s.viewChangedSince(ctx, spaceID, before)
 	}
 	s.fedSpaceUpdated(ctx, sp)
 	return sp, nil

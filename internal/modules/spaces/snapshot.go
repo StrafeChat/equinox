@@ -30,6 +30,19 @@ type RoomMeta struct {
 	Synced   bool  `json:"synced"`
 	Thread   bool  `json:"thread,omitempty"`
 	Private  bool  `json:"private,omitempty"`
+	// AgeRestricted is the room's own mark; Snapshot.ageRestricted has the whole answer.
+	AgeRestricted bool `json:"age_restricted,omitempty"`
+}
+
+func metaOf(r *rooms.Room) RoomMeta {
+	m := RoomMeta{
+		Synced: r.PermissionsSynced != nil && *r.PermissionsSynced, Thread: r.Type == rooms.TypeThread,
+		Private: r.ThreadIsPrivate(), AgeRestricted: r.IsAgeRestricted(),
+	}
+	if r.ParentID != nil {
+		m.ParentID = *r.ParentID
+	}
+	return m
 }
 
 // Snapshot is everything needed to resolve any member's permissions anywhere in a space
@@ -47,6 +60,9 @@ type Snapshot struct {
 	Overrides      map[int64]RoomOverrides `json:"overrides"`
 	Meta           map[int64]RoomMeta      `json:"meta"`
 	BuiltAt        time.Time               `json:"built_at"`
+	// AgeRestricted: every room is for adults only. ages says who is not one (age.go).
+	AgeRestricted bool `json:"age_restricted,omitempty"`
+	ages          *ages
 }
 
 var errSnapshotReadInterrupted = errors.New("permission snapshot read interrupted")
@@ -101,13 +117,17 @@ func (snap *Snapshot) basePermissions(memberRoleIDs []int64) int64 {
 }
 
 // roomPermissions is the one rule for what a member holds in a room; base is
-// basePermissions(roleIDs), passed in so a walk over many rooms resolves it once. The owner
+// basePermissions(roleIDs), passed in so a walk over many rooms resolves it once. An
+// age-restricted room gives nothing to anyone it is not for (age.go). Otherwise the owner
 // and Administrators hold every room bit. Anyone else gets the overwrite stack on the room's
 // effective overrides, so a synced channel is judged by its section and a thread by its
 // channel. A private thread exists only for its members and Manage Threads holders (Discord's
 // rule); everyone else holds nothing there, not even View. threadMember is asked only for a
 // private thread, and nil means nobody is in it.
 func (snap *Snapshot) roomPermissions(roomID, userID, base int64, roleIDs []int64, threadMember func(userID int64) bool) int64 {
+	if snap.ageKeepsOut(roomID, userID) {
+		return 0
+	}
 	if snap.OwnerID == userID || permissions.Has(base, permissions.PermAdministrator) {
 		return permissions.AllRoom
 	}
@@ -131,10 +151,11 @@ func (snap *Snapshot) CanViewRoom(roomID, userID int64, roleIDs []int64, threadM
 
 // openToEveryone reports whether a room may be announced to the whole space: @everyone can
 // view it, and no override keeps any role or user out. A deny on one role is enough to say
-// no: whoever holds it must not hear about the room. A private thread is never open.
+// no: whoever holds it must not hear about the room. A private thread is never open, and
+// neither is an age-restricted room.
 func (snap *Snapshot) openToEveryone(roomID int64) bool {
 	m, known := snap.Meta[roomID]
-	if !known || (m.Thread && m.Private) {
+	if !known || (m.Thread && m.Private) || snap.ageRestricted(roomID) {
 		// Unknown is a snapshot built before the room existed: until the next rebuild nothing
 		// says the room is open, so it is not.
 		return false
@@ -161,8 +182,12 @@ func (snap *Snapshot) openToEveryone(roomID int64) bool {
 }
 
 // memberBases is basePermissions for each member, in order. Precomputes the role-to-bits
-// map once instead of allocating a fresh map per member.
+// map once instead of allocating a fresh map per member. Every walk over the members starts
+// here, so where a room is age-restricted it also reads their ages, together.
 func (snap *Snapshot) memberBases(members []SpaceMember) []int64 {
+	if snap.restrictsAnything() {
+		snap.ages.load(members)
+	}
 	byID := make(map[int64]int64, len(snap.Roles))
 	for i := range snap.Roles {
 		byID[snap.Roles[i].ID] = snap.Roles[i].Permissions
@@ -288,11 +313,7 @@ func (s *Service) buildSnapshot(ctx context.Context, spaceID int64, only []int64
 			if r == nil {
 				continue
 			}
-			var parent int64
-			if r.ParentID != nil {
-				parent = *r.ParentID
-			}
-			meta[r.ID] = RoomMeta{ParentID: parent, Synced: r.PermissionsSynced != nil && *r.PermissionsSynced, Thread: r.Type == rooms.TypeThread, Private: r.ThreadIsPrivate()}
+			meta[r.ID] = metaOf(r)
 		}
 	}
 	overrideIDs := roomIDs
@@ -322,11 +343,7 @@ func (s *Service) buildSnapshot(ctx context.Context, spaceID int64, only []int64
 				if r == nil {
 					continue
 				}
-				var parent int64
-				if r.ParentID != nil {
-					parent = *r.ParentID
-				}
-				meta[r.ID] = RoomMeta{ParentID: parent, Synced: r.PermissionsSynced != nil && *r.PermissionsSynced}
+				meta[r.ID] = metaOf(r)
 			}
 			// An orphaned thread has no known inheritance chain. Empty parent
 			// metadata must not turn a Section deny into default access.
@@ -352,6 +369,8 @@ func (s *Service) buildSnapshot(ctx context.Context, spaceID int64, only []int64
 		Overrides:      make(map[int64]RoomOverrides, len(overrideIDs)),
 		Meta:           meta,
 		BuiltAt:        time.Now().UTC(),
+		AgeRestricted:  sp.AgeRestricted,
+		ages:           s.ages(ctx),
 	}
 	var (
 		mu       sync.Mutex

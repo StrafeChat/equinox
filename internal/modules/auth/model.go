@@ -209,6 +209,19 @@ func MergeProfilePublicExtras(dst map[string]interface{}, u *User) map[string]in
 	return dst
 }
 
+// AdultAge is how old someone must be for an age-restricted room or space.
+const AdultAge = 18
+
+// Underage reports whether the account says it belongs to someone younger than AdultAge. Someone
+// from another instance never is, here: only their own instance knows, and it keeps age-restricted
+// rooms from them itself. Neither is an account from before dates of birth were asked for.
+func (u *User) Underage() bool {
+	if u == nil || u.Bot || u.System || u.IsRemote() || u.DateOfBirth.IsZero() {
+		return false
+	}
+	return !reachedAge(u.DateOfBirth, AdultAge, time.Now())
+}
+
 // IgnoresUser reports whether this account ignores other.
 func (u *User) IgnoresUser(other int64) bool {
 	return u != nil && slices.Contains(u.Ignores, other)

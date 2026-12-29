@@ -47,16 +47,19 @@ func (s *Service) RemoteRemoveOutsiders(ctx context.Context, origin string, spac
 	return &res, err
 }
 
-// SpacePolicy is the setting on the wire. An origin older than it sends none.
+// SpacePolicy is what decides who may join, on the wire. An origin older than a field sends none.
 type SpacePolicy struct {
 	FederationPolicy *int `json:"federation_policy,omitempty"`
 	// Only for spaces.FederationListed.
 	FederationInstances []string `json:"federation_instances,omitempty"`
+	// AgeRestricted: every room is for adults only. The origin cannot tell who is one, so each
+	// instance refuses its own young people (spaces/age.go).
+	AgeRestricted *bool `json:"age_restricted,omitempty"`
 }
 
 func policyToWire(sp *spaces.Space) SpacePolicy {
-	policy := sp.FederationPolicy
-	return SpacePolicy{FederationPolicy: &policy, FederationInstances: sp.FederationInstances}
+	policy, restricted := sp.FederationPolicy, sp.AgeRestricted
+	return SpacePolicy{FederationPolicy: &policy, FederationInstances: sp.FederationInstances, AgeRestricted: &restricted}
 }
 
 // read is the origin's setting as a mirror keeps it. One it cannot read is kept as closed, which

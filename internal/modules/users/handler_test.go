@@ -61,3 +61,35 @@ func TestMeCarriesOwnActivity(t *testing.T) {
 		t.Errorf("an OAuth2 application: %+v", p)
 	}
 }
+
+// Only the person's own clients learn that they are under 18, never an application they signed
+// in to with their account.
+func TestMeTellsNoApplicationAnAge(t *testing.T) {
+	me := func(scopes []string) map[string]any {
+		t.Helper()
+		app := fiber.New()
+		app.Get("/users/@me", func(c fiber.Ctx) error {
+			c.Locals(auth.LocalsKeyUser, &auth.User{ID: 7, Username: "tim", DateOfBirth: time.Now().AddDate(-15, 0, 0)})
+			if scopes != nil {
+				c.Locals(middleware.LocalsKeyScopes, scopes)
+			}
+			return c.Next()
+		}, NewHandler(nil, nil, nil, nil).Me)
+		res, err := app.Test(httptest.NewRequest("GET", "/users/@me", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body := map[string]any{}
+		if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	if got := me(nil); got["underage"] != true {
+		t.Errorf("signed in: %v", got["underage"])
+	}
+	if got, ok := me([]string{"identify"})["underage"]; ok {
+		t.Errorf("an application was told %v", got)
+	}
+}

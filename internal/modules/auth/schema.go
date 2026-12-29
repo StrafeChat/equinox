@@ -32,11 +32,12 @@ var registerSchema = z.Struct(z.Shape{
 // UTC date. Compare anniversaries so a February 29 cutoff never rolls over
 // and admits someone born on March 1 a day early.
 func ValidRegistrationBirthdate(dob, now time.Time) bool {
+	return dob.Year() >= 1900 && reachedAge(dob, 13, now)
+}
+
+func reachedAge(dob time.Time, years int, now time.Time) bool {
 	y, m, d := dob.Date()
-	if y < 1900 {
-		return false
-	}
-	return !time.Date(y+13, m, d, 0, 0, 0, 0, time.UTC).After(now)
+	return !time.Date(y+years, m, d, 0, 0, 0, 0, time.UTC).After(now)
 }
 
 func ParseLoginBody(body []byte, out *LoginInput) z.ZogIssueList {

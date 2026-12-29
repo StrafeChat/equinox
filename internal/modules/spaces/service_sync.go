@@ -279,6 +279,13 @@ func (s *Service) republishViewChanges(ctx context.Context, spaceID int64, befor
 	}
 }
 
+// viewChangedSince is republishViewChanges after the request, for a change made since before.
+func (s *Service) viewChangedSince(ctx context.Context, spaceID int64, before *Snapshot) {
+	s.invalidateSnapshot(ctx, spaceID)
+	bg := context.WithoutCancel(ctx)
+	s.later(func() { s.republishViewChanges(bg, spaceID, before) })
+}
+
 // republishAllRooms is republishRoomVisibility over the whole space, for a change that can
 // reach any room: a role's view bits, or the role itself going.
 func (s *Service) republishAllRooms(ctx context.Context, spaceID int64) {

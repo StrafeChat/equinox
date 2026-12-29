@@ -95,7 +95,7 @@ func (d *Directory) Room(ctx context.Context, roomID int64) (*push.RoomInfo, err
 	if err != nil || r == nil {
 		return nil, err
 	}
-	info := &push.RoomInfo{ID: r.ID, Type: r.Type, Name: r.Name}
+	info := &push.RoomInfo{ID: r.ID, Type: r.Type, Name: r.Name, Spoiler: r.IsSpoiler()}
 	if r.SpaceID != nil {
 		info.SpaceID = *r.SpaceID
 	}

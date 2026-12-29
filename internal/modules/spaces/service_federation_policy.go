@@ -94,6 +94,11 @@ func (s *Service) admits(ctx context.Context, sp *Space, userID int64) error {
 	} else if ban != nil {
 		return ErrBanned
 	}
+	if sp.AgeRestricted {
+		if err := s.checkAge(ctx, userID); err != nil {
+			return err
+		}
+	}
 	if sp.FederationPolicy == FederationAnyone {
 		return nil
 	}

@@ -505,6 +505,10 @@ type FeatureFlags struct {
 	// fetches the template from discord.com (DISCORD_TEMPLATES, on by default). Off, the
 	// instance never contacts Discord for it.
 	DiscordTemplates bool
+	// AgeRestricted lets this instance's spaces have rooms for people aged 18 and over, and shows
+	// its adults those of other instances (AGE_RESTRICTED_ROOMS, off by default). Off, nobody here
+	// sees such a room or joins such a space (spaces/age.go).
+	AgeRestricted bool
 	// DeviceIdleDays is how long an encryption device may go unused before it is removed
 	// (DEVICE_IDLE_DAYS, 90 by default, at least 30; 0 keeps every device). See
 	// devices.StartIdleDeviceSweeper.
@@ -755,6 +759,7 @@ func Load() (*Config, error) {
 
 			DiscoverFederation:   getEnvBool("DISCOVER_FEDERATION", true),
 			DiscordTemplates:     getEnvBool("DISCORD_TEMPLATES", true),
+			AgeRestricted:        getEnvBool("AGE_RESTRICTED_ROOMS", false),
 			DeviceIdleDays:       deviceIdleDays(getEnvInt("DEVICE_IDLE_DAYS", 90)),
 			BlockDisposableEmail: getEnvBool("EMAIL_BLOCK_DISPOSABLE", true),
 			BlockedEmailDomains:  cleanDomains(getEnvArray("EMAIL_BLOCKED_DOMAINS", nil)),

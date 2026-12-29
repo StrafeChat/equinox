@@ -77,6 +77,9 @@ type Features struct {
 	// DiscordTemplates: a space can be created from a Discord server template, which this
 	// instance fetches from discord.com (DISCORD_TEMPLATES).
 	DiscordTemplates Feature `json:"discord_templates"`
+	// AgeRestricted: this instance has rooms and spaces for people aged 18 and over
+	// (AGE_RESTRICTED_ROOMS). Off, it shows none, wherever they are.
+	AgeRestricted Feature `json:"age_restricted"`
 	// DeviceIdleDays is how long an encryption device may go unused before this instance
 	// removes it (DEVICE_IDLE_DAYS). Zero: never.
 	DeviceIdleDays int `json:"device_idle_days"`
@@ -250,6 +253,7 @@ func (h *Handler) Index(c fiber.Ctx) error {
 			RecentActivity:   Feature{Enabled: true},
 			SSO:              ssoFeature(h.cfg),
 			DiscordTemplates: Feature{Enabled: h.cfg.Flags.DiscordTemplates},
+			AgeRestricted:    Feature{Enabled: h.cfg.Flags.AgeRestricted},
 			DeviceIdleDays:   h.cfg.Flags.DeviceIdleDays,
 		},
 		Services: services(h.cfg),

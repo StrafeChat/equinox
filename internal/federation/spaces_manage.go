@@ -381,7 +381,9 @@ func (s *Service) applyRelay(ctx context.Context, origin string, ev RelayEvent) 
 		if err != nil {
 			return err
 		}
-		_, err = s.applyMessageEvent(ctx, origin, sc, b)
+		if _, err = s.applyMessageEvent(ctx, origin, sc, b); errors.Is(err, errNotKept) {
+			return nil
+		}
 		return err
 	case "/rooms/messages/delete":
 		var b MessageDelete
@@ -460,6 +462,7 @@ type manageSpacePatch struct {
 
 	FederationPolicy    *int      `json:"federation_policy,omitempty"`
 	FederationInstances *[]string `json:"federation_instances,omitempty"`
+	AgeRestricted       *bool     `json:"age_restricted,omitempty"`
 }
 
 type manageImage struct {
@@ -579,6 +582,9 @@ type manageRoomCreate struct {
 	UserLimit   *int   `json:"user_limit,omitempty"`
 	Bitrate     *int   `json:"bitrate,omitempty"`
 	Stage       bool   `json:"stage,omitempty"`
+
+	AgeRestricted bool `json:"age_restricted,omitempty"`
+	Spoiler       bool `json:"spoiler,omitempty"`
 	// LinkURL and Forum as in spaces.CreateRoomInput. Custom emoji in a forum's tags keep the
 	// origin's ids on every instance.
 	LinkURL string               `json:"link_url,omitempty"`
@@ -590,14 +596,14 @@ type manageRoomCreate struct {
 func roomCreateParams(in *spaces.CreateRoomInput) manageRoomCreate {
 	return manageRoomCreate{
 		Name: in.Name, Type: in.Type, E2EEEnabled: in.E2EEEnabled, UserLimit: in.UserLimit, Bitrate: in.Bitrate,
-		Stage: in.Stage, LinkURL: in.LinkURL, Forum: in.Forum,
+		Stage: in.Stage, LinkURL: in.LinkURL, Forum: in.Forum, AgeRestricted: in.AgeRestricted, Spoiler: in.Spoiler,
 	}
 }
 
 func (p manageRoomCreate) input() *spaces.CreateRoomInput {
 	return &spaces.CreateRoomInput{
 		Name: p.Name, Type: p.Type, E2EEEnabled: p.E2EEEnabled, UserLimit: p.UserLimit, Bitrate: p.Bitrate,
-		Stage: p.Stage, LinkURL: p.LinkURL, Forum: p.Forum,
+		Stage: p.Stage, LinkURL: p.LinkURL, Forum: p.Forum, AgeRestricted: p.AgeRestricted, Spoiler: p.Spoiler,
 	}
 }
 
@@ -828,7 +834,7 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			WidgetEnabled: p.WidgetEnabled, WidgetRoomID: p.WidgetRoom,
 			BirthdayChannelID: p.BirthdayRoom, BirthdayMessage: p.BirthdayMessage,
 			VerificationLevel: p.VerificationLevel, AutomodFlags: p.AutomodFlags, AutomodMentionLimit: p.AutomodMentionLimit,
-			FederationPolicy: p.FederationPolicy, FederationInstances: p.FederationInstances,
+			FederationPolicy: p.FederationPolicy, FederationInstances: p.FederationInstances, AgeRestricted: p.AgeRestricted,
 		}
 		updated, err := svc.PatchSpace(ctx, actor.ID, spaceID, in)
 		if err != nil {
@@ -1499,7 +1505,7 @@ func (s *Service) RemotePatchSpace(ctx context.Context, origin string, spaceID i
 		Name: in.Name, Description: in.Description, SystemRoomFlags: in.SystemRoomFlags, DefaultMessageNotif: in.DefaultMessageNotif,
 		AFKTimeout: in.AFKTimeout, WidgetEnabled: in.WidgetEnabled, BirthdayMessage: in.BirthdayMessage,
 		VerificationLevel: in.VerificationLevel, AutomodFlags: in.AutomodFlags, AutomodMentionLimit: in.AutomodMentionLimit,
-		FederationPolicy: in.FederationPolicy, FederationInstances: in.FederationInstances,
+		FederationPolicy: in.FederationPolicy, FederationInstances: in.FederationInstances, AgeRestricted: in.AgeRestricted,
 	}
 	var err error
 	if p.SystemRoom, err = s.optOriginRoomID(ctx, origin, in.SystemRoomID); err != nil {
@@ -1514,7 +1520,7 @@ func (s *Service) RemotePatchSpace(ctx context.Context, origin string, spaceID i
 	if p.BirthdayRoom, err = s.optOriginRoomID(ctx, origin, in.BirthdayChannelID); err != nil {
 		return nil, spaces.ErrInvalidBirthdayRoom
 	}
-	policed := in.FederationPolicy != nil
+	policed := in.FederationPolicy != nil || in.AgeRestricted != nil
 	if err := s.manage(ctx, origin, spaceID, user, "space.patch", p, nil); err != nil {
 		var oe *spaces.OriginError
 		if policed && errors.As(err, &oe) && oe.Message == spaces.ErrNothingToPatch.Error() {
@@ -1523,7 +1529,8 @@ func (s *Service) RemotePatchSpace(ctx context.Context, origin string, spaceID i
 		return nil, err
 	}
 	sp, err := s.spaceSvc.GetSpace(ctx, spaceID)
-	if err == nil && sp != nil && policed && sp.FederationPolicy != *in.FederationPolicy {
+	if err == nil && sp != nil && ((in.FederationPolicy != nil && sp.FederationPolicy != *in.FederationPolicy) ||
+		(in.AgeRestricted != nil && sp.AgeRestricted != *in.AgeRestricted)) {
 		// An origin from before the setting ignores it, and nobody should think it is on.
 		return nil, spaces.ErrOriginLacksOperation
 	}
@@ -1902,7 +1909,14 @@ func (s *Service) RemoteUpdateRoom(ctx context.Context, origin string, spaceID i
 	if err != nil {
 		return err
 	}
-	return s.manage(ctx, origin, spaceID, user, "room.update", manageRoomUpdate{Room: oid, Update: *in}, nil)
+	if err := s.manage(ctx, origin, spaceID, user, "room.update", manageRoomUpdate{Room: oid, Update: *in}, nil); err != nil || (in.AgeRestricted == nil && in.Spoiler == nil) {
+		return err
+	}
+	if room, err := s.roomRepo.GetByID(ctx, roomID); err == nil && room != nil &&
+		((in.AgeRestricted != nil && room.IsAgeRestricted() != *in.AgeRestricted) || (in.Spoiler != nil && room.IsSpoiler() != *in.Spoiler)) {
+		return spaces.ErrOriginLacksOperation // an origin from before a mark ignores it
+	}
+	return nil
 }
 
 func (s *Service) RemoteDeleteRoom(ctx context.Context, origin string, spaceID int64, user *auth.User, roomID int64) error {

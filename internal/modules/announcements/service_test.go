@@ -65,6 +65,11 @@ func (m memRooms) GetByID(_ context.Context, id int64) (*rooms.Room, error) { re
 type memSpaces struct {
 	perms map[[2]int64]int64 // (user, room) -> bits
 	names map[int64]string
+	adult map[int64]bool // room -> age-restricted
+}
+
+func (s *memSpaces) RoomAgeRestricted(_ context.Context, room *rooms.Room) (bool, error) {
+	return s.adult[room.ID], nil
 }
 
 func (s *memSpaces) EffectiveChannelPermissions(_ context.Context, userID, _, roomID int64) (int64, error) {
@@ -467,4 +472,16 @@ func equal(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestAgeRestrictedRoomIsNotPublished(t *testing.T) {
+	f := newFixture()
+	f.sp.adult = map[int64]bool{annRoom: true}
+	f.message(500, annRoom, alice, "hi")
+	if _, err := f.svc.Follow(context.Background(), &auth.User{ID: alice}, annRoom, target); !errors.Is(err, ErrAgeRestricted) {
+		t.Errorf("follow: %v", err)
+	}
+	if _, err := f.svc.Publish(context.Background(), &auth.User{ID: alice}, annRoom, 500); !errors.Is(err, ErrAgeRestricted) {
+		t.Errorf("publish: %v", err)
+	}
 }

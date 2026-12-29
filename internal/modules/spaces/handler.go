@@ -138,7 +138,7 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, ErrNotMember), errors.Is(err, ErrMissingPerm), errors.Is(err, ErrRoleHierarchy),
 		errors.Is(err, ErrCannotModerateOwner), errors.Is(err, ErrCannotTimeoutAdmin), errors.Is(err, ErrNotSpaceOwner), errors.Is(err, ErrPermissionEscalation),
-		errors.Is(err, ErrInsufficientSpacePermission), errors.Is(err, ErrBanned), errors.Is(err, ErrInstanceNotAdmitted), errors.Is(err, ErrNotNoteAuthor), errors.Is(err, ErrBotRSVP),
+		errors.Is(err, ErrInsufficientSpacePermission), errors.Is(err, ErrBanned), errors.Is(err, ErrInstanceNotAdmitted), errors.Is(err, ErrUnderage), errors.Is(err, ErrAgeRestrictedOff), errors.Is(err, ErrUnderageManager), errors.Is(err, ErrNotNoteAuthor), errors.Is(err, ErrBotRSVP),
 		errors.Is(err, ErrCannotChangeNickname), errors.Is(err, ErrCannotChangeOwnerNickname), errors.Is(err, ErrNotOwnProfile),
 		errors.Is(err, ErrCannotResetOwnerProfile):
 		return http.StatusForbidden, err.Error(), true
@@ -385,6 +385,7 @@ func spaceToJSON(s *Space) fiber.Map {
 		"automod_mention_limit":         s.AutomodMentionLimit,
 		"federation_policy":             s.FederationPolicy,
 		"federation_instances":          s.AdmittedInstances(),
+		"age_restricted":                s.AgeRestricted,
 		"created_at":                    s.CreatedAt,
 		"updated_at":                    s.UpdatedAt,
 	}
@@ -1143,6 +1144,9 @@ type postRoomRequest struct {
 	Stage       bool                 `json:"stage,omitempty"`
 	LinkURL     string               `json:"link_url,omitempty"`
 	Forum       *rooms.ForumSettings `json:"forum,omitempty"`
+
+	AgeRestricted bool `json:"age_restricted,omitempty"`
+	Spoiler       bool `json:"spoiler,omitempty"`
 }
 
 // PostRoom POST /spaces/:id/rooms
@@ -1159,7 +1163,7 @@ func (h *Handler) PostRoom(c fiber.Ctx) error {
 	if err := json.Unmarshal(c.Body(), &raw); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
 	}
-	body := CreateRoomInput{Name: raw.Name, Type: raw.Type, E2EEEnabled: raw.E2EEEnabled, UserLimit: raw.UserLimit, Bitrate: raw.Bitrate, Stage: raw.Stage, LinkURL: raw.LinkURL, Forum: raw.Forum}
+	body := CreateRoomInput{Name: raw.Name, Type: raw.Type, E2EEEnabled: raw.E2EEEnabled, UserLimit: raw.UserLimit, Bitrate: raw.Bitrate, Stage: raw.Stage, LinkURL: raw.LinkURL, Forum: raw.Forum, AgeRestricted: raw.AgeRestricted, Spoiler: raw.Spoiler}
 	if raw.ParentID != nil && strings.TrimSpace(*raw.ParentID) != "" {
 		pid, err := id.Parse(strings.TrimSpace(*raw.ParentID))
 		if err != nil {

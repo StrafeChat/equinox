@@ -88,6 +88,7 @@ type Channel struct {
 	Name                 string         `json:"name"`
 	Position             int            `json:"position"`
 	Topic                string         `json:"topic"`
+	NSFW                 bool           `json:"nsfw"`
 	Bitrate              int            `json:"bitrate"`
 	UserLimit            int            `json:"user_limit"`
 	RateLimitPerUser     int            `json:"rate_limit_per_user"`

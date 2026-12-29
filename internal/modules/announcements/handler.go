@@ -38,6 +38,8 @@ func (h *Handler) fail(c fiber.Ctx, err error, _ string) error {
 		return c.Status(http.StatusTooManyRequests).JSON(fiber.Map{"error": err.Error(), "code": "publish_rate_limited", "retry_after": secs})
 	case errors.Is(err, ErrNotAnnouncement):
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "not_announcement"})
+	case errors.Is(err, ErrAgeRestricted):
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "age_restricted"})
 	case errors.Is(err, ErrFollowSelf):
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "follow_self"})
 	case errors.Is(err, ErrNoAccess), errors.Is(err, messages.ErrRoomNotFound):

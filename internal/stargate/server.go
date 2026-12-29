@@ -244,6 +244,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	readyUser["pronouns"] = user.Pronouns
 	readyUser["birthday_opt_in"] = user.BirthdayOptIn
+	readyUser["underage"] = user.Underage()
 	readyUser["block_bot_pms"] = user.BlockBotPMs
 	if b := auth.BirthdayMMDD(user); b != "" {
 		readyUser["birthday"] = b

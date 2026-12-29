@@ -1131,6 +1131,11 @@ func (s *Service) assertOverrideRoom(ctx context.Context, spaceID, roomID int64)
 // UpdateRoom applies a partial update to a room's metadata and/or its E2EE setting.
 // Requires ManageRooms.
 func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64, in *UpdateRoomInput) error {
+	if in != nil && in.AgeRestricted != nil {
+		if err := s.checkAgeMark(ctx, actorID, *in.AgeRestricted); err != nil {
+			return err
+		}
+	}
 	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
 		return err
 	} else if origin != "" {
@@ -1139,7 +1144,7 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 	if err := s.canManageRooms(ctx, actorID, spaceID); err != nil {
 		return err
 	}
-	if in == nil || (in.Name == nil && in.Topic == nil && in.SlowmodeSeconds == nil && in.E2EEEnabled == nil &&
+	if in == nil || (in.AgeRestricted == nil && in.Spoiler == nil && in.Name == nil && in.Topic == nil && in.SlowmodeSeconds == nil && in.E2EEEnabled == nil &&
 		in.UserLimit == nil && in.Bitrate == nil && in.PermissionsSynced == nil && in.Announcement == nil &&
 		in.LinkURL == nil && in.Forum == nil) {
 		return ErrNothingToPatch
@@ -1266,6 +1271,33 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		}
 	}
 
+	var beforeAge *Snapshot // from before the age restriction changed
+	if in.AgeRestricted != nil {
+		if !rooms.IsSpaceChannel(room.Type) {
+			return ErrInvalidRoomType
+		}
+		if *in.AgeRestricted != room.IsAgeRestricted() {
+			if beforeAge, err = s.Snapshot(ctx, spaceID); err != nil {
+				return err
+			}
+			if err := s.roomRepo.UpdateRoomAgeRestricted(ctx, roomID, *in.AgeRestricted); err != nil {
+				return err
+			}
+			s.invalidateSnapshot(ctx, spaceID)
+		}
+	}
+
+	if in.Spoiler != nil {
+		if !canBeSpoiler(room.Type) {
+			return ErrInvalidRoomType
+		}
+		if *in.Spoiler != room.IsSpoiler() {
+			if err := s.roomRepo.UpdateRoomSpoiler(ctx, roomID, *in.Spoiler); err != nil {
+				return err
+			}
+		}
+	}
+
 	// Voice settings. Only voice rooms have a connection cap or a bitrate.
 	if in.UserLimit != nil || in.Bitrate != nil {
 		if room.Type != rooms.TypeSpaceVoice {
@@ -1317,6 +1349,8 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 			"permissions_synced": updated.PermissionsSynced != nil && *updated.PermissionsSynced,
 			"announcement":       updated.IsAnnouncement(),
 			"stage":              updated.IsStage(),
+			"age_restricted":     updated.IsAgeRestricted(),
+			"spoiler":            updated.IsSpoiler(),
 			"link_url":           updated.LinkURL,
 			"forum":              updated.Forum,
 			"updated_at":         updated.UpdatedAt,
@@ -1330,6 +1364,8 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		diff(changes, "bitrate", room.Bitrate, updated.Bitrate)
 		diff(changes, "permissions_synced", room.PermissionsSynced != nil && *room.PermissionsSynced, updated.PermissionsSynced != nil && *updated.PermissionsSynced)
 		diff(changes, "announcement", room.IsAnnouncement(), updated.IsAnnouncement())
+		diff(changes, "age_restricted", room.IsAgeRestricted(), updated.IsAgeRestricted())
+		diff(changes, "spoiler", room.IsSpoiler(), updated.IsSpoiler())
 		diff(changes, "link_url", room.LinkURL, updated.LinkURL)
 		if forum != nil {
 			changes["forum"] = change{New: "updated"}
@@ -1338,6 +1374,9 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 			s.audit(ctx, spaceID, actorID, AuditRoomUpdate, id.Format(roomID), changes, "")
 		}
 		s.fedRoomChanged(ctx, spaceID, roomID, false)
+	}
+	if beforeAge != nil {
+		s.viewChangedSince(ctx, spaceID, beforeAge)
 	}
 	if e2eeTurnedOn {
 		// Clients only rotate a room's Megolm session on membership changes while the room
@@ -1481,8 +1520,18 @@ func (s *Service) DeleteRoom(ctx context.Context, actorID, spaceID, roomID int64
 	return nil
 }
 
+// canBeSpoiler: a section has nothing to hide and a link room nothing in it.
+func canBeSpoiler(roomType int) bool {
+	return rooms.IsSpaceChannel(roomType) && roomType != rooms.TypeLink
+}
+
 // CreateRoom creates a new room or section in the space. Requires ManageRooms.
 func (s *Service) CreateRoom(ctx context.Context, actorID, spaceID int64, in *CreateRoomInput) (*rooms.Room, error) {
+	if in.AgeRestricted {
+		if err := s.checkAgeMark(ctx, actorID, true); err != nil {
+			return nil, err
+		}
+	}
 	if origin, actor, err := s.remoteSpace(ctx, actorID, spaceID); err != nil {
 		return nil, err
 	} else if origin != "" {
@@ -1494,7 +1543,7 @@ func (s *Service) CreateRoom(ctx context.Context, actorID, spaceID int64, in *Cr
 	if !rooms.IsSpaceChannel(in.Type) && in.Type != rooms.TypeRoomSection {
 		return nil, ErrInvalidRoomType
 	}
-	if in.Stage && in.Type != rooms.TypeSpaceVoice {
+	if (in.Stage && in.Type != rooms.TypeSpaceVoice) || (in.AgeRestricted && !rooms.IsSpaceChannel(in.Type)) || (in.Spoiler && !canBeSpoiler(in.Type)) {
 		return nil, ErrInvalidRoomType
 	}
 	var linkURL string
@@ -1559,6 +1608,12 @@ func (s *Service) CreateRoom(ctx context.Context, actorID, spaceID int64, in *Cr
 		SlowmodeSeconds: 0,
 		LinkURL:         linkURL,
 		Forum:           forum,
+	}
+	if in.AgeRestricted {
+		room.AgeRestricted = &in.AgeRestricted
+	}
+	if in.Spoiler {
+		room.Spoiler = &in.Spoiler
 	}
 	if in.Type == rooms.TypeSpaceText || in.Type == rooms.TypeSpaceVoice {
 		// Off unless explicitly requested at creation, and only text rooms can opt in.
@@ -1629,6 +1684,12 @@ func RoomMap(r *rooms.Room) map[string]interface{} {
 	}
 	if r.IsAnnouncement() {
 		m["announcement"] = true
+	}
+	if r.IsAgeRestricted() {
+		m["age_restricted"] = true
+	}
+	if r.IsSpoiler() {
+		m["spoiler"] = true
 	}
 	if r.Type == rooms.TypeLink {
 		m["link_url"] = r.LinkURL

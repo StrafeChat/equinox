@@ -446,7 +446,7 @@ func TestEverythingAboutANewRoomReachesTheOrigin(t *testing.T) {
 	yes, limit, bitrate := true, 7, 96000
 	in := &spaces.CreateRoomInput{
 		Name: "docs", Type: rooms.TypeLink, E2EEEnabled: &yes, UserLimit: &limit, Bitrate: &bitrate, Stage: true,
-		LinkURL: "https://strafe.chat/docs",
+		LinkURL: "https://strafe.chat/docs", AgeRestricted: true, Spoiler: true,
 		Forum: &rooms.ForumSettings{
 			Tags:       []rooms.ForumTag{{ID: 77, Name: "Bug", Emoji: &rooms.ForumEmoji{ID: 1234567890123456789}, Moderated: true}},
 			RequireTag: true, DefaultReaction: &rooms.ForumEmoji{Name: "👍"}, SortOrder: rooms.ForumSortCreation, Layout: rooms.ForumLayoutGallery,

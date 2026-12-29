@@ -290,6 +290,7 @@ func spaceToReadyMap(s *spaces.Space, snap *spaces.Snapshot) map[string]interfac
 		"automod_mention_limit":         s.AutomodMentionLimit,
 		"federation_policy":             s.FederationPolicy,
 		"federation_instances":          s.AdmittedInstances(),
+		"age_restricted":                s.AgeRestricted,
 		"created_at":                    s.CreatedAt,
 		"updated_at":                    s.UpdatedAt,
 	}

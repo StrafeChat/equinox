@@ -60,3 +60,26 @@ func TestValidRegistrationBirthdate(t *testing.T) {
 		t.Error("a UTC offset moved the birthday a day earlier")
 	}
 }
+
+func TestUnderage(t *testing.T) {
+	now := time.Now().UTC()
+	born := func(years, days int) time.Time { return now.AddDate(-years, 0, -days) }
+	remote := int64(1)
+	for name, tc := range map[string]struct {
+		u    *User
+		want bool
+	}{
+		"nobody":             {nil, false},
+		"no date":            {&User{}, false},
+		"15":                 {&User{DateOfBirth: born(15, 0)}, true},
+		"18 in a week":       {&User{DateOfBirth: born(18, -7)}, true},
+		"18 a week ago":      {&User{DateOfBirth: born(18, 7)}, false},
+		"40":                 {&User{DateOfBirth: born(40, 0)}, false},
+		"a bot":              {&User{DateOfBirth: born(1, 0), Bot: true}, false},
+		"another instance's": {&User{DateOfBirth: born(15, 0), HomeDomain: "b.example", RemoteID: &remote}, false},
+	} {
+		if got := tc.u.Underage(); got != tc.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

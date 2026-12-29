@@ -1055,12 +1055,13 @@ func (s *Service) ApplyMirrorSpace(ctx context.Context, sp *Space) error {
 		"automod_mention_limit":         sp.AutomodMentionLimit,
 		"federation_policy":             sp.FederationPolicy,
 		"federation_instances":          sp.AdmittedInstances(),
+		"age_restricted":                sp.AgeRestricted,
 		"birthday_channel_id":           nullableID(sp.BirthdayChannelID),
 		"birthday_message":              sp.BirthdayMessage,
 		"updated_at":                    sp.UpdatedAt,
 	}
 	var before *Snapshot
-	if sp.OwnerID != existing.OwnerID {
+	if sp.OwnerID != existing.OwnerID || sp.AgeRestricted != existing.AgeRestricted {
 		before, _ = s.Snapshot(ctx, sp.ID)
 	}
 	if err := s.repo.UpdateSpaceFields(ctx, sp.ID, set); err != nil {
@@ -1228,6 +1229,20 @@ func (s *Service) putMirrorRoom(ctx context.Context, spaceID int64, mr MirrorRoo
 		}
 		if room.Announcement != nil && existing.IsAnnouncement() != *room.Announcement {
 			if err := s.roomRepo.UpdateRoomAnnouncement(ctx, room.ID, *room.Announcement); err != nil {
+				return ch, err
+			}
+			ch.metadata = true
+		}
+		// Absent from an origin that predates the mark, like permissions_synced below.
+		if room.AgeRestricted != nil && existing.IsAgeRestricted() != *room.AgeRestricted {
+			if err := s.roomRepo.UpdateRoomAgeRestricted(ctx, room.ID, *room.AgeRestricted); err != nil {
+				return ch, err
+			}
+			ch.metadata = true
+			ch.visibility = true
+		}
+		if room.Spoiler != nil && existing.IsSpoiler() != *room.Spoiler {
+			if err := s.roomRepo.UpdateRoomSpoiler(ctx, room.ID, *room.Spoiler); err != nil {
 				return ch, err
 			}
 			ch.metadata = true
@@ -1456,6 +1471,8 @@ func mirrorRoomUpdatePayload(r *rooms.Room) map[string]interface{} {
 	payload["room_id"] = id.Format(r.ID)
 	payload["permissions_synced"] = r.PermissionsSynced != nil && *r.PermissionsSynced
 	payload["announcement"] = r.IsAnnouncement()
+	payload["age_restricted"] = r.IsAgeRestricted()
+	payload["spoiler"] = r.IsSpoiler()
 	if r.ParentID != nil {
 		payload["parent_id"] = id.Format(*r.ParentID)
 	} else {
@@ -1577,6 +1594,18 @@ func (s *Service) joinRemote(ctx context.Context, actorID int64, domain, code st
 	}
 	if user == nil || user.IsRemote() {
 		return nil, ErrNotMember
+	}
+	if user.Underage() || !s.ShowsAgeRestricted() {
+		// Only this instance can refuse them, so it looks at the space first.
+		p, err := s.fed.PreviewRemoteInvite(ctx, domain, code)
+		if err != nil {
+			return nil, err
+		}
+		if p.Space.AgeRestricted {
+			if err := s.checkAge(ctx, actorID); err != nil {
+				return nil, err
+			}
+		}
 	}
 	sp, err := s.fed.JoinRemoteSpace(ctx, domain, code, user)
 	if err != nil {

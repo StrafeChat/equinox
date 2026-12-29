@@ -302,6 +302,8 @@ func announcementFail(c fiber.Ctx, err error) error {
 	switch {
 	case errors.Is(err, announcements.ErrNotAnnouncement):
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error(), "code": "not_announcement"})
+	case errors.Is(err, announcements.ErrAgeRestricted):
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "age_restricted"})
 	case errors.Is(err, announcements.ErrNoAccess):
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "unknown room"})
 	}

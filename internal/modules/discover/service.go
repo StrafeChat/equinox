@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -299,14 +300,17 @@ func (s *Service) Review(ctx context.Context, actorID int64, kind string, id int
 // ---- the directory ------------------------------------------------------------------------
 
 // Directory is the approved listings of one kind, optionally narrowed by a search over
-// name, tagline, description and tags.
-func (s *Service) Directory(ctx context.Context, kind, query string) ([]Entry, error) {
+// name, tagline, description and tags. Age-restricted spaces are left out unless asked for.
+func (s *Service) Directory(ctx context.Context, kind, query string, ageRestricted bool) ([]Entry, error) {
 	if !validKind(kind) {
 		return nil, ErrInvalidKind
 	}
 	entries, err := s.approved(ctx, kind)
 	if err != nil {
 		return nil, err
+	}
+	if !ageRestricted || !s.spaces.ShowsAgeRestricted() {
+		entries = slices.DeleteFunc(slices.Clone(entries), func(e Entry) bool { return e.Space != nil && e.Space.AgeRestricted })
 	}
 	// Spaces and bots listed by the instances we federate with sit on the same page, sorted in
 	// with ours. They are never part of `approved`, which is what this instance shares onward -
@@ -447,7 +451,7 @@ func (s *Service) entry(ctx context.Context, l *Listing, admin bool) (Entry, boo
 			logger.Err("discover", err, map[string]any{"space_id": sp.ID, "stage": "events"})
 		}
 		e.Space = &SpaceCard{ID: id.Format(sp.ID), Name: sp.Name, NameAcronym: sp.NameAcronym, Icon: sp.Icon, Banner: sp.Banner, Description: sp.Description, MemberCount: members, OnlineCount: online, Events: events,
-			FederationPolicy: sp.FederationPolicy, FederationInstances: sp.FederationInstances}
+			FederationPolicy: sp.FederationPolicy, FederationInstances: sp.FederationInstances, AgeRestricted: sp.AgeRestricted}
 	case KindBot:
 		app, err := s.apps.GetByID(ctx, l.ID)
 		if err != nil {

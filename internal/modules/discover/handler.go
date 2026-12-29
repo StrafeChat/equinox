@@ -154,10 +154,11 @@ func (h *Handler) DeleteTheme(c fiber.Ctx) error {
 }
 
 func (h *Handler) directory(c fiber.Ctx, kind string) error {
-	if _, ok := h.actor(c); !ok {
+	user, ok := h.actor(c)
+	if !ok {
 		return nil
 	}
-	entries, err := h.svc.Directory(c.Context(), kind, c.Query("q"))
+	entries, err := h.svc.Directory(c.Context(), kind, c.Query("q"), c.Query("age_restricted") == "true" && !user.Underage())
 	if err != nil {
 		return errorFor(c, err)
 	}

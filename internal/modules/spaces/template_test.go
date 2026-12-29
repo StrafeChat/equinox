@@ -82,7 +82,7 @@ func TestBuildTemplatePlan(t *testing.T) {
 	if err := json.Unmarshal([]byte(richTemplate), &tpl); err != nil {
 		t.Fatal(err)
 	}
-	p := buildTemplatePlan(&tpl)
+	p := buildTemplatePlan(&tpl, true)
 	if p.name != "Gaming Hub" || p.description != "A place to play" {
 		t.Fatalf("name/description: %q %q", p.name, p.description)
 	}

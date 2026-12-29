@@ -149,6 +149,21 @@ func TestProcessEveryoneAndRoleMentions(t *testing.T) {
 	}
 }
 
+func TestSpoilerRoomIsNotPreviewed(t *testing.T) {
+	w := newWorld(t)
+	w.dir.rooms[channelID].Spoiler = true
+	for _, room := range []struct {
+		id  int64
+		typ int
+	}{{channelID, roomTypeSpaceText}, {threadID, roomTypeThread}} {
+		w.svc.process(context.Background(), msgJob(room.id, room.typ, "the butler did it", false, []int64{bob}, []int64{bob}))
+	}
+	got := w.received(t)
+	if len(got[bob]) != 2 || got[bob][0].Body != "" || got[bob][1].Body != "" || got[bob][0].RoomName == "" {
+		t.Errorf("bob got %+v", got[bob])
+	}
+}
+
 func TestProcessE2EEMessageCarriesNoBody(t *testing.T) {
 	w := newWorld(t)
 	// Even if a producer slipped text in, an E2EE message never shows it.

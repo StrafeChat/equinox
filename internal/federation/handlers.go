@@ -505,6 +505,9 @@ func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomSc
 			return m, nil
 		}
 	}
+	if err := s.keepsContent(ctx, sc); err != nil {
+		return nil, err
+	}
 	msg, err := s.messageFromEvent(ctx, from, sc, ev)
 	if err != nil {
 		return nil, err
@@ -524,6 +527,24 @@ func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomSc
 		logger.Err("federation", err, map[string]any{"room_id": sc.room.ID, "message_id": msg.ID})
 	}
 	return msg, nil
+}
+
+// errNotKept: a relay this instance takes note of and does nothing with. The peer is answered as if
+// it had: a refusal would be logged there for every message.
+var errNotKept = errors.New("no copy of this room is kept here")
+
+// keepsContent is errNotKept for an age-restricted room of another instance where the operator does
+// not have them: nobody here could read a copy. Its history is read from the origin should that
+// change.
+func (s *Service) keepsContent(ctx context.Context, sc *roomScope) error {
+	if sc.spaceID == 0 || sc.hostedHere || s.spaceSvc == nil || s.spaceSvc.ShowsAgeRestricted() {
+		return nil
+	}
+	restricted, err := s.spaceSvc.RoomAgeRestricted(ctx, sc.room)
+	if err == nil && restricted {
+		err = errNotKept
+	}
+	return err
 }
 
 // localMessageID maps a message reference to this instance's id for it (0 if unknown). A
@@ -824,6 +845,8 @@ func (h *Handler) MessageCreate(c fiber.Ctx) error {
 	switch {
 	case err == nil:
 		return c.Status(http.StatusCreated).JSON(fiber.Map{"message_id": id.Format(msg.ID)})
+	case errors.Is(err, errNotKept):
+		return c.SendStatus(http.StatusNoContent)
 	case errors.Is(err, errNotInRoom):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "sender is not in this room"})
 	case errors.Is(err, messages.ErrInvalidInput):
@@ -856,6 +879,11 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 	msgID := h.localMessageID(c, sc, body.Message)
 	if msgID == 0 {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
+	}
+	if err := h.svc.keepsContent(c.Context(), sc); errors.Is(err, errNotKept) {
+		return c.SendStatus(http.StatusNoContent)
+	} else if err != nil {
+		return fail(c, err, nil)
 	}
 	clear := !messages.Encrypted(sc.room)
 	if !clear && body.Ciphertext == "" {
