@@ -136,7 +136,7 @@ func (s *Service) DeleteCopy(ctx context.Context, webhookID, roomID, msgID int64
 		return err
 	}
 	m.SetAttachments(nil) // not ours: removeMessage must not look for them in this room
-	return s.removeMessage(ctx, room, room.ID, nil, m, 0)
+	return s.removeMessage(ctx, room, room.ID, nil, m, 0, false)
 }
 
 // PublishableMessage loads a message of an announcement room that Publish may send, with the

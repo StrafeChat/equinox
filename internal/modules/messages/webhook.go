@@ -502,7 +502,7 @@ func (s *Service) DeleteWebhookMessage(ctx context.Context, webhookID, roomID, m
 	if err != nil {
 		return err
 	}
-	return s.removeMessage(ctx, room, roomID, nil, m, 0)
+	return s.removeMessage(ctx, room, roomID, nil, m, 0, false)
 }
 
 // webhookAuthorJSON is the `author` of a webhook message, Discord's shape: the webhook's id,

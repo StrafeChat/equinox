@@ -447,6 +447,14 @@ Go identifiers, error strings, docs:
   message, a room or its plaintext drops the versions (`dropVersions`, `rooms.ForgetEdits`). Bridged
   people are left out: nothing can tell them. No event, log or relay carries a version; a mirror asks
   the origin (`POST /spaces/messages/edits`), which checks the member.
+- **Message retention (`rooms/retention.go` has the rule, `messages/retention.go` deletes)**: messages go
+  once they are `retention_days` old, a room's own number before its space's, threads as their room.
+  Off by default. Forums, PMs and pinned messages are left alone, nothing goes in the first 24 hours
+  after a change, and only the origin deletes. It is a real delete (`removeMessage` with `expired`), so
+  anything new a delete has to clean up is covered; the bridge feed is the one thing not told. A space
+  with a rule is in `retention_spaces`, how far each room got in `retention_progress`: a new way to
+  set a rule calls `noteRetention` first. Work stays slow on purpose, since every delete goes to the
+  space's other instances through the outbox its new messages use.
 - **Spoiler rooms (`rooms.spoiler`)** are the client's to ask about and keep nobody out. The server's
   part is to leave what was said out of push previews (`push/payload.go`).
 - **Which instances a space lets in (`spaces/service_federation_policy.go`, `federation/space_policy.go`)**:

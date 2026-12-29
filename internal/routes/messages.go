@@ -50,6 +50,7 @@ func SetupMessagesRoutes(d Deps) {
 	registerCommandRoutes(d, requireAuth, msgSvc, roomRepo, spaceSvc, userRepo)
 	registerSavedRoutes(d, requireAuth, msgSvc)
 	registerScheduledRoutes(d, requireAuth, msgSvc)
+	msgSvc.StartRetention(context.Background()) // last: deleting uses everything wired above
 
 	r := d.App.Group("/rooms", requireAuth)
 	// Uploads are the one message action that costs disk: cap them per account so a flood

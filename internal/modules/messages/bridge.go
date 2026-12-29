@@ -385,7 +385,7 @@ func (s *Service) DeleteBridgeMessage(ctx context.Context, bridgeID, driverID, r
 	if err != nil {
 		return err
 	}
-	return s.removeMessage(ctx, room, roomID, nil, m, driverID)
+	return s.removeMessage(ctx, room, roomID, nil, m, driverID, false)
 }
 
 // ReactAsPuppet adds (or, with remove, withdraws) a puppet's reaction. The reactor is the

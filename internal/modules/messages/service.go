@@ -207,6 +207,10 @@ type SpaceChannelAuth interface {
 	InviteBelongsToSpace(ctx context.Context, code string, spaceID int64) (bool, error)
 	// KeepsEdits: whether the space keeps what its messages said before an edit (edit_history.go).
 	KeepsEdits(ctx context.Context, spaceID int64) (bool, error)
+	// RetentionRooms are a space's rooms whose old messages are to go, RoomRetention is one room's rule
+	// as it stands now (retention.go).
+	RetentionRooms(ctx context.Context, spaceID int64) ([]*rooms.Room, error)
+	RoomRetention(ctx context.Context, roomID int64) (*rooms.Room, rooms.Retention, error)
 }
 
 // ThreadHooks is what a message in a thread tells the threads module: it is active again,
@@ -1764,13 +1768,14 @@ func (s *Service) Delete(ctx context.Context, userID, roomID, msgID int64) error
 			return ErrForbidden
 		}
 	}
-	return s.removeMessage(ctx, room, roomID, participants, msg, userID)
+	return s.removeMessage(ctx, room, roomID, participants, msg, userID, false)
 }
 
 // removeMessage soft-deletes a message whose deletion is authorized, with everything a delete
 // sets right (pin, thread count, badges, read cursors, files) and tells the room and the
-// federation. actorID is who deleted it (0 for a webhook deleting its own).
-func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID int64, participants []int64, msg *Message, actorID int64) error {
+// federation. actorID is who deleted it (0 for a webhook deleting its own); expired says that nobody
+// did, the room's retention rule ran out on it.
+func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID int64, participants []int64, msg *Message, actorID int64, expired bool) error {
 	msgID := msg.ID
 	ctx, gatewayReceipt := beginGatewayMutation(ctx, s.repo)
 	if deleted, err := s.repo.SoftDelete(ctx, roomID, msgID); err != nil || !deleted {
@@ -1786,8 +1791,11 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 	// resolve the real recipient set (the space's members) first - passing the empty slice left
 	// every member's rooms_by_user row and mention counter untouched, which is exactly why a
 	// deleted space-room message left a phantom unread / phantom mention badge that survived
-	// reloads. For PMs this is the participant list unchanged.
-	fanout := s.spaceParticipants(ctx, room, participants)
+	// reloads. For PMs this is the participant list unchanged. Only a mention needs the whole list.
+	fanout := participants
+	if len(msg.Mentions) > 0 || msg.MentionEveryone || len(msg.MentionRoles) > 0 {
+		fanout = s.spaceParticipants(ctx, room, participants)
+	}
 	// A mention inside the deleted message would otherwise leave a red badge nothing can clear:
 	// the read cursor (healed just below) can't advance past a message that no longer exists, so
 	// opening the room never acks it away. Roll the mention counter back by one for everyone who
@@ -1829,6 +1837,9 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 			"room_id":    id.Format(roomID),
 			"message_id": id.Format(msgID),
 		}
+		if expired {
+			payload["expired"] = true
+		}
 		if lastChanged {
 			if newLast != nil {
 				payload["last_message_id"] = id.Format(*newLast)
@@ -1841,7 +1852,8 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 	if s.federator != nil {
 		s.federator.AfterMessageDeleted(ctx, roomID, participants, msgID)
 	}
-	if s.bridgeFeed != nil {
+	// How long the other side of a bridge keeps things is its own affair.
+	if s.bridgeFeed != nil && !expired {
 		s.bridgeFeed.MessageDeleted(ctx, room, msg, actorID)
 	}
 	s.publishedDeleted(ctx, room, msg)

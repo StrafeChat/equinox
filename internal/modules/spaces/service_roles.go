@@ -1144,7 +1144,7 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 	if err := s.canManageRooms(ctx, actorID, spaceID); err != nil {
 		return err
 	}
-	if in == nil || (in.AgeRestricted == nil && in.Spoiler == nil && in.Name == nil && in.Topic == nil && in.SlowmodeSeconds == nil && in.E2EEEnabled == nil &&
+	if in == nil || (in.AgeRestricted == nil && in.Spoiler == nil && in.RetentionDays == nil && in.Name == nil && in.Topic == nil && in.SlowmodeSeconds == nil && in.E2EEEnabled == nil &&
 		in.UserLimit == nil && in.Bitrate == nil && in.PermissionsSynced == nil && in.Announcement == nil &&
 		in.LinkURL == nil && in.Forum == nil) {
 		return ErrNothingToPatch
@@ -1302,6 +1302,23 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		}
 	}
 
+	if in.RetentionDays != nil {
+		if !rooms.HasRetention(room.Type) {
+			return ErrInvalidRoomType
+		}
+		if !rooms.ValidRetention(*in.RetentionDays, true) {
+			return ErrInvalidRetention
+		}
+		if *in.RetentionDays != room.RetentionDays {
+			if err := s.noteRetention(ctx, spaceID, *in.RetentionDays); err != nil {
+				return err
+			}
+			if err := s.roomRepo.UpdateRoomRetention(ctx, roomID, *in.RetentionDays); err != nil {
+				return err
+			}
+		}
+	}
+
 	// Voice settings. Only voice rooms have a connection cap or a bitrate.
 	if in.UserLimit != nil || in.Bitrate != nil {
 		if room.Type != rooms.TypeSpaceVoice {
@@ -1355,6 +1372,7 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 			"stage":              updated.IsStage(),
 			"age_restricted":     updated.IsAgeRestricted(),
 			"spoiler":            updated.IsSpoiler(),
+			"retention_days":     updated.RetentionDays,
 			"link_url":           updated.LinkURL,
 			"forum":              updated.Forum,
 			"updated_at":         updated.UpdatedAt,
@@ -1370,6 +1388,7 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 		diff(changes, "announcement", room.IsAnnouncement(), updated.IsAnnouncement())
 		diff(changes, "age_restricted", room.IsAgeRestricted(), updated.IsAgeRestricted())
 		diff(changes, "spoiler", room.IsSpoiler(), updated.IsSpoiler())
+		diff(changes, "retention_days", room.RetentionDays, updated.RetentionDays)
 		diff(changes, "link_url", room.LinkURL, updated.LinkURL)
 		if forum != nil {
 			changes["forum"] = change{New: "updated"}
@@ -1694,6 +1713,9 @@ func RoomMap(r *rooms.Room) map[string]interface{} {
 	}
 	if r.IsSpoiler() {
 		m["spoiler"] = true
+	}
+	if r.RetentionDays != 0 {
+		m["retention_days"] = r.RetentionDays
 	}
 	if r.Type == rooms.TypeLink {
 		m["link_url"] = r.LinkURL

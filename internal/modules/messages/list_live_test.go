@@ -188,6 +188,25 @@ func TestLiveListAfterWindows(t *testing.T) {
 			t.Errorf("ListAfter(%d, %d): got %d rows, want %d\n got %v\nwant %v", tc.after-base, tc.limit, len(got), len(exp), ids(got), exp)
 		}
 	}
+	// What the retention job reads: from the beginning of time, and never the bound itself.
+	for _, tc := range []struct {
+		after, before int64
+		limit         int
+	}{{0, base + 100, 50}, {base + 60, base + 100, 50}, {0, quiet, 1000}, {base + 499, quiet + 3<<22, 50}, {0, base, 50}} {
+		got, err := r.ListOlder(ctx, room, tc.after, tc.before, tc.limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var exp []int64
+		for _, id := range want {
+			if id > tc.after && id < tc.before && len(exp) < tc.limit {
+				exp = append(exp, id)
+			}
+		}
+		if fmt.Sprint(ids(got)) != fmt.Sprint(exp) {
+			t.Errorf("ListOlder(%d, %d): got %v, want %v", tc.after, tc.before, ids(got), exp)
+		}
+	}
 }
 
 // MESSAGES_TEST_TABLETS=1 creates the keyspace with tablets (Scylla's default for new

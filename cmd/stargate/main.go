@@ -292,6 +292,7 @@ func spaceToReadyMap(s *spaces.Space, snap *spaces.Snapshot) map[string]interfac
 		"federation_instances":          s.AdmittedInstances(),
 		"age_restricted":                s.AgeRestricted,
 		"edit_history":                  s.EditHistory,
+		"retention_days":                s.RetentionDays,
 		"created_at":                    s.CreatedAt,
 		"updated_at":                    s.UpdatedAt,
 	}

@@ -1057,6 +1057,7 @@ func (s *Service) ApplyMirrorSpace(ctx context.Context, sp *Space) error {
 		"federation_instances":          sp.AdmittedInstances(),
 		"age_restricted":                sp.AgeRestricted,
 		"edit_history":                  sp.EditHistory,
+		"retention_days":                sp.RetentionDays,
 		"birthday_channel_id":           nullableID(sp.BirthdayChannelID),
 		"birthday_message":              sp.BirthdayMessage,
 		"updated_at":                    sp.UpdatedAt,
@@ -1244,6 +1245,12 @@ func (s *Service) putMirrorRoom(ctx context.Context, spaceID int64, mr MirrorRoo
 		}
 		if room.Spoiler != nil && existing.IsSpoiler() != *room.Spoiler {
 			if err := s.roomRepo.UpdateRoomSpoiler(ctx, room.ID, *room.Spoiler); err != nil {
+				return ch, err
+			}
+			ch.metadata = true
+		}
+		if existing.RetentionDays != room.RetentionDays {
+			if err := s.roomRepo.UpdateRoomRetention(ctx, room.ID, room.RetentionDays); err != nil {
 				return ch, err
 			}
 			ch.metadata = true
@@ -1474,6 +1481,7 @@ func mirrorRoomUpdatePayload(r *rooms.Room) map[string]interface{} {
 	payload["announcement"] = r.IsAnnouncement()
 	payload["age_restricted"] = r.IsAgeRestricted()
 	payload["spoiler"] = r.IsSpoiler()
+	payload["retention_days"] = r.RetentionDays
 	if r.ParentID != nil {
 		payload["parent_id"] = id.Format(*r.ParentID)
 	} else {

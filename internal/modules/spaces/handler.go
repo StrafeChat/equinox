@@ -154,7 +154,7 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		errors.Is(err, ErrAlreadyOwner), errors.Is(err, ErrSpaceNameMismatch), errors.Is(err, ErrInvalidBot),
 		errors.Is(err, ErrManagedRole), errors.Is(err, ErrNotLocalUser), errors.Is(err, ErrInvalidVerification),
 		errors.Is(err, ErrInvalidFederationPolicy), errors.Is(err, ErrInvalidFederationList), errors.Is(err, ErrFederationListWithoutUse),
-		errors.Is(err, ErrInvalidAutomodFlags), errors.Is(err, ErrInvalidMentionLimit),
+		errors.Is(err, ErrInvalidAutomodFlags), errors.Is(err, ErrInvalidMentionLimit), errors.Is(err, ErrInvalidRetention),
 		errors.Is(err, ErrInvalidNickname), errors.Is(err, ErrInvalidMemberAboutMe), errors.Is(err, ErrInvalidMemberBio),
 		errors.Is(err, ErrInvalidMemberPronouns), errors.Is(err, ErrInvalidProfileImage):
 		return http.StatusBadRequest, err.Error(), true
@@ -387,6 +387,7 @@ func spaceToJSON(s *Space) fiber.Map {
 		"federation_instances":          s.AdmittedInstances(),
 		"age_restricted":                s.AgeRestricted,
 		"edit_history":                  s.EditHistory,
+		"retention_days":                s.RetentionDays,
 		"created_at":                    s.CreatedAt,
 		"updated_at":                    s.UpdatedAt,
 	}

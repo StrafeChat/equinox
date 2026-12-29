@@ -76,6 +76,7 @@ type SpaceInfo struct {
 	BirthdayRoom        *string `json:"birthday_room,omitempty"`
 	BirthdayMessage     *string `json:"birthday_message,omitempty"`
 	EditHistory         *bool   `json:"edit_history,omitempty"`
+	RetentionDays       int     `json:"retention_days,omitempty"`
 	SpacePolicy                 // which instances the space lets accounts in from
 }
 
@@ -128,6 +129,8 @@ type SpaceRoomWire struct {
 	AgeRestricted *bool `json:"age_restricted,omitempty"`
 	// Spoiler: clients ask before opening the room.
 	Spoiler *bool `json:"spoiler,omitempty"`
+	// RetentionDays: rooms/retention.go. Only the origin deletes; a mirror hears of each message.
+	RetentionDays int `json:"retention_days,omitempty"`
 	// Stage marks a stage room (a voice room with speakers and an audience). It never changes
 	// after the room is made, so it is only sent when set; an instance that predates it shows
 	// a voice room where its people can listen.
@@ -492,6 +495,7 @@ func (s *Service) spaceInfo(ctx context.Context, sp *spaces.Space) SpaceInfo {
 		BirthdayRoom:          &birthdayRoom,
 		BirthdayMessage:       &birthdayMessage,
 		EditHistory:           &editHistory,
+		RetentionDays:         sp.RetentionDays,
 		SpacePolicy:           policyToWire(sp),
 	}
 	if owner, _ := s.users.GetByID(ctx, sp.OwnerID); owner != nil {
@@ -529,6 +533,7 @@ func (s *Service) roomWire(ctx context.Context, room *rooms.Room, ov spaces.Room
 	if rooms.IsSpaceChannel(room.Type) {
 		restricted, spoiler := room.IsAgeRestricted(), room.IsSpoiler()
 		w.AgeRestricted, w.Spoiler = &restricted, &spoiler
+		w.RetentionDays = room.RetentionDays
 	}
 	switch room.Type {
 	case rooms.TypeLink:
@@ -770,6 +775,10 @@ func (s *Service) applySpaceInfo(ctx context.Context, sp *spaces.Space, origin s
 	if info.EditHistory != nil {
 		sp.EditHistory = *info.EditHistory
 	}
+	sp.RetentionDays = 0
+	if rooms.ValidRetention(info.RetentionDays, false) {
+		sp.RetentionDays = info.RetentionDays
+	}
 	if info.BirthdayRoom != nil {
 		sp.BirthdayChannelID = roomID(*info.BirthdayRoom)
 	}
@@ -834,6 +843,9 @@ func (s *Service) mirrorRoom(ctx context.Context, origin string, w SpaceRoomWire
 	if rooms.IsSpaceChannel(w.Type) && w.Spoiler != nil {
 		spoiler := *w.Spoiler
 		room.Spoiler = &spoiler
+	}
+	if rooms.HasRetention(w.Type) && rooms.ValidRetention(w.RetentionDays, true) {
+		room.RetentionDays = w.RetentionDays
 	}
 	if w.Type == rooms.TypeSpaceVoice && w.Stage {
 		stage := true

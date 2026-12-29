@@ -37,6 +37,8 @@ type Repository interface {
 	ListSearchRows(ctx context.Context, roomID int64, beforeID *int64, limit int) ([]Message, error)
 	// ListAfter returns up to limit non-deleted messages immediately after afterID, oldest-first.
 	ListAfter(ctx context.Context, roomID, afterID int64, limit int) ([]Message, error)
+	// ListOlder returns the oldest non-deleted messages between two ids, neither included.
+	ListOlder(ctx context.Context, roomID, afterID, beforeID int64, limit int) ([]Message, error)
 	// Update writes an edit: the body column the room uses, and the embeds' stored JSON
 	// and the components' unless nil (kept as they are). mentions, unless nil, writes who the
 	// message mentions with them, or fails with errEditRaced (edit_mentions.go).
@@ -222,6 +224,16 @@ func (r *repo) ListAfter(ctx context.Context, roomID, afterID int64, limit int) 
 	if err != nil || !ok || newest <= afterID {
 		return nil, err
 	}
+	return r.listBetween(ctx, roomID, afterID, newest, limit)
+}
+
+// ListOlder reads what the retention job deletes (retention.go).
+func (r *repo) ListOlder(ctx context.Context, roomID, afterID, beforeID int64, limit int) ([]Message, error) {
+	return r.listBetween(ctx, roomID, afterID, beforeID-1, limit)
+}
+
+// listBetween reads the oldest live messages with afterID < id <= newest.
+func (r *repo) listBetween(ctx context.Context, roomID, afterID, newest int64, limit int) ([]Message, error) {
 	var out []Message
 	lo, span := afterID, afterFirstSpan
 	for lo < newest && len(out) < limit {

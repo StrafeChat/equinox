@@ -80,6 +80,10 @@ type Room struct {
 	AgeRestricted *bool `db:"age_restricted" json:"age_restricted,omitempty"`
 	// Spoiler: clients say what the room is about and ask before opening it. It keeps nobody out.
 	Spoiler *bool `db:"spoiler" json:"spoiler,omitempty"`
+	// RetentionDays: messages older than this are deleted (retention.go); 0 follows the space,
+	// RetentionKeep keeps everything. RetentionAt is when it was last changed.
+	RetentionDays int        `db:"retention_days" json:"retention_days,omitempty"`
+	RetentionAt   *time.Time `db:"retention_at" json:"-"`
 	// Thread state (TypeThread only; see the threads module). A thread is a room inside a
 	// space text channel: ParentID is that channel and CreatorID its owner. A public thread
 	// is visible to whoever can view the channel, a private one to its members

@@ -255,13 +255,27 @@ func (s *Service) PatchSpace(ctx context.Context, actorID, spaceID int64, in *Pa
 		diff(changes, "edit_history", sp.EditHistory, *in.EditHistory)
 	}
 
+	if in.RetentionDays != nil {
+		if !rooms.ValidRetention(*in.RetentionDays, false) {
+			return nil, ErrInvalidRetention
+		}
+		if *in.RetentionDays != sp.RetentionDays {
+			set["retention_days"] = *in.RetentionDays
+			set["retention_at"] = time.Now().UTC()
+			diff(changes, "retention_days", sp.RetentionDays, *in.RetentionDays)
+			if err := s.noteRetention(ctx, spaceID, *in.RetentionDays); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if len(set) == 0 {
 		if in.Name == nil && in.Description == nil && in.SystemRoomID == nil && in.SystemRoomFlags == nil &&
 			in.DefaultMessageNotif == nil && in.AFKRoomID == nil && in.AFKTimeout == nil &&
 			in.WidgetEnabled == nil && in.WidgetRoomID == nil &&
 			in.BirthdayChannelID == nil && in.BirthdayMessage == nil &&
 			in.VerificationLevel == nil && in.AutomodFlags == nil && in.AutomodMentionLimit == nil &&
-			in.FederationPolicy == nil && in.FederationInstances == nil && in.AgeRestricted == nil && in.EditHistory == nil {
+			in.FederationPolicy == nil && in.FederationInstances == nil && in.AgeRestricted == nil && in.EditHistory == nil && in.RetentionDays == nil {
 			return nil, ErrNothingToPatch
 		}
 		// Everything supplied already matched: nothing to write, nothing to announce.

@@ -55,7 +55,7 @@ func TestRepeatedDeleteCountsOnce(t *testing.T) {
 	w.repo.stored[msg.ID] = msg
 	// Both callers saw the live message before either delete committed.
 	for range 2 {
-		if err := w.svc.removeMessage(t.Context(), w.rooms.room, mirrorRoom, nil, msg, alice); err != nil {
+		if err := w.svc.removeMessage(t.Context(), w.rooms.room, mirrorRoom, nil, msg, alice, false); err != nil {
 			t.Fatal(err)
 		}
 	}

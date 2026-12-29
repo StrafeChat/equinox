@@ -193,6 +193,12 @@ func (r *visRepo) UpdateSpaceFields(_ context.Context, spaceID int64, set map[st
 	if v, ok := set["edit_history"].(bool); ok {
 		sp.EditHistory = v
 	}
+	if v, ok := set["retention_days"].(int); ok {
+		sp.RetentionDays = v
+	}
+	if v, ok := set["retention_at"].(time.Time); ok {
+		sp.RetentionAt = v
+	}
 	if v, ok := set["official"].(bool); ok {
 		sp.Official = v
 	}
@@ -351,6 +357,25 @@ func (r *visRooms) UpdateThread(_ context.Context, roomID int64, p rooms.ThreadP
 	if p.LastActiveAt != nil {
 		r.byID[roomID].ThreadLastActiveAt = p.LastActiveAt
 	}
+	return nil
+}
+
+func (r *visRooms) UpdateRoomRetention(_ context.Context, roomID int64, days int) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	r.byID[roomID].RetentionDays, r.byID[roomID].RetentionAt = days, &now
+	r.wrote("retention", roomID)
+	return nil
+}
+
+func (r *visRooms) AddRetentionSpace(_ context.Context, spaceID int64) error {
+	r.wrote("retention on", spaceID)
+	return nil
+}
+
+func (r *visRooms) DropRetentionSpace(_ context.Context, spaceID int64) error {
+	r.wrote("retention off", spaceID)
 	return nil
 }
 

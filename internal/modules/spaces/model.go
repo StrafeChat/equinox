@@ -66,6 +66,10 @@ type Space struct {
 	// EditHistory: what a message said before an edit is kept a while for its author and the
 	// moderators (messages/edit_history.go).
 	EditHistory bool `db:"edit_history" json:"edit_history"`
+	// RetentionDays: messages older than this are deleted in rooms that set nothing themselves, 0
+	// for never (rooms/retention.go). RetentionAt is when it was last changed.
+	RetentionDays int       `db:"retention_days" json:"retention_days"`
+	RetentionAt   time.Time `db:"retention_at" json:"-"`
 	// AutomodRulesRev is the rev of the space's own rules (service_automod.go), 0 without any.
 	AutomodRulesRev int64     `db:"automod_rules_rev" json:"-"`
 	CreatedAt       time.Time `db:"created_at" json:"created_at"`
@@ -309,6 +313,7 @@ type PatchSpaceInput struct {
 	FederationInstances *[]string `json:"federation_instances,omitempty"`
 	AgeRestricted       *bool     `json:"age_restricted,omitempty"`
 	EditHistory         *bool     `json:"edit_history,omitempty"`
+	RetentionDays       *int      `json:"retention_days,omitempty"`
 }
 
 // SpaceInvite is an invite link/code for joining a space. MaxUses 0 = unlimited;
@@ -408,6 +413,9 @@ type UpdateRoomInput struct {
 	AgeRestricted *bool `json:"age_restricted,omitempty"`
 	// Spoiler makes it a spoiler room (not a section or a link room): clients ask before opening it.
 	Spoiler *bool `json:"spoiler,omitempty"`
+	// RetentionDays deletes messages of a text or voice room, and its threads, once they are that
+	// old. 0 follows the space's own setting, -1 keeps everything whatever the space says.
+	RetentionDays *int `json:"retention_days,omitempty"`
 	// Voice rooms only: how many people may be connected at once (0 = unlimited, max 99)
 	// and the audio bitrate in bits per second (8000-384000; 0 = the default 64 kbps).
 	UserLimit *int `json:"user_limit,omitempty"`

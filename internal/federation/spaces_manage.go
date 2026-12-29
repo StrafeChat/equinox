@@ -464,6 +464,7 @@ type manageSpacePatch struct {
 	FederationInstances *[]string `json:"federation_instances,omitempty"`
 	AgeRestricted       *bool     `json:"age_restricted,omitempty"`
 	EditHistory         *bool     `json:"edit_history,omitempty"`
+	RetentionDays       *int      `json:"retention_days,omitempty"`
 }
 
 type manageImage struct {
@@ -835,7 +836,7 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 			WidgetEnabled: p.WidgetEnabled, WidgetRoomID: p.WidgetRoom,
 			BirthdayChannelID: p.BirthdayRoom, BirthdayMessage: p.BirthdayMessage,
 			VerificationLevel: p.VerificationLevel, AutomodFlags: p.AutomodFlags, AutomodMentionLimit: p.AutomodMentionLimit,
-			FederationPolicy: p.FederationPolicy, FederationInstances: p.FederationInstances, AgeRestricted: p.AgeRestricted, EditHistory: p.EditHistory,
+			FederationPolicy: p.FederationPolicy, FederationInstances: p.FederationInstances, AgeRestricted: p.AgeRestricted, EditHistory: p.EditHistory, RetentionDays: p.RetentionDays,
 		}
 		updated, err := svc.PatchSpace(ctx, actor.ID, spaceID, in)
 		if err != nil {
@@ -1506,7 +1507,7 @@ func (s *Service) RemotePatchSpace(ctx context.Context, origin string, spaceID i
 		Name: in.Name, Description: in.Description, SystemRoomFlags: in.SystemRoomFlags, DefaultMessageNotif: in.DefaultMessageNotif,
 		AFKTimeout: in.AFKTimeout, WidgetEnabled: in.WidgetEnabled, BirthdayMessage: in.BirthdayMessage,
 		VerificationLevel: in.VerificationLevel, AutomodFlags: in.AutomodFlags, AutomodMentionLimit: in.AutomodMentionLimit,
-		FederationPolicy: in.FederationPolicy, FederationInstances: in.FederationInstances, AgeRestricted: in.AgeRestricted, EditHistory: in.EditHistory,
+		FederationPolicy: in.FederationPolicy, FederationInstances: in.FederationInstances, AgeRestricted: in.AgeRestricted, EditHistory: in.EditHistory, RetentionDays: in.RetentionDays,
 	}
 	var err error
 	if p.SystemRoom, err = s.optOriginRoomID(ctx, origin, in.SystemRoomID); err != nil {
@@ -1521,7 +1522,7 @@ func (s *Service) RemotePatchSpace(ctx context.Context, origin string, spaceID i
 	if p.BirthdayRoom, err = s.optOriginRoomID(ctx, origin, in.BirthdayChannelID); err != nil {
 		return nil, spaces.ErrInvalidBirthdayRoom
 	}
-	newer := in.FederationPolicy != nil || in.AgeRestricted != nil || in.EditHistory != nil
+	newer := in.FederationPolicy != nil || in.AgeRestricted != nil || in.EditHistory != nil || in.RetentionDays != nil
 	if err := s.manage(ctx, origin, spaceID, user, "space.patch", p, nil); err != nil {
 		var oe *spaces.OriginError
 		if newer && errors.As(err, &oe) && oe.Message == spaces.ErrNothingToPatch.Error() {
@@ -1531,7 +1532,8 @@ func (s *Service) RemotePatchSpace(ctx context.Context, origin string, spaceID i
 	}
 	sp, err := s.spaceSvc.GetSpace(ctx, spaceID)
 	if err == nil && sp != nil && ((in.FederationPolicy != nil && sp.FederationPolicy != *in.FederationPolicy) ||
-		(in.AgeRestricted != nil && sp.AgeRestricted != *in.AgeRestricted) || (in.EditHistory != nil && sp.EditHistory != *in.EditHistory)) {
+		(in.AgeRestricted != nil && sp.AgeRestricted != *in.AgeRestricted) || (in.EditHistory != nil && sp.EditHistory != *in.EditHistory) ||
+		(in.RetentionDays != nil && sp.RetentionDays != *in.RetentionDays)) {
 		// An origin from before the setting ignores it, and nobody should think it is on.
 		return nil, spaces.ErrOriginLacksOperation
 	}
@@ -1910,12 +1912,13 @@ func (s *Service) RemoteUpdateRoom(ctx context.Context, origin string, spaceID i
 	if err != nil {
 		return err
 	}
-	if err := s.manage(ctx, origin, spaceID, user, "room.update", manageRoomUpdate{Room: oid, Update: *in}, nil); err != nil || (in.AgeRestricted == nil && in.Spoiler == nil) {
+	if err := s.manage(ctx, origin, spaceID, user, "room.update", manageRoomUpdate{Room: oid, Update: *in}, nil); err != nil || (in.AgeRestricted == nil && in.Spoiler == nil && in.RetentionDays == nil) {
 		return err
 	}
 	if room, err := s.roomRepo.GetByID(ctx, roomID); err == nil && room != nil &&
-		((in.AgeRestricted != nil && room.IsAgeRestricted() != *in.AgeRestricted) || (in.Spoiler != nil && room.IsSpoiler() != *in.Spoiler)) {
-		return spaces.ErrOriginLacksOperation // an origin from before a mark ignores it
+		((in.AgeRestricted != nil && room.IsAgeRestricted() != *in.AgeRestricted) || (in.Spoiler != nil && room.IsSpoiler() != *in.Spoiler) ||
+			(in.RetentionDays != nil && room.RetentionDays != *in.RetentionDays)) {
+		return spaces.ErrOriginLacksOperation // an origin from before the setting ignores it
 	}
 	return nil
 }

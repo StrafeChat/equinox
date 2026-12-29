@@ -15,13 +15,13 @@ import (
 
 var roomsTable = table.New(table.Metadata{
 	Name:    "rooms",
-	Columns: []string{"id", "type", "space_id", "parent_id", "name", "topic", "slowmode_seconds", "position", "creator_id", "e2ee_enabled", "last_message_id", "user_limit", "bitrate", "permissions_synced", "created_at", "updated_at", "thread_archived", "thread_archived_at", "thread_auto_archive_minutes", "thread_locked", "thread_private", "thread_invitable", "thread_last_active_at", "thread_starter_message_id", "announcement", "link_url", "forum", "post", "stage", "age_restricted", "spoiler"},
+	Columns: []string{"id", "type", "space_id", "parent_id", "name", "topic", "slowmode_seconds", "position", "creator_id", "e2ee_enabled", "last_message_id", "user_limit", "bitrate", "permissions_synced", "created_at", "updated_at", "thread_archived", "thread_archived_at", "thread_auto_archive_minutes", "thread_locked", "thread_private", "thread_invitable", "thread_last_active_at", "thread_starter_message_id", "announcement", "link_url", "forum", "post", "stage", "age_restricted", "spoiler", "retention_days", "retention_at"},
 	PartKey: []string{"id"},
 })
 
 // insertRoomStmt spells out the INSERT columns (see insertRoomsByUserStmt for why) - the
 // voice settings columns, then permissions_synced, then the thread columns, then announcement, then
-// link_url, forum and post, then stage, then age_restricted and spoiler were added after
+// link_url, forum and post, then stage, then age_restricted and spoiler, then the retention columns were added after
 // every other column and the positional binds below must match this list exactly.
 var insertRoomStmt, _ = qb.Insert("rooms").
 	Columns(
@@ -30,7 +30,7 @@ var insertRoomStmt, _ = qb.Insert("rooms").
 		"created_at", "updated_at",
 		"thread_archived", "thread_archived_at", "thread_auto_archive_minutes", "thread_locked", "thread_private", "thread_invitable",
 		"thread_last_active_at", "thread_starter_message_id",
-		"announcement", "link_url", "forum", "post", "stage", "age_restricted", "spoiler",
+		"announcement", "link_url", "forum", "post", "stage", "age_restricted", "spoiler", "retention_days", "retention_at",
 	).ToCql()
 
 var participantsTable = table.New(table.Metadata{
@@ -132,6 +132,14 @@ type Repository interface {
 	DeleteSpaceRoom(ctx context.Context, spaceID, roomID int64) error
 	// ForgetEdits drops what the rooms' messages said before they were edited (messages/edit_history.go).
 	ForgetEdits(ctx context.Context, roomIDs ...int64) error
+	// How long messages are kept, the spaces with such a rule and how far deleting got (retention.go).
+	UpdateRoomRetention(ctx context.Context, roomID int64, days int) error
+	AddRetentionSpace(ctx context.Context, spaceID int64) error
+	ListRetentionSpaces(ctx context.Context) ([]int64, error)
+	DropRetentionSpace(ctx context.Context, spaceID int64) error
+	RetentionProgress(ctx context.Context, spaceID int64) (map[int64]RetentionProgress, error)
+	SaveRetentionProgress(ctx context.Context, spaceID, roomID int64, p RetentionProgress) error
+	DropRetentionProgress(ctx context.Context, spaceID, roomID int64) error
 	ListBySpace(ctx context.Context, spaceID int64) ([]RoomBySpaceRow, error)
 	CreateSpaceRoom(ctx context.Context, room *Room) error
 	UpdateSpaceRoomPosition(ctx context.Context, spaceID, roomID int64, position int) error
@@ -185,7 +193,7 @@ func (r *repo) Create(ctx context.Context, room *Room, participantIDs []int64) e
 	room.UpdatedAt = now
 
 	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
-	b.Query(insertRoomStmt, room.ID, room.Type, room.SpaceID, room.ParentID, room.Name, room.Topic, room.SlowmodeSeconds, room.Position, room.CreatorID, room.E2EEEnabled, room.LastMessageID, room.UserLimit, room.Bitrate, room.PermissionsSynced, room.CreatedAt, room.UpdatedAt, room.ThreadArchived, room.ThreadArchivedAt, room.ThreadAutoArchiveMin, room.ThreadLocked, room.ThreadPrivate, room.ThreadInvitable, room.ThreadLastActiveAt, room.ThreadStarterMessageID, room.Announcement, room.LinkURL, room.Forum, room.Post, room.Stage, room.AgeRestricted, room.Spoiler)
+	b.Query(insertRoomStmt, room.ID, room.Type, room.SpaceID, room.ParentID, room.Name, room.Topic, room.SlowmodeSeconds, room.Position, room.CreatorID, room.E2EEEnabled, room.LastMessageID, room.UserLimit, room.Bitrate, room.PermissionsSynced, room.CreatedAt, room.UpdatedAt, room.ThreadArchived, room.ThreadArchivedAt, room.ThreadAutoArchiveMin, room.ThreadLocked, room.ThreadPrivate, room.ThreadInvitable, room.ThreadLastActiveAt, room.ThreadStarterMessageID, room.Announcement, room.LinkURL, room.Forum, room.Post, room.Stage, room.AgeRestricted, room.Spoiler, room.RetentionDays, room.RetentionAt)
 
 	stmt, _ := participantsTable.Insert()
 	for _, uid := range participantIDs {
@@ -682,7 +690,7 @@ func (r *repo) CreateSpaceRoom(ctx context.Context, room *Room) error {
 	room.CreatedAt = now
 	room.UpdatedAt = now
 	b := r.session.Batch(gocql.LoggedBatch).WithContext(ctx)
-	b.Query(insertRoomStmt, room.ID, room.Type, room.SpaceID, room.ParentID, room.Name, room.Topic, room.SlowmodeSeconds, room.Position, room.CreatorID, room.E2EEEnabled, room.LastMessageID, room.UserLimit, room.Bitrate, room.PermissionsSynced, room.CreatedAt, room.UpdatedAt, room.ThreadArchived, room.ThreadArchivedAt, room.ThreadAutoArchiveMin, room.ThreadLocked, room.ThreadPrivate, room.ThreadInvitable, room.ThreadLastActiveAt, room.ThreadStarterMessageID, room.Announcement, room.LinkURL, room.Forum, room.Post, room.Stage, room.AgeRestricted, room.Spoiler)
+	b.Query(insertRoomStmt, room.ID, room.Type, room.SpaceID, room.ParentID, room.Name, room.Topic, room.SlowmodeSeconds, room.Position, room.CreatorID, room.E2EEEnabled, room.LastMessageID, room.UserLimit, room.Bitrate, room.PermissionsSynced, room.CreatedAt, room.UpdatedAt, room.ThreadArchived, room.ThreadArchivedAt, room.ThreadAutoArchiveMin, room.ThreadLocked, room.ThreadPrivate, room.ThreadInvitable, room.ThreadLastActiveAt, room.ThreadStarterMessageID, room.Announcement, room.LinkURL, room.Forum, room.Post, room.Stage, room.AgeRestricted, room.Spoiler, room.RetentionDays, room.RetentionAt)
 	stmt, _ := roomsBySpaceTable.Insert()
 	b.Query(stmt, *room.SpaceID, room.ID, room.Position, now)
 	return r.session.ExecuteBatch(b)
