@@ -168,6 +168,9 @@ type SpaceCard struct {
 	OnlineCount  int    `json:"online_count"`
 	// Events is what its managers want known here, soonest first.
 	Events []spaces.PublicEvent `json:"events,omitempty"`
+	// FederationPolicy and FederationInstances say whose accounts it lets in, when not everyone's.
+	FederationPolicy    int      `json:"federation_policy,omitempty"`
+	FederationInstances []string `json:"federation_instances,omitempty"`
 }
 
 // BotCard is a listed bot: its application's public face and the bot account. OriginDomain is

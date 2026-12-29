@@ -152,6 +152,9 @@ func SetupSpacesRoutes(d Deps) {
 	r.Post("/:id/automod/rules", perUserLimiter(20, time.Minute), spaceHandler.PutAutomodRule)
 	r.Put("/:id/automod/rules/:ruleId", perUserLimiter(30, time.Minute), spaceHandler.PutAutomodRule)
 	r.Delete("/:id/automod/rules/:ruleId", perUserLimiter(30, time.Minute), spaceHandler.DeleteAutomodRule)
+	// How many members come from where, and removing those the space no longer lets in.
+	r.Get("/:id/instances", perUserLimiter(30, time.Minute), spaceHandler.ListInstances)
+	r.Post("/:id/instances/remove-outsiders", perUserLimiter(60, time.Minute), spaceHandler.RemoveOutsiders)
 	r.Get("/:id/timeouts", perUserLimiter(60, time.Minute), spaceHandler.ListTimeouts)
 	r.Put("/:id/members/:userId/timeout", perUserLimiter(30, time.Minute), spaceHandler.TimeOutMember)
 	r.Delete("/:id/members/:userId/timeout", perUserLimiter(30, time.Minute), spaceHandler.EndTimeout)

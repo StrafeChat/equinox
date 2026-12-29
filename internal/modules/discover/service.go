@@ -446,7 +446,8 @@ func (s *Service) entry(ctx context.Context, l *Listing, admin bool) (Entry, boo
 		if err != nil {
 			logger.Err("discover", err, map[string]any{"space_id": sp.ID, "stage": "events"})
 		}
-		e.Space = &SpaceCard{ID: id.Format(sp.ID), Name: sp.Name, NameAcronym: sp.NameAcronym, Icon: sp.Icon, Banner: sp.Banner, Description: sp.Description, MemberCount: members, OnlineCount: online, Events: events}
+		e.Space = &SpaceCard{ID: id.Format(sp.ID), Name: sp.Name, NameAcronym: sp.NameAcronym, Icon: sp.Icon, Banner: sp.Banner, Description: sp.Description, MemberCount: members, OnlineCount: online, Events: events,
+			FederationPolicy: sp.FederationPolicy, FederationInstances: sp.FederationInstances}
 	case KindBot:
 		app, err := s.apps.GetByID(ctx, l.ID)
 		if err != nil {

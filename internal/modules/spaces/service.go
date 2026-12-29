@@ -928,14 +928,12 @@ func (s *Service) JoinByInvite(ctx context.Context, actorID int64, raw string) (
 		return nil, err
 	}
 	if !ok {
-		if ban, err := s.repo.GetBan(ctx, spaceID, actorID); err != nil {
-			return nil, err
-		} else if ban != nil {
-			return nil, ErrBanned
-		}
 		spRow, err := s.repo.GetByID(ctx, spaceID)
 		if err != nil || spRow == nil {
 			return nil, ErrSpaceNotFound
+		}
+		if err := s.admits(ctx, spRow, actorID); err != nil {
+			return nil, err
 		}
 		eid, err := s.ensureEveryoneRoleID(ctx, spRow)
 		if err != nil {
@@ -1064,11 +1062,16 @@ func (s *Service) KickMember(ctx context.Context, actorID, spaceID, targetUserID
 	if err := s.canModerateMember(ctx, spaceID, actorID, targetUserID, permissions.PermKickMembers); err != nil {
 		return err
 	}
+	return s.kick(ctx, actorID, spaceID, targetUserID, nil)
+}
+
+// kick is KickMember once the actor has been found allowed to.
+func (s *Service) kick(ctx context.Context, actorID, spaceID, targetUserID int64, changes map[string]change) error {
 	if err := s.removeMemberRow(ctx, spaceID, targetUserID, nil); err != nil {
 		return err
 	}
 	s.afterMemberRemoved(ctx, spaceID, targetUserID, "kicked")
-	s.audit(ctx, spaceID, actorID, AuditMemberKick, id.Format(targetUserID), nil, "")
+	s.audit(ctx, spaceID, actorID, AuditMemberKick, id.Format(targetUserID), changes, "")
 	s.announceLeave(ctx, spaceID, targetUserID, "kicked")
 	s.fedMemberRemoved(ctx, spaceID, targetUserID, "kicked")
 	return nil
@@ -1274,6 +1277,8 @@ func spaceToEventPayload(s *Space) map[string]interface{} {
 		"widget_enabled":                s.WidgetEnabled,
 		"automod_flags":                 s.AutomodFlags,
 		"automod_mention_limit":         s.AutomodMentionLimit,
+		"federation_policy":             s.FederationPolicy,
+		"federation_instances":          s.AdmittedInstances(),
 		"created_at":                    s.CreatedAt,
 		"updated_at":                    s.UpdatedAt,
 	}

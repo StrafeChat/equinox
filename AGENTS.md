@@ -430,6 +430,11 @@ Go identifiers, error strings, docs:
   without a person: asking for more only shows as `new_asks` against what was asked at the last
   approval, kept by the space's origin. Members' reports go to the space's managers without who made
   them, and to the bot's home (`tell_home`) without it either.
+- **Which instances a space lets in (`spaces/service_federation_policy.go`, `federation/space_policy.go`)**:
+  `federation_policy` / `federation_instances`, decided by the origin. Every way of becoming a member,
+  person or bot, asks `spaces.admits` (bans and this), so a new one does too; a mirror only shows its
+  copy. An unknown policy admits nobody from elsewhere. A change removes nobody; `RemoveOutsiders` does,
+  as ordinary kicks. Discover leaves a space out of what it shares with a peer it would not let in.
 - **Acting on one account of another instance (`federation/suspend.go`)**: an instance ban on a
   remote account, person or bot, is a ban on its shadow here and leaves the peer alone. `suspended`
   refuses its installs, joins, messages, reactions, typing, calls, commands and PMs, its presence is

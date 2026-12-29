@@ -53,6 +53,8 @@ type InvitePreview struct {
 	Space       *Space
 	InviterName string
 	MemberCount int
+	// Closed: the space lets in nobody from the instance asking.
+	Closed bool
 }
 
 // Federator is implemented by internal/federation. The After* hooks run on the origin
@@ -67,6 +69,7 @@ type Federator interface {
 	eventFederator
 	timeoutFederator
 	automodFederator
+	policyFederator
 	commandFederator
 	botTrustFederator
 	AfterSpaceUpdated(ctx context.Context, sp *Space)
@@ -1050,6 +1053,8 @@ func (s *Service) ApplyMirrorSpace(ctx context.Context, sp *Space) error {
 		"widget_room_id":                nullableID(sp.WidgetRoomID),
 		"automod_flags":                 sp.AutomodFlags,
 		"automod_mention_limit":         sp.AutomodMentionLimit,
+		"federation_policy":             sp.FederationPolicy,
+		"federation_instances":          sp.AdmittedInstances(),
 		"birthday_channel_id":           nullableID(sp.BirthdayChannelID),
 		"birthday_message":              sp.BirthdayMessage,
 		"updated_at":                    sp.UpdatedAt,

@@ -28,8 +28,8 @@ import (
 // setup; nil leaves the endpoints answering "nothing listed", which is also what an
 // instance with DISCOVER_FEDERATION off wants.
 type DirectorySource interface {
-	// SharedListings is what this instance tells a peer it lists.
-	SharedListings(ctx context.Context) ([]discover.RemoteListing, error)
+	// SharedListings is what this instance tells a peer it lists: nothing its people could not join.
+	SharedListings(ctx context.Context, peer string) ([]discover.RemoteListing, error)
 	// SharedBots is the same for bots.
 	SharedBots(ctx context.Context) ([]discover.RemoteBot, error)
 	// SharesSpace reports whether a space hosted here is listed and shared, which is what
@@ -92,7 +92,7 @@ func (h *Handler) Directory(c fiber.Ctx) error {
 	if h.svc.directory == nil {
 		return c.JSON(reply)
 	}
-	listings, err := h.svc.directory.SharedListings(c.Context())
+	listings, err := h.svc.directory.SharedListings(c.Context(), RequesterDomain(c))
 	if err != nil {
 		return fail(c, err, map[string]any{"stage": "directory"})
 	}

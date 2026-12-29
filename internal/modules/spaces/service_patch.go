@@ -231,12 +231,17 @@ func (s *Service) PatchSpace(ctx context.Context, actorID, spaceID int64, in *Pa
 		}
 	}
 
+	if err := s.patchFederationPolicy(sp, in, set, changes); err != nil {
+		return nil, err
+	}
+
 	if len(set) == 0 {
 		if in.Name == nil && in.Description == nil && in.SystemRoomID == nil && in.SystemRoomFlags == nil &&
 			in.DefaultMessageNotif == nil && in.AFKRoomID == nil && in.AFKTimeout == nil &&
 			in.WidgetEnabled == nil && in.WidgetRoomID == nil &&
 			in.BirthdayChannelID == nil && in.BirthdayMessage == nil &&
-			in.VerificationLevel == nil && in.AutomodFlags == nil && in.AutomodMentionLimit == nil {
+			in.VerificationLevel == nil && in.AutomodFlags == nil && in.AutomodMentionLimit == nil &&
+			in.FederationPolicy == nil && in.FederationInstances == nil {
 			return nil, ErrNothingToPatch
 		}
 		// Everything supplied already matched: nothing to write, nothing to announce.

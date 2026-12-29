@@ -75,6 +75,7 @@ type SpaceInfo struct {
 	AutomodMentionLimit *int    `json:"automod_mention_limit,omitempty"`
 	BirthdayRoom        *string `json:"birthday_room,omitempty"`
 	BirthdayMessage     *string `json:"birthday_message,omitempty"`
+	SpacePolicy                 // which instances the space lets accounts in from
 }
 
 type SpaceRoleWire struct {
@@ -239,6 +240,9 @@ type SpaceInvitePreviewReply struct {
 	Banner      string   `json:"banner,omitempty"`
 	MemberCount int      `json:"member_count"`
 	Inviter     string   `json:"inviter,omitempty"`
+	SpacePolicy
+	// Closed: the space lets in nobody from the instance asking.
+	Closed bool `json:"closed,omitempty"`
 }
 
 // SpaceUserRequest: POST /spaces/leave.
@@ -469,6 +473,7 @@ func (s *Service) spaceInfo(ctx context.Context, sp *spaces.Space) SpaceInfo {
 		AutomodMentionLimit:   &mentionLimit,
 		BirthdayRoom:          &birthdayRoom,
 		BirthdayMessage:       &birthdayMessage,
+		SpacePolicy:           policyToWire(sp),
 	}
 	if owner, _ := s.users.GetByID(ctx, sp.OwnerID); owner != nil {
 		info.Owner = s.FIDOf(owner)
@@ -732,6 +737,9 @@ func (s *Service) applySpaceInfo(ctx context.Context, sp *spaces.Space, origin s
 	}
 	if info.AutomodMentionLimit != nil {
 		sp.AutomodMentionLimit = *info.AutomodMentionLimit
+	}
+	if info.FederationPolicy != nil {
+		sp.FederationPolicy, sp.FederationInstances = info.read()
 	}
 	if info.BirthdayRoom != nil {
 		sp.BirthdayChannelID = roomID(*info.BirthdayRoom)
@@ -1169,12 +1177,13 @@ func (s *Service) PreviewRemoteInvite(ctx context.Context, domain, code string) 
 		Banner:      httpURLOnly(reply.Banner),
 		Federation:  &spaces.SpaceFederation{OriginDomain: domain, OriginID: reply.Space.OriginSpaceID},
 	}
+	sp.FederationPolicy, sp.FederationInstances = reply.read()
 	// Already mirrored here (someone local is in it): use the local id, so a client can
 	// tell it already has the space.
 	if m, err := s.repo.GetSpaceByOrigin(ctx, domain, originSpaceID); err == nil && m != nil {
 		sp.ID = m.SpaceID
 	}
-	return &spaces.InvitePreview{Space: sp, InviterName: clampText(reply.Inviter, 32), MemberCount: reply.MemberCount}, nil
+	return &spaces.InvitePreview{Space: sp, InviterName: clampText(reply.Inviter, 32), MemberCount: reply.MemberCount, Closed: reply.Closed}, nil
 }
 
 func (s *Service) JoinRemoteSpace(ctx context.Context, domain, code string, user *auth.User) (*spaces.Space, error) {
@@ -1801,14 +1810,14 @@ func (h *Handler) SpaceInvitePreview(c fiber.Ctx) error {
 	if err != nil || strings.ContainsRune(code, '@') {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": spaces.ErrInviteNotFound.Error()})
 	}
-	preview, err := h.svc.spaceSvc.GetInvitePreview(c.Context(), code)
+	preview, err := h.svc.spaceSvc.InvitePreviewFor(c.Context(), RequesterDomain(c), code)
 	if err != nil {
 		return spaceFail(c, err, map[string]any{"code": code})
 	}
 	sp := preview.Space
 	return c.JSON(SpaceInvitePreviewReply{
 		Space: h.svc.spaceRef(c.Context(), sp.ID), Name: sp.Name, NameAcronym: sp.NameAcronym, Description: sp.Description,
-		Icon: sp.Icon, Banner: sp.Banner, MemberCount: preview.MemberCount, Inviter: preview.InviterName,
+		Icon: sp.Icon, Banner: sp.Banner, MemberCount: preview.MemberCount, Inviter: preview.InviterName, SpacePolicy: policyToWire(sp), Closed: preview.Closed,
 	})
 }
 

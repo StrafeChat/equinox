@@ -138,7 +138,7 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, ErrNotMember), errors.Is(err, ErrMissingPerm), errors.Is(err, ErrRoleHierarchy),
 		errors.Is(err, ErrCannotModerateOwner), errors.Is(err, ErrCannotTimeoutAdmin), errors.Is(err, ErrNotSpaceOwner), errors.Is(err, ErrPermissionEscalation),
-		errors.Is(err, ErrInsufficientSpacePermission), errors.Is(err, ErrBanned), errors.Is(err, ErrNotNoteAuthor), errors.Is(err, ErrBotRSVP),
+		errors.Is(err, ErrInsufficientSpacePermission), errors.Is(err, ErrBanned), errors.Is(err, ErrInstanceNotAdmitted), errors.Is(err, ErrNotNoteAuthor), errors.Is(err, ErrBotRSVP),
 		errors.Is(err, ErrCannotChangeNickname), errors.Is(err, ErrCannotChangeOwnerNickname), errors.Is(err, ErrNotOwnProfile),
 		errors.Is(err, ErrCannotResetOwnerProfile):
 		return http.StatusForbidden, err.Error(), true
@@ -153,6 +153,7 @@ func HTTPError(err error) (status int, message string, ok bool) {
 		errors.Is(err, ErrInvalidInvite), errors.Is(err, ErrInvalidUserLimit), errors.Is(err, ErrInvalidBitrate),
 		errors.Is(err, ErrAlreadyOwner), errors.Is(err, ErrSpaceNameMismatch), errors.Is(err, ErrInvalidBot),
 		errors.Is(err, ErrManagedRole), errors.Is(err, ErrNotLocalUser), errors.Is(err, ErrInvalidVerification),
+		errors.Is(err, ErrInvalidFederationPolicy), errors.Is(err, ErrInvalidFederationList), errors.Is(err, ErrFederationListWithoutUse),
 		errors.Is(err, ErrInvalidAutomodFlags), errors.Is(err, ErrInvalidMentionLimit),
 		errors.Is(err, ErrInvalidNickname), errors.Is(err, ErrInvalidMemberAboutMe), errors.Is(err, ErrInvalidMemberBio),
 		errors.Is(err, ErrInvalidMemberPronouns), errors.Is(err, ErrInvalidProfileImage):
@@ -382,6 +383,8 @@ func spaceToJSON(s *Space) fiber.Map {
 		"widget_enabled":                s.WidgetEnabled,
 		"automod_flags":                 s.AutomodFlags,
 		"automod_mention_limit":         s.AutomodMentionLimit,
+		"federation_policy":             s.FederationPolicy,
+		"federation_instances":          s.AdmittedInstances(),
 		"created_at":                    s.CreatedAt,
 		"updated_at":                    s.UpdatedAt,
 	}
@@ -543,6 +546,9 @@ func (h *Handler) InvitePreview(c fiber.Ctx) error {
 		"space":        spaceToJSON(preview.Space),
 		"inviter":      nil,
 		"member_count": preview.MemberCount,
+	}
+	if preview.Closed {
+		out["closed"] = true
 	}
 	if preview.InviterName != "" {
 		out["inviter"] = fiber.Map{"display_name": preview.InviterName}

@@ -26,6 +26,7 @@ var spacesTable = table.New(table.Metadata{
 		"preferred_locale", "public_updates_room_id", "max_video_room_users",
 		"everyone_role_id", "widget_enabled", "widget_room_id", "widget_invite_code",
 		"automod_flags", "automod_mention_limit", "automod_rules_rev",
+		"federation_policy", "federation_instances",
 		"created_at", "updated_at",
 	},
 	PartKey: []string{"id"},

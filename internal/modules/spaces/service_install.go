@@ -203,10 +203,8 @@ func (s *Service) installHere(ctx context.Context, actorID, spaceID int64, bot *
 	} else if ok {
 		return s.updateBotRole(ctx, actorID, sp, bot, granted, perms)
 	}
-	if ban, err := s.repo.GetBan(ctx, spaceID, botUserID); err != nil {
+	if err := s.admits(ctx, sp, botUserID); err != nil {
 		return 0, err
-	} else if ban != nil {
-		return 0, ErrBanned
 	}
 	eid, err := s.ensureEveryoneRoleID(ctx, sp)
 	if err != nil {
@@ -459,10 +457,8 @@ func (s *Service) AddMemberViaOAuth(ctx context.Context, actorID, spaceID, userI
 	} else if ok {
 		return false, nil
 	}
-	if ban, err := s.repo.GetBan(ctx, spaceID, userID); err != nil {
+	if err := s.admits(ctx, sp, userID); err != nil {
 		return false, err
-	} else if ban != nil {
-		return false, ErrBanned
 	}
 	eid, err := s.ensureEveryoneRoleID(ctx, sp)
 	if err != nil {

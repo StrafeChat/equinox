@@ -57,6 +57,10 @@ type Space struct {
 	// DefaultAutomodMentionLimit).
 	AutomodFlags        int `db:"automod_flags" json:"automod_flags"`
 	AutomodMentionLimit int `db:"automod_mention_limit" json:"automod_mention_limit"`
+	// FederationPolicy is which instances the space lets accounts in from
+	// (service_federation_policy.go), FederationInstances the ones listed for FederationListed.
+	FederationPolicy    int      `db:"federation_policy" json:"federation_policy"`
+	FederationInstances []string `db:"federation_instances" json:"federation_instances"`
 	// AutomodRulesRev is the rev of the space's own rules (service_automod.go), 0 without any.
 	AutomodRulesRev int64     `db:"automod_rules_rev" json:"-"`
 	CreatedAt       time.Time `db:"created_at" json:"created_at"`
@@ -295,6 +299,9 @@ type PatchSpaceInput struct {
 	VerificationLevel   *int `json:"verification_level,omitempty"`
 	AutomodFlags        *int `json:"automod_flags,omitempty"`
 	AutomodMentionLimit *int `json:"automod_mention_limit,omitempty"`
+	// Which instances accounts are let in from (Federation*), and the ones listed.
+	FederationPolicy    *int      `json:"federation_policy,omitempty"`
+	FederationInstances *[]string `json:"federation_instances,omitempty"`
 }
 
 // SpaceInvite is an invite link/code for joining a space. MaxUses 0 = unlimited;

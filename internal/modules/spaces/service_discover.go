@@ -26,10 +26,8 @@ func (s *Service) JoinListed(ctx context.Context, actorID, spaceID int64) (*Spac
 		return nil, err
 	}
 	if !ok {
-		if ban, err := s.repo.GetBan(ctx, spaceID, actorID); err != nil {
+		if err := s.admits(ctx, sp, actorID); err != nil {
 			return nil, err
-		} else if ban != nil {
-			return nil, ErrBanned
 		}
 		eid, err := s.ensureEveryoneRoleID(ctx, sp)
 		if err != nil {

@@ -89,8 +89,8 @@ func (s *Service) SharedBots(ctx context.Context) ([]RemoteBot, error) {
 }
 
 // SharedListings is what this instance tells a peer it lists: every approved space whose
-// managers left it shared.
-func (s *Service) SharedListings(ctx context.Context) ([]RemoteListing, error) {
+// managers left it shared, and which lets that peer's people in.
+func (s *Service) SharedListings(ctx context.Context, peer string) ([]RemoteListing, error) {
 	if !s.FederationEnabled() {
 		return []RemoteListing{}, nil
 	}
@@ -102,6 +102,9 @@ func (s *Service) SharedListings(ctx context.Context) ([]RemoteListing, error) {
 	for i := range entries {
 		e := entries[i]
 		if !e.Listing.Federated() || e.Space == nil {
+			continue
+		}
+		if sp := (&spaces.Space{FederationPolicy: e.Space.FederationPolicy, FederationInstances: e.Space.FederationInstances}); !sp.Admits(peer) {
 			continue
 		}
 		out = append(out, RemoteListing{
