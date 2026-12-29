@@ -79,6 +79,7 @@ func (r *repo) DeleteThread(ctx context.Context, spaceID, roomID int64) error {
 		return err
 	}
 	_ = r.session.Session.Query("DELETE FROM thread_counters WHERE room_id = ?", roomID).WithContext(ctx).Exec()
+	_ = r.ForgetEdits(ctx, roomID)
 	return nil
 }
 

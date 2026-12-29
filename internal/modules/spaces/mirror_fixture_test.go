@@ -190,6 +190,9 @@ func (r *visRepo) UpdateSpaceFields(_ context.Context, spaceID int64, set map[st
 	if v, ok := set["age_restricted"].(bool); ok {
 		sp.AgeRestricted = v
 	}
+	if v, ok := set["edit_history"].(bool); ok {
+		sp.EditHistory = v
+	}
 	if v, ok := set["official"].(bool); ok {
 		sp.Official = v
 	}
@@ -347,6 +350,13 @@ func (r *visRooms) UpdateThread(_ context.Context, roomID int64, p rooms.ThreadP
 	}
 	if p.LastActiveAt != nil {
 		r.byID[roomID].ThreadLastActiveAt = p.LastActiveAt
+	}
+	return nil
+}
+
+func (r *visRooms) ForgetEdits(_ context.Context, roomIDs ...int64) error {
+	for _, roomID := range roomIDs {
+		r.wrote("forget edits", roomID)
 	}
 	return nil
 }

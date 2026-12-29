@@ -1280,6 +1280,7 @@ func spaceToEventPayload(s *Space) map[string]interface{} {
 		"federation_policy":             s.FederationPolicy,
 		"federation_instances":          s.AdmittedInstances(),
 		"age_restricted":                s.AgeRestricted,
+		"edit_history":                  s.EditHistory,
 		"created_at":                    s.CreatedAt,
 		"updated_at":                    s.UpdatedAt,
 	}

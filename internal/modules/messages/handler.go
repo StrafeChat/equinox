@@ -230,6 +230,8 @@ func HTTPError(err error) (status int, body fiber.Map, ok bool) {
 		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "invalid_message_reference"}, true
 	case errors.Is(err, ErrForwardEdit):
 		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "forward_edit"}, true
+	case errors.Is(err, ErrNoEditHistory):
+		return http.StatusBadRequest, fiber.Map{"error": err.Error(), "code": "no_edit_history"}, true
 	case errors.Is(err, ErrNotParticipant):
 		return http.StatusForbidden, fiber.Map{"error": "not a participant"}, true
 	case errors.Is(err, ErrNoMessagesInRoom):

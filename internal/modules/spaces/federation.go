@@ -1056,6 +1056,7 @@ func (s *Service) ApplyMirrorSpace(ctx context.Context, sp *Space) error {
 		"federation_policy":             sp.FederationPolicy,
 		"federation_instances":          sp.AdmittedInstances(),
 		"age_restricted":                sp.AgeRestricted,
+		"edit_history":                  sp.EditHistory,
 		"birthday_channel_id":           nullableID(sp.BirthdayChannelID),
 		"birthday_message":              sp.BirthdayMessage,
 		"updated_at":                    sp.UpdatedAt,

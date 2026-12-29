@@ -126,8 +126,9 @@ func (spaceSource) GetMember(_ context.Context, sid, _ int64) (*spaces.SpaceMemb
 }
 
 type authored struct {
-	byRoom map[int64][]messages.Message
-	broken int64
+	earlier map[int64][]messages.Version
+	byRoom  map[int64][]messages.Message
+	broken  int64
 }
 
 func (f authored) Each(_ context.Context, roomID, sender, before int64, fn func(*messages.Message) bool) error {
@@ -143,6 +144,10 @@ func (f authored) Each(_ context.Context, roomID, sender, before int64, fn func(
 		}
 	}
 	return nil
+}
+
+func (f authored) Versions(context.Context, int64, int64) (map[int64][]messages.Version, error) {
+	return f.earlier, nil
 }
 
 type linked struct{}
@@ -253,8 +258,8 @@ func newWorld() *world {
 		21: {{ID: 1100, SenderID: 1, Plaintext: "before I lost access", CreatedAt: at}},
 		22: {{ID: 1200, SenderID: 1, Plaintext: "in a thread", CreatedAt: at}},
 		23: {{ID: 1300, SenderID: 1, Plaintext: "removed from it", CreatedAt: at}},
-		40: {{ID: 1400, SenderID: 1, Ciphertext: "PLAIN:still mine", CreatedAt: at}},
-	}}}
+		40: {{ID: 1400, SenderID: 1, Ciphertext: "PLAIN:still mine", CreatedAt: at, UpdatedAt: at.Add(time.Hour)}},
+	}, earlier: map[int64][]messages.Version{1400: {{MessageID: 1400, WrittenAt: at, Plaintext: "said before"}, {MessageID: 1400, WrittenAt: at.Add(time.Hour), Plaintext: "still mine"}}}}}
 	src := Sources{
 		Users: users{1: alice, 2: {ID: 2, Username: "bob", HomeDomain: "b.test", RemoteID: ptr(int64(5))}}, Sessions: w.sessions, Passkeys: passkeys{},
 		Relationships: relations{}, Rooms: rs, Spaces: spaceSource{rs}, SpaceRows: spaceSource{rs}, Messages: w.msgs, Connections: linked{},
@@ -366,6 +371,9 @@ func TestArchive(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(got["messages.json"]), &m); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(got["messages.json"], `"earlier_versions":[{"written_at":"`+at.Format(time.RFC3339)+`","text":"said before"}]`) {
+		t.Errorf("no earlier version: %s", got["messages.json"])
 	}
 	if !strings.Contains(got["messages.json"], `"text":"still mine"`) {
 		t.Error("an old PLAIN: message is not encrypted, and belongs in the archive")

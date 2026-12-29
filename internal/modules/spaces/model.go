@@ -63,6 +63,9 @@ type Space struct {
 	FederationInstances []string `db:"federation_instances" json:"federation_instances"`
 	// AgeRestricted: every room is for adults only (age.go).
 	AgeRestricted bool `db:"age_restricted" json:"age_restricted"`
+	// EditHistory: what a message said before an edit is kept a while for its author and the
+	// moderators (messages/edit_history.go).
+	EditHistory bool `db:"edit_history" json:"edit_history"`
 	// AutomodRulesRev is the rev of the space's own rules (service_automod.go), 0 without any.
 	AutomodRulesRev int64     `db:"automod_rules_rev" json:"-"`
 	CreatedAt       time.Time `db:"created_at" json:"created_at"`
@@ -305,6 +308,7 @@ type PatchSpaceInput struct {
 	FederationPolicy    *int      `json:"federation_policy,omitempty"`
 	FederationInstances *[]string `json:"federation_instances,omitempty"`
 	AgeRestricted       *bool     `json:"age_restricted,omitempty"`
+	EditHistory         *bool     `json:"edit_history,omitempty"`
 }
 
 // SpaceInvite is an invite link/code for joining a space. MaxUses 0 = unlimited;

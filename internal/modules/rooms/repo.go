@@ -130,6 +130,8 @@ type Repository interface {
 	UpdateSpaceRoom(ctx context.Context, roomID int64, name, topic string, slowmodeSeconds int) error
 	UpdateVoiceSettings(ctx context.Context, roomID int64, userLimit, bitrate int) error
 	DeleteSpaceRoom(ctx context.Context, spaceID, roomID int64) error
+	// ForgetEdits drops what the rooms' messages said before they were edited (messages/edit_history.go).
+	ForgetEdits(ctx context.Context, roomIDs ...int64) error
 	ListBySpace(ctx context.Context, spaceID int64) ([]RoomBySpaceRow, error)
 	CreateSpaceRoom(ctx context.Context, room *Room) error
 	UpdateSpaceRoomPosition(ctx context.Context, spaceID, roomID int64, position int) error
@@ -759,7 +761,20 @@ func (r *repo) DeleteSpaceRoom(ctx context.Context, spaceID, roomID int64) error
 	// Remove all per-room override rows.
 	b.Query("DELETE FROM space_room_role_overrides WHERE space_id = ? AND room_id = ?", spaceID, roomID)
 	b.Query("DELETE FROM space_room_user_overrides WHERE space_id = ? AND room_id = ?", spaceID, roomID)
-	return r.session.ExecuteBatch(b)
+	if err := r.session.ExecuteBatch(b); err != nil {
+		return err
+	}
+	_ = r.ForgetEdits(ctx, roomID) // nobody can read them now, and they expire by themselves
+	return nil
+}
+
+func (r *repo) ForgetEdits(ctx context.Context, roomIDs ...int64) error {
+	for _, roomID := range roomIDs {
+		if err := r.session.Session.Query("DELETE FROM message_edits WHERE room_id = ?", roomID).WithContext(ctx).Exec(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *repo) roomColumns() []string {

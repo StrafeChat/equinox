@@ -96,6 +96,8 @@ func (f *fakeMessages) SoftDelete(_ context.Context, _, msgID int64) (bool, erro
 	return true, nil
 }
 
+func (f *fakeMessages) DropVersions(context.Context, int64, int64) error { return nil }
+
 func (f *fakeMessages) GetAttachment(_ context.Context, _, attachmentID int64) (*AttachmentRow, error) {
 	return f.uploads[attachmentID], nil
 }
@@ -173,8 +175,11 @@ type fakeAuth struct {
 	perms       map[int64]int64
 	wideRoles   []bool // includeUnmentionable, per expansion of a role mention
 	ownInvites  map[string]bool
+	keepsEdits  bool
 	askedInvite []string
 }
+
+func (f *fakeAuth) KeepsEdits(context.Context, int64) (bool, error) { return f.keepsEdits, nil }
 
 func (f *fakeAuth) IsMember(context.Context, int64, int64) (bool, error) { return true, nil }
 

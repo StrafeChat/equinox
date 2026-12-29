@@ -19,7 +19,7 @@ import (
 //
 //	MESSAGES_TEST_SCYLLA=127.0.0.1:9042
 //
-// It creates its own keyspace (equinox_test_messages_<n>) holding only the messages table,
+// It creates its own keyspace (equinox_test_messages_<n>) holding only the messages tables,
 // with every column the repository writes, and drops it afterwards. It never touches an
 // application keyspace and never runs cmd/migrate.
 func liveMessages(t *testing.T) (*repo, gocqlx.Session) {
@@ -53,6 +53,10 @@ func liveMessages(t *testing.T) (*repo, gocqlx.Session) {
 			flags int, reference text, snapshot text, interaction text, components text,
 			PRIMARY KEY (room_id, id)
 		) WITH CLUSTERING ORDER BY (id DESC) AND caching = {'keys': 'ALL', 'rows_per_partition': 'ALL'}`,
+		`CREATE TABLE ` + keyspace + `.message_edits (
+			room_id bigint, message_id bigint, written_at timestamp, sender_id bigint, plaintext text,
+			PRIMARY KEY (room_id, message_id, written_at)
+		)`,
 	} {
 		err := admin.ExecStmt(stmt)
 		// Scylla 5.4 predates tablets and already uses vnodes. Newer versions

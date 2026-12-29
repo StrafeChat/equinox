@@ -470,6 +470,9 @@ func (s *Service) EditWebhookMessage(ctx context.Context, in *WebhookEdit) (*Mes
 	}
 	users, roles, everyone := parseMentions(updated.Plaintext)
 	updated.Mentions, updated.MentionRoles, updated.MentionEveryone = in.AllowedMentions.Filter(users, roles, everyone, in.MassMentions)
+	if err := s.keepVersion(ctx, room, m, updated.Plaintext); err != nil {
+		return nil, err
+	}
 	if err := s.repo.UpdateWebhookMessage(ctx, &updated); err != nil {
 		return nil, err
 	}

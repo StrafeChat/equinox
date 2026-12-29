@@ -59,6 +59,7 @@ type Sources struct {
 	}
 	Messages interface {
 		Each(ctx context.Context, roomID, senderID, beforeID int64, fn func(*messages.Message) bool) error
+		Versions(ctx context.Context, roomID, senderID int64) (map[int64][]messages.Version, error)
 	}
 	Connections interface {
 		List(ctx context.Context, userID int64) ([]connections.Connection, error)

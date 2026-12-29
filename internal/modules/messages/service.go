@@ -205,6 +205,8 @@ type SpaceChannelAuth interface {
 	// InviteBelongsToSpace: whether an invite code is one of this space's own (the automod
 	// invite-link rule blocks every other).
 	InviteBelongsToSpace(ctx context.Context, code string, spaceID int64) (bool, error)
+	// KeepsEdits: whether the space keeps what its messages said before an edit (edit_history.go).
+	KeepsEdits(ctx context.Context, spaceID int64) (bool, error)
 }
 
 // ThreadHooks is what a message in a thread tells the threads module: it is active again,
@@ -247,6 +249,7 @@ type Federator interface {
 	CreateRemote(ctx context.Context, origin string, room *rooms.Room, userID int64, in *CreateMessageInput, attachments []Attachment) (*Message, error)
 	EditRemote(ctx context.Context, origin string, room *rooms.Room, userID, msgID int64, in *EditMessageInput) (*Message, error)
 	DeleteRemote(ctx context.Context, origin string, room *rooms.Room, userID, msgID int64) error
+	EditHistoryRemote(ctx context.Context, origin string, room *rooms.Room, userID, msgID int64) ([]Version, error)
 	ReactRemote(ctx context.Context, origin string, room *rooms.Room, userID, msgID int64, emoji string, remove bool) ([]ReactionSummary, error)
 	PinRemote(ctx context.Context, origin string, room *rooms.Room, userID, msgID int64, remove bool) error
 	ListPinsRemote(ctx context.Context, origin string, room *rooms.Room, userID int64) ([]PinnedMessage, error)
@@ -1700,6 +1703,11 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 			}
 			write = &MentionWrite{From: msg, To: s.allowedMentions(ctx, room, msg, *to)}
 		}
+		if plaintext != "" {
+			if err := s.keepVersion(ctx, room, msg, plaintext); err != nil {
+				return nil, err
+			}
+		}
 		updated, err = s.repo.Update(ctx, roomID, msgID, ciphertext, plaintext, stored, storedComponents, write)
 		if !errors.Is(err, errEditRaced) || attempt == editAttempts {
 			break
@@ -1707,6 +1715,7 @@ func (s *Service) Edit(ctx context.Context, userID, roomID, msgID int64, in *Edi
 		if msg, err = s.repo.GetByID(ctx, roomID, msgID); err != nil {
 			return nil, err
 		} else if msg == nil || (msg.DeletedAt != nil && !msg.DeletedAt.IsZero()) {
+			s.forgetVersions(ctx, room, msgID) // deleted between the version and the edit
 			return nil, ErrMessageNotFound
 		}
 	}
@@ -1768,6 +1777,7 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 		return err
 	}
 	s.dropPinOnDelete(ctx, room, roomID, msg, actorID)
+	s.dropVersions(ctx, room, msg)
 	if room.Type == rooms.TypeThread && s.threads != nil {
 		s.threads.OnThreadMessageDeleted(ctx, room)
 	}

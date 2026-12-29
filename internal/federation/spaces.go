@@ -75,6 +75,7 @@ type SpaceInfo struct {
 	AutomodMentionLimit *int    `json:"automod_mention_limit,omitempty"`
 	BirthdayRoom        *string `json:"birthday_room,omitempty"`
 	BirthdayMessage     *string `json:"birthday_message,omitempty"`
+	EditHistory         *bool   `json:"edit_history,omitempty"`
 	SpacePolicy                 // which instances the space lets accounts in from
 }
 
@@ -329,6 +330,17 @@ type SpaceMessageRequestRef struct {
 	User    string     `json:"user"`
 }
 
+// SpaceEditsReply answers POST /spaces/messages/edits, newest first.
+type SpaceEditsReply struct {
+	Items []SpaceEditWire `json:"items"`
+}
+
+type SpaceEditWire struct {
+	Content   string     `json:"content"`
+	WrittenAt time.Time  `json:"written_at"`
+	Emojis    []EmojiRef `json:"emojis,omitempty"`
+}
+
 type SpaceReactionReply struct {
 	Reactions []messages.ReactionSummary `json:"reactions"`
 }
@@ -447,6 +459,7 @@ func fmtOptID(p *int64) string {
 func (s *Service) spaceInfo(ctx context.Context, sp *spaces.Space) SpaceInfo {
 	automodFlags, mentionLimit := sp.AutomodFlags, sp.AutomodMentionLimit
 	birthdayRoom, birthdayMessage := fmtOptID(sp.BirthdayChannelID), sp.BirthdayMessage
+	editHistory := sp.EditHistory
 	info := SpaceInfo{
 		Name:                  sp.Name,
 		NameAcronym:           sp.NameAcronym,
@@ -478,6 +491,7 @@ func (s *Service) spaceInfo(ctx context.Context, sp *spaces.Space) SpaceInfo {
 		AutomodMentionLimit:   &mentionLimit,
 		BirthdayRoom:          &birthdayRoom,
 		BirthdayMessage:       &birthdayMessage,
+		EditHistory:           &editHistory,
 		SpacePolicy:           policyToWire(sp),
 	}
 	if owner, _ := s.users.GetByID(ctx, sp.OwnerID); owner != nil {
@@ -752,6 +766,9 @@ func (s *Service) applySpaceInfo(ctx context.Context, sp *spaces.Space, origin s
 	}
 	if info.AgeRestricted != nil {
 		sp.AgeRestricted = *info.AgeRestricted
+	}
+	if info.EditHistory != nil {
+		sp.EditHistory = *info.EditHistory
 	}
 	if info.BirthdayRoom != nil {
 		sp.BirthdayChannelID = roomID(*info.BirthdayRoom)
@@ -1559,6 +1576,29 @@ func (s *Service) DeleteRemote(ctx context.Context, origin string, room *rooms.R
 	return s.msgSvc.DeleteFederated(ctx, room.ID, msgID)
 }
 
+// EditHistoryRemote asks a channel's origin what a message said before: only the origin keeps it.
+func (s *Service) EditHistoryRemote(ctx context.Context, origin string, room *rooms.Room, userID, msgID int64) ([]messages.Version, error) {
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil || user == nil {
+		return nil, messages.ErrNotParticipant
+	}
+	_, ref, err := s.mirrorScope(ctx, room)
+	if err != nil {
+		return nil, err
+	}
+	req := SpaceMessageRequestRef{Room: ref, Message: s.messageRef(ctx, room.ID, msgID), User: s.FIDOf(user)}
+	var reply SpaceEditsReply
+	if _, err := s.client.Do(ctx, origin, http.MethodPost, "/spaces/messages/edits", req, &reply); err != nil {
+		return nil, messageOriginError(err, origin, "/spaces/messages/edits")
+	}
+	out := make([]messages.Version, 0, len(reply.Items))
+	for _, it := range reply.Items {
+		s.recordEmojiRefs(ctx, it.Emojis)
+		out = append(out, messages.Version{MessageID: msgID, WrittenAt: it.WrittenAt, Plaintext: s.textFromWire(ctx, it.Content)})
+	}
+	return out, nil
+}
+
 func (s *Service) ReactRemote(ctx context.Context, origin string, room *rooms.Room, userID, msgID int64, emoji string, remove bool) ([]messages.ReactionSummary, error) {
 	user, err := s.users.GetByID(ctx, userID)
 	if err != nil || user == nil {
@@ -2086,6 +2126,32 @@ func (h *Handler) SpaceMessageDelete(c fiber.Ctx) error {
 		return spaceFail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
 	}
 	return c.SendStatus(http.StatusNoContent)
+}
+
+// SpaceMessageEdits POST /spaces/messages/edits - what a message said before, for the member asking.
+func (h *Handler) SpaceMessageEdits(c fiber.Ctx) error {
+	var body SpaceMessageRequestRef
+	if err := json.Unmarshal(c.Body(), &body); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid JSON"})
+	}
+	sc, actor, err := h.hostedChannel(c, body.Room, body.User)
+	if err != nil {
+		return spaceFail(c, err, nil)
+	}
+	msgID := h.localMessageID(c, sc, body.Message)
+	if msgID == 0 {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
+	}
+	ctx := c.Context()
+	list, err := h.svc.msgSvc.EditHistory(ctx, actor.ID, sc.room.ID, msgID)
+	if err != nil {
+		return spaceFail(c, err, map[string]any{"room_id": sc.room.ID, "message_id": msgID})
+	}
+	reply := SpaceEditsReply{Items: make([]SpaceEditWire, 0, len(list))}
+	for _, v := range list {
+		reply.Items = append(reply.Items, SpaceEditWire{Content: h.svc.textToWire(ctx, v.Plaintext), WrittenAt: v.WrittenAt.UTC(), Emojis: h.svc.emojiRefs(ctx, v.Plaintext)})
+	}
+	return c.JSON(reply)
 }
 
 // spaceReaction serves POST /spaces/reactions and /spaces/reactions/delete.

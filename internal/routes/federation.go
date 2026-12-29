@@ -74,6 +74,7 @@ func SetupFederationRoutes(d Deps) {
 	g.Post("/spaces/messages/delete", s2s, h.SpaceMessageDelete)
 	g.Post("/spaces/messages/list", s2s, perPeerLimiter(600, time.Minute), h.SpaceMessagesList)
 	g.Post("/spaces/messages/get", s2s, perPeerLimiter(600, time.Minute), h.SpaceMessageGet)
+	g.Post("/spaces/messages/edits", s2s, perPeerLimiter(600, time.Minute), h.SpaceMessageEdits)
 	g.Post("/spaces/messages/search", s2s, perPeerLimiter(120, time.Minute), h.SpaceMessagesSearch)
 	g.Post("/spaces/reactions", s2s, h.SpaceReactionAdd)
 	g.Post("/spaces/reactions/delete", s2s, h.SpaceReactionRemove)

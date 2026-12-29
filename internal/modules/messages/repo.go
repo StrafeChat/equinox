@@ -75,6 +75,12 @@ type Repository interface {
 	// UpdateWebhookMessage writes an edit made through a webhook: the text, embeds, files and
 	// the mentions re-parsed from the new text, with updated_at.
 	UpdateWebhookMessage(ctx context.Context, m *Message) error
+
+	// SaveVersion keeps m's text as it stands before an edit, Versions reads what was kept and
+	// DropVersions forgets it (edit_history.go).
+	SaveVersion(ctx context.Context, m *Message) error
+	Versions(ctx context.Context, roomID, msgID int64) ([]Version, error)
+	DropVersions(ctx context.Context, roomID, msgID int64) error
 }
 
 type repo struct {

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/StrafeChat/equinox/internal/id"
+	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 	"github.com/StrafeChat/equinox/internal/stargate"
@@ -249,13 +250,18 @@ func (s *Service) PatchSpace(ctx context.Context, actorID, spaceID int64, in *Pa
 		}
 	}
 
+	if in.EditHistory != nil && *in.EditHistory != sp.EditHistory {
+		set["edit_history"] = *in.EditHistory
+		diff(changes, "edit_history", sp.EditHistory, *in.EditHistory)
+	}
+
 	if len(set) == 0 {
 		if in.Name == nil && in.Description == nil && in.SystemRoomID == nil && in.SystemRoomFlags == nil &&
 			in.DefaultMessageNotif == nil && in.AFKRoomID == nil && in.AFKTimeout == nil &&
 			in.WidgetEnabled == nil && in.WidgetRoomID == nil &&
 			in.BirthdayChannelID == nil && in.BirthdayMessage == nil &&
 			in.VerificationLevel == nil && in.AutomodFlags == nil && in.AutomodMentionLimit == nil &&
-			in.FederationPolicy == nil && in.FederationInstances == nil && in.AgeRestricted == nil {
+			in.FederationPolicy == nil && in.FederationInstances == nil && in.AgeRestricted == nil && in.EditHistory == nil {
 			return nil, ErrNothingToPatch
 		}
 		// Everything supplied already matched: nothing to write, nothing to announce.
@@ -264,6 +270,9 @@ func (s *Service) PatchSpace(ctx context.Context, actorID, spaceID int64, in *Pa
 	set["updated_at"] = time.Now().UTC()
 	if err := s.repo.UpdateSpaceFields(ctx, spaceID, set); err != nil {
 		return nil, err
+	}
+	if on, changed := set["edit_history"].(bool); changed && !on {
+		s.forgetEdits(ctx, spaceID)
 	}
 	s.audit(ctx, spaceID, actorID, AuditSpaceUpdate, id.Format(spaceID), changes, "")
 	sp, err = s.repo.GetByID(ctx, spaceID)
@@ -286,4 +295,29 @@ func nullableID(p *int64) interface{} {
 		return nil
 	}
 	return *p
+}
+
+// KeepsEdits: whether the space keeps what its messages said before an edit (messages/edit_history.go).
+func (s *Service) KeepsEdits(ctx context.Context, spaceID int64) (bool, error) {
+	sp, err := s.repo.GetByID(ctx, spaceID)
+	return sp != nil && sp.EditHistory, err
+}
+
+// forgetEdits drops everything kept in the space's rooms, or in the one named. What it cannot drop
+// is already refused to everyone, and expires by itself.
+func (s *Service) forgetEdits(ctx context.Context, spaceID int64, roomIDs ...int64) {
+	var err error
+	if len(roomIDs) == 0 {
+		var rows []rooms.RoomBySpaceRow
+		rows, err = s.roomRepo.ListBySpace(ctx, spaceID)
+		for _, row := range rows {
+			roomIDs = append(roomIDs, row.RoomID)
+		}
+	}
+	if err == nil {
+		err = s.roomRepo.ForgetEdits(ctx, roomIDs...)
+	}
+	if err != nil {
+		logger.Err("spaces", err, map[string]any{"stage": "forget_edits", "space_id": spaceID})
+	}
 }

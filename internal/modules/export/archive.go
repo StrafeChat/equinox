@@ -239,6 +239,13 @@ type messageRow struct {
 	ReplyTo   string            `json:"reply_to_id,omitempty"`
 	Forwarded map[string]string `json:"forwarded_from,omitempty"`
 	Files     []fileRow         `json:"files,omitempty"`
+	// Earlier is what the message said before, where its space keeps that.
+	Earlier []earlierRow `json:"earlier_versions,omitempty"`
+}
+
+type earlierRow struct {
+	WrittenAt *time.Time `json:"written_at"`
+	Text      string     `json:"text"`
 }
 
 // plainPrefix marks a ciphertext that never was one: how clients once sent to rooms without
@@ -293,6 +300,7 @@ func (s *Service) messages(ctx context.Context, a *archive, now time.Time, u *au
 			putJSON(p)
 			put(", \"messages\": [")
 		}
+		earlier, verr := s.src.Messages.Versions(ctx, p.id, u.ID)
 		readErr := s.src.Messages.Each(ctx, p.id, u.ID, 0, func(msg *messages.Message) bool {
 			begin()
 			text, secret := textOf(msg)
@@ -309,6 +317,11 @@ func (s *Service) messages(ctx context.Context, a *archive, now time.Time, u *au
 			}
 			if ref := msg.Reference(); ref != nil {
 				row.Forwarded = map[string]string{"room_id": id.Format(ref.RoomID), "message_id": id.Format(ref.MessageID)}
+			}
+			for _, v := range earlier[msg.ID] {
+				if v.WrittenAt.Before(msg.UpdatedAt) {
+					row.Earlier = append(row.Earlier, earlierRow{WrittenAt: when(v.WrittenAt), Text: v.Plaintext})
+				}
 			}
 			for _, att := range msg.Attachments() {
 				f := fileRow{ID: att.ID, Name: att.Filename, ContentType: att.ContentType, Size: att.Size, URL: att.URL}
@@ -334,6 +347,9 @@ func (s *Service) messages(ctx context.Context, a *archive, now time.Time, u *au
 		}
 		if open {
 			put(fmt.Sprintf("], \"encrypted_messages\": %d}", sealed))
+		}
+		if readErr == nil {
+			readErr = verr
 		}
 		if readErr != nil && werr == nil {
 			logger.Err("export", readErr, map[string]any{"stage": "messages", "user_id": u.ID, "room_id": p.id})

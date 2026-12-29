@@ -1256,6 +1256,10 @@ func (s *Service) UpdateRoom(ctx context.Context, actorID, spaceID, roomID int64
 				return err
 			}
 			e2eeTurnedOn = *in.E2EEEnabled
+			if e2eeTurnedOn {
+				// An encrypted room keeps no earlier versions, so those from before go too.
+				s.forgetEdits(ctx, spaceID, roomID)
+			}
 			if s.webhooks != nil {
 				s.webhooks.RoomEncryptionChanged(ctx, spaceID, roomID, *in.E2EEEnabled)
 			}

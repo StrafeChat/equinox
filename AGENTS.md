@@ -441,6 +441,12 @@ Go identifiers, error strings, docs:
   by default and off on the official instance, whose rules forbid adult content**: keep it that way.
   Off, `ages.keepsOut` is true for everyone, marking and joining are refused, and a mirror keeps no
   copy of what is said there (`federation.keepsContent`).
+- **Edit history (`messages/edit_history.go`)**: what a message said before an edit, kept only where the
+  space turned `edit_history` on (off by default), as text, on the origin, with a 30-day TTL. New code
+  that rewrites a message's text calls `keepVersion` first with the row it read; new code that ends a
+  message, a room or its plaintext drops the versions (`dropVersions`, `rooms.ForgetEdits`). Bridged
+  people are left out: nothing can tell them. No event, log or relay carries a version; a mirror asks
+  the origin (`POST /spaces/messages/edits`), which checks the member.
 - **Spoiler rooms (`rooms.spoiler`)** are the client's to ask about and keep nobody out. The server's
   part is to leave what was said out of push previews (`push/payload.go`).
 - **Which instances a space lets in (`spaces/service_federation_policy.go`, `federation/space_policy.go`)**:
