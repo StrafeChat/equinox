@@ -3,7 +3,6 @@ package federation
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -13,7 +12,6 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/StrafeChat/equinox/internal/id"
-	"github.com/StrafeChat/equinox/internal/logger"
 	"github.com/StrafeChat/equinox/internal/modules/applications"
 	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
@@ -22,65 +20,8 @@ import (
 
 // Trusting bots across instances (issue #72). What a bot asks for and says about itself comes
 // from its home, over the same authenticated request as the bot itself, never from whoever
-// passes it on. A report of a bot can be passed to its home, without saying whose it was. And an
-// instance's administrators can block one bot of a peer here: a ban on its shadow account.
-
-var errBotBlocked = &spaces.OriginError{Status: http.StatusForbidden, Message: "this bot is blocked on this instance"}
-
-// BotReports is the instance module's side: reports another instance passed on.
-type BotReports interface {
-	FileForeignReport(ctx context.Context, domain string, bot *auth.User, reason, details string) error
-}
-
-func (s *Service) SetBotReports(r BotReports) { s.reports = r }
-
-// SetBans makes instance bans apply to bots of other instances here.
-func (s *Service) SetBans(b auth.BanChecker) { s.bans = b }
-
-// blockCache keeps answers for a few seconds: a page of messages asks about each of them.
-type blockCache struct {
-	mu sync.Mutex
-	m  map[int64]cachedBlock
-}
-
-type cachedBlock struct {
-	blocked bool
-	until   time.Time
-}
-
-const blockTTL = 5 * time.Second
-
-// botBlocked reports whether u is another instance's bot this one's administrators blocked.
-func (s *Service) botBlocked(ctx context.Context, u *auth.User) bool {
-	if s.bans == nil || u == nil || !u.Bot || !u.IsRemote() {
-		return false
-	}
-	now := time.Now()
-	s.blocked.mu.Lock()
-	c, ok := s.blocked.m[u.ID]
-	s.blocked.mu.Unlock()
-	if ok && now.Before(c.until) {
-		return c.blocked
-	}
-	blocked, _, err := s.bans.BanReason(ctx, u.ID)
-	if err != nil {
-		logger.Err("federation", err, map[string]any{"bot": u.ID, "stage": "blocked bot"})
-		return true
-	}
-	s.blocked.mu.Lock()
-	defer s.blocked.mu.Unlock()
-	if s.blocked.m == nil || len(s.blocked.m) >= maxBotAsksCache {
-		s.blocked.m = map[int64]cachedBlock{}
-	}
-	s.blocked.m[u.ID] = cachedBlock{blocked: blocked, until: now.Add(blockTTL)}
-	return blocked
-}
-
-// BotBlocked is botBlocked for a bot known by its home's id (discover.Federator).
-func (s *Service) BotBlocked(ctx context.Context, domain string, botID int64) bool {
-	u, err := s.users.GetByRemote(ctx, domain, botID)
-	return err == nil && s.botBlocked(ctx, u)
-}
+// passes it on. A report of a bot can be passed to its home, without saying whose it was.
+// Blocking one bot, or one person, of a peer is in suspend.go.
 
 // ---- what a bot asks for -------------------------------------------------------------------------
 
@@ -281,11 +222,6 @@ type BotReportEvent struct {
 	Details string `json:"details,omitempty"`
 }
 
-// ForwardBotReport passes a report to the bot's home; it waits in the outbox while that is away.
-func (s *Service) ForwardBotReport(bot *auth.User, reason, details string) {
-	s.send(bot.HomeDomain, http.MethodPost, "/bots/report", BotReportEvent{Bot: s.FIDOf(bot), Reason: reason, Details: details})
-}
-
 // BotReport POST /bots/report.
 func (h *Handler) BotReport(c fiber.Ctx) error {
 	var body BotReportEvent
@@ -303,11 +239,5 @@ func (h *Handler) BotReport(c fiber.Ctx) error {
 	if bot == nil || !bot.Bot || bot.IsRemote() || bot.IsDeleted() {
 		return noSuchBot(c)
 	}
-	if err := h.svc.reports.FileForeignReport(c.Context(), RequesterDomain(c), bot, body.Reason, body.Details); err != nil {
-		if errors.Is(err, spaces.ErrInvalidBotReport) {
-			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
-		}
-		return fail(c, err, map[string]any{"peer": RequesterDomain(c)})
-	}
-	return c.SendStatus(http.StatusNoContent)
+	return h.fileReport(c, bot, body.Reason, body.Details, evidence{})
 }

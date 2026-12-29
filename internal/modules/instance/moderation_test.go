@@ -335,14 +335,11 @@ func TestBanRevokesSessionsAndBlocksLogin(t *testing.T) {
 	}
 }
 
-func TestBanRefusesSelfRemoteAndNonAdmins(t *testing.T) {
+func TestBanRefusesSelfAndNonAdmins(t *testing.T) {
 	svc, _, _ := newModService(t)
 	ctx := context.Background()
 	if _, err := svc.BanUser(ctx, adminID, adminID, BanInput{}); err != ErrCannotBanSelf {
 		t.Errorf("self ban = %v, want ErrCannotBanSelf", err)
-	}
-	if _, err := svc.BanUser(ctx, adminID, remoteID, BanInput{}); err != ErrCannotBanRemote {
-		t.Errorf("remote ban = %v, want ErrCannotBanRemote", err)
 	}
 	if _, err := svc.BanUser(ctx, aliceID, mallory, BanInput{}); err != ErrNotAdmin {
 		t.Errorf("non-admin ban = %v, want ErrNotAdmin", err)

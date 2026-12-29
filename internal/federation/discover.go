@@ -175,6 +175,9 @@ func (h *Handler) SpaceJoinListed(c fiber.Ctx) error {
 	if err != nil {
 		return fail(c, err, map[string]any{"peer": requester})
 	}
+	if h.svc.suspended(ctx, user) {
+		return fail(c, errSuspended, nil)
+	}
 	if body.Presence != nil {
 		h.svc.applyRelayedPresence(ctx, user, *body.Presence)
 	}

@@ -127,14 +127,19 @@ const (
 	AuditBridgePuppetUnblock = "bridge_puppet_unblock"
 	AuditBridgeConsentUpdate = "bridge_consent_update"
 
-	// Reports of a bot dealt with, and a bot the instance's administrators took out (no actor).
+	// Reports of a bot dealt with, and a bot, or a member who lives on another instance, the
+	// instance's administrators took out (no actor).
 	AuditBotReportsDismiss = "bot_reports_dismiss"
 	AuditBotBlocked        = "bot_blocked"
+	AuditMemberBlocked     = "member_blocked"
 )
 
 // userTargetActions are the actions whose target_id is a user id (hydrated on read).
 var userTargetActions = map[string]bool{
 	AuditMemberKick:            true,
+	AuditMemberBlocked:         true,
+	AuditBotBlocked:            true,
+	AuditBotReportsDismiss:     true,
 	AuditMemberBanAdd:          true,
 	AuditMemberBanRemove:       true,
 	AuditMemberBanAppealDeny:   true,

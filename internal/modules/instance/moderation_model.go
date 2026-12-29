@@ -52,7 +52,7 @@ const (
 	// The most one page of the report queue or the audit log holds, and what a request that
 	// names no limit gets.
 	ReportPageSize = 100
-	// Open reports from other instances kept about one bot.
+	// Open reports from other instances kept about one account.
 	maxOpenForeignReports = 50
 	AuditPageSize         = 200
 	SearchLimit           = 25
@@ -150,7 +150,7 @@ type Report struct {
 	ResolvedAt     *time.Time `db:"resolved_at" json:"resolved_at,omitempty"`
 	Resolution     string     `db:"resolution" json:"resolution,omitempty"`
 	ResolutionNote string     `db:"resolution_note" json:"resolution_note,omitempty"`
-	// FromDomain is the instance a report about a bot of this one came from; ReporterID is 0.
+	// FromDomain is the instance a report about an account of this one came from; ReporterID is 0.
 	FromDomain string `db:"from_domain" json:"from_domain,omitempty"`
 	// Who else heard of a bot's report; only on the answer to filing it.
 	ToldSpace bool `db:"-" json:"told_space,omitempty"`
@@ -186,7 +186,7 @@ type CreateReportInput struct {
 	MessageID  string `json:"message_id"`
 	Reason     string `json:"reason"`
 	Details    string `json:"details"`
-	// TellHome passes a report of another instance's bot to that instance, without the reporter.
+	// TellHome passes a report of another instance's account to that instance, without the reporter.
 	TellHome bool `json:"tell_home"`
 }
 

@@ -66,10 +66,10 @@ type Service struct {
 	announce Announcements
 	// commands is the commands module (SetCommands); nil until wired.
 	commands Commands
-	// Bots of other instances: this one's bans of them, the reports about its own they pass on,
-	// and what each asks for (bot_trust.go).
+	// Accounts of other instances: this one's bans of them and the reports about its own they
+	// pass on (suspend.go), and what each bot asks for (bot_trust.go).
 	bans    auth.BanChecker
-	reports BotReports
+	reports ForeignReports
 	asks    asksCache
 	blocked blockCache
 
@@ -1390,8 +1390,10 @@ func (s *Service) AfterPresenceChanged(ctx context.Context, u *auth.User) {
 	}
 	domains := s.spaceDomainsForUser(ctx, u)
 	if byDomain, _, err := s.remotePeers(ctx, u.Relationships); err == nil {
-		for d := range byDomain {
-			domains[d] = struct{}{}
+		for d, friends := range byDomain {
+			if slices.ContainsFunc(friends, func(f *auth.User) bool { return !s.suspended(ctx, f) }) {
+				domains[d] = struct{}{}
+			}
 		}
 	}
 	if len(domains) == 0 {

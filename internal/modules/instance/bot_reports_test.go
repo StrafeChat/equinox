@@ -15,7 +15,7 @@ type fakeBots struct {
 	err      error
 }
 
-func (f *fakeBots) RemoveBotEverywhere(_ context.Context, botID int64, _ string) error {
+func (f *fakeBots) RemoveEverywhere(_ context.Context, botID int64, _ string) error {
 	f.removed = append(f.removed, botID)
 	return nil
 }
@@ -33,8 +33,10 @@ const farBot, homeBot int64 = 70, 71
 func botWorld(t *testing.T) (*Service, *fakeModRepo, *fakeBots, *[]string) {
 	svc, mod, _ := newModService(t)
 	bots, told := &fakeBots{}, &[]string{}
-	svc.mod.Bots = bots
-	svc.mod.TellBotHome = func(b *auth.User, reason, _ string) { *told = append(*told, b.HomeDomain+" "+reason) }
+	svc.mod.Members = bots
+	svc.mod.TellHome = func(_ context.Context, b *auth.User, reason, _ string, _, _ int64) {
+		*told = append(*told, b.HomeDomain+" "+reason)
+	}
 	users := svc.mod.Users.(*fakeUsers).users
 	users[farBot] = &auth.User{ID: farBot, Username: "farbot", Bot: true, HomeDomain: "other.example", RemoteID: &remoteOrigin}
 	users[homeBot] = &auth.User{ID: homeBot, Username: "homebot", Bot: true}
@@ -56,8 +58,49 @@ func TestBlockingAnotherInstancesBot(t *testing.T) {
 	if blocked, _, _ := svc.BanReason(ctx, farBot); blocked {
 		t.Error("still blocked")
 	}
-	if _, err := svc.BanUser(ctx, adminID, remoteID, BanInput{}); err != ErrCannotBanRemote {
-		t.Errorf("a person elsewhere: %v", err)
+}
+
+func TestBlockingAPersonOfAnotherInstance(t *testing.T) {
+	ctx := context.Background()
+	svc, mod, members, _ := botWorld(t)
+	var told []int64
+	svc.mod.OnBlockRemote = func(_ context.Context, u *auth.User) { told = append(told, u.ID) }
+	if _, err := svc.BanUser(ctx, adminID, remoteID, BanInput{Reason: "threats"}); err != nil {
+		t.Fatal(err)
+	}
+	if blocked, _, _ := svc.BanReason(ctx, remoteID); !blocked || len(members.removed) != 1 || len(told) != 1 || len(mod.audit) != 1 {
+		t.Errorf("blocked %v, removed %v, told %v, audit %+v", blocked, members.removed, told, mod.audit)
+	}
+	if sessions := svc.mod.Sessions.(*fakeSessions); len(sessions.revoked) != 0 {
+		t.Errorf("sessions revoked: %v", sessions.revoked)
+	}
+	if _, err := svc.BanUser(ctx, adminID, remoteID, BanInput{}); err != ErrAlreadyBanned {
+		t.Errorf("again: %v", err)
+	}
+	if err := svc.UnbanUser(ctx, adminID, remoteID); err != nil {
+		t.Fatal(err)
+	}
+	if blocked, _, _ := svc.BanReason(ctx, remoteID); blocked {
+		t.Error("still blocked")
+	}
+}
+
+func TestReportingAPersonReachesTheirHome(t *testing.T) {
+	ctx := context.Background()
+	svc, _, members, told := botWorld(t)
+	in := CreateReportInput{TargetType: TargetUser, TargetID: "4", SpaceID: "500", RoomID: "600", MessageID: "700", Reason: "hate"}
+	if rep, err := svc.CreateReport(ctx, aliceID, in); err != nil || rep.ToldHome || rep.ToldSpace || len(*told) != 0 || len(members.reported) != 0 {
+		t.Fatalf("not asked for: %+v %v %v", rep, err, *told)
+	}
+	in.TellHome = true
+	if rep, err := svc.CreateReport(ctx, mallory, in); err != nil || !rep.ToldHome || len(*told) != 1 || (*told)[0] != "other.example hate" {
+		t.Fatalf("%+v %v %v", rep, err, *told)
+	}
+	in.TargetID = "2"
+	if aliceID == 2 {
+		if rep, err := svc.CreateReport(ctx, mallory, in); err != nil || rep.ToldHome || len(*told) != 1 {
+			t.Fatalf("someone who lives here: %+v %v", rep, err)
+		}
 	}
 }
 
@@ -86,7 +129,7 @@ func TestReportingABotReachesItsSpaceAndHome(t *testing.T) {
 	if rep, err = svc.CreateReport(ctx, mallory, in); err != nil || rep.ToldHome || len(*told) != 1 {
 		t.Fatalf("%+v %v", rep, err)
 	}
-	in.TargetID = "2" // a person's report goes nowhere else
+	in.TargetID = "2" // a person of this instance: their report goes nowhere else
 	bots.err = nil
 	if aliceID == 2 {
 		if rep, err = svc.CreateReport(ctx, mallory, in); err != nil || rep.ToldSpace || rep.ToldHome {
@@ -99,11 +142,11 @@ func TestReportsFromOtherInstances(t *testing.T) {
 	ctx := context.Background()
 	svc, mod, _, _ := botWorld(t)
 	bot := &auth.User{ID: homeBot, Bot: true}
-	if err := svc.FileForeignReport(ctx, "other.example", bot, "nonsense", ""); !errors.Is(err, spaces.ErrInvalidBotReport) {
+	if err := svc.FileForeignReport(ctx, "other.example", bot, "nonsense", "", nil, nil, nil); !errors.Is(err, spaces.ErrInvalidBotReport) {
 		t.Errorf("unknown reason: %v", err)
 	}
 	for range maxOpenForeignReports + 5 {
-		if err := svc.FileForeignReport(ctx, "other.example", bot, "spam", "x"); err != nil {
+		if err := svc.FileForeignReport(ctx, "other.example", bot, "spam", "x", nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

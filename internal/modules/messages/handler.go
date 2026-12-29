@@ -204,6 +204,8 @@ func HTTPError(err error) (status int, body fiber.Map, ok bool) {
 	switch {
 	case errors.Is(err, ErrRecipientDeleted):
 		return http.StatusForbidden, fiber.Map{"error": err.Error(), "code": "recipient_deleted"}, true
+	case errors.Is(err, ErrRecipientSuspended):
+		return http.StatusForbidden, fiber.Map{"error": err.Error(), "code": "recipient_suspended"}, true
 	case errors.Is(err, ErrBlocked), errors.Is(err, ErrSystemReadOnly), errors.Is(err, ErrAttachForbidden),
 		errors.Is(err, ErrThreadLocked), errors.Is(err, ErrThreadArchived), errors.Is(err, ErrEmbedForbidden):
 		return http.StatusForbidden, fiber.Map{"error": err.Error()}, true

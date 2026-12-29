@@ -104,7 +104,7 @@ func fail(c fiber.Ctx, err error, fields map[string]any) error {
 	switch {
 	case errors.Is(err, ErrRemoteUserNotFound), errors.Is(err, rooms.ErrRoomNotFound), errors.Is(err, messages.ErrMessageNotFound):
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
-	case errors.Is(err, ErrPeerNotAllowed), errors.Is(err, errBotBlocked):
+	case errors.Is(err, ErrPeerNotAllowed), errors.Is(err, errSuspended):
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": err.Error()})
 	case errors.Is(err, ErrInvalidFID), errors.Is(err, ErrInvalidHandle), errors.Is(err, ErrPayloadTooLarge),
 		errors.Is(err, messages.ErrContentTooLong), errors.Is(err, messages.ErrInvalidInput), errors.Is(err, messages.ErrInvalidEmbed),
@@ -456,7 +456,7 @@ func (s *Service) readMessage(ctx context.Context, from string, sc *roomScope, e
 	}
 	msg.Mentions = s.mentionsFromWire(ctx, ev.Mentions)
 	msg.MentionRoles = roleIDsFromWire(ev.MentionRoles)
-	if sender != nil && ev.SystemType == "" && s.botBlocked(ctx, sender) {
+	if sender != nil && ev.SystemType == "" && s.suspended(ctx, sender) {
 		// History keeps its place, so a page is as long as the origin said; what it says does not
 		// come in. News of it is refused by the callers.
 		return &messages.Message{
@@ -510,7 +510,7 @@ func (s *Service) applyMessageEvent(ctx context.Context, from string, sc *roomSc
 		return nil, err
 	}
 	if msg.Flags&messages.FlagWithheld != 0 {
-		return nil, errBotBlocked
+		return nil, errSuspended
 	}
 	// News has to come from someone in the room, unlike history: a peer may not invent a sender.
 	// A webhook is not a member; that it came from the space's origin was checked already.
@@ -742,6 +742,9 @@ func (h *Handler) RoomPatch(c fiber.Ctx) error {
 		// life, and nothing on the wire changes that.
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "end-to-end encryption cannot be changed on this room"})
 	}
+	if body.Name != nil && sc.room.CreatorID != 0 && h.svc.suspendedID(c.Context(), sc.room.CreatorID) {
+		return fail(c, errSuspended, nil)
+	}
 	if _, err := h.svc.roomSvc.ApplyRoomPatch(c.Context(), sc.room.ID, body.Name, body.E2EEEnabled); err != nil {
 		return fail(c, err, map[string]any{"room_id": sc.room.ID})
 	}
@@ -768,6 +771,9 @@ func (h *Handler) RoomTyping(c fiber.Ctx) error {
 	uid, err := h.svc.ResolveLocalID(ctx, body.User)
 	if err != nil {
 		return fail(c, err, nil)
+	}
+	if h.svc.suspendedID(ctx, uid) {
+		return fail(c, errSuspended, nil)
 	}
 	hosted := sc.spaceID != 0 && sc.hostedHere
 	var allowed bool
@@ -866,8 +872,8 @@ func (h *Handler) MessageEdit(c fiber.Ctx) error {
 		}
 	}
 	if m, err := h.svc.msgRepo.GetByID(c.Context(), sc.room.ID, msgID); err == nil && m != nil && !m.IsWebhookMessage() && m.SenderID != 0 {
-		if u, err := h.svc.users.GetByID(c.Context(), m.SenderID); err == nil && h.svc.botBlocked(c.Context(), u) {
-			return fail(c, errBotBlocked, nil)
+		if u, err := h.svc.users.GetByID(c.Context(), m.SenderID); err == nil && h.svc.suspended(c.Context(), u) {
+			return fail(c, errSuspended, nil)
 		}
 	}
 	h.svc.recordEmojiRefs(c.Context(), body.Emojis)
@@ -1132,6 +1138,9 @@ func (h *Handler) applyReaction(c fiber.Ctx, remove bool) error {
 	if !h.svc.inRoom(ctx, sc, uid) {
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "user is not in this room"})
 	}
+	if !remove && h.svc.suspendedID(ctx, uid) {
+		return fail(c, errSuspended, nil)
+	}
 	msgID := h.localMessageID(c, sc, body.Message)
 	if msgID == 0 {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
@@ -1202,6 +1211,10 @@ func (h *Handler) PinUpdate(c fiber.Ctx) error {
 	if !h.svc.inRoom(ctx, sc, uid) {
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "user is not in this room"})
 	}
+	// Which pins a space's room has is its origin's to say.
+	if sc.spaceID == 0 && h.svc.suspendedID(ctx, uid) {
+		return fail(c, errSuspended, nil)
+	}
 	msgID := h.localMessageID(c, sc, body.Message)
 	if msgID == 0 {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "message not found"})
@@ -1257,6 +1270,9 @@ func (h *Handler) Presence(c fiber.Ctx) error {
 	if shadow == nil {
 		// Nobody here knows them yet; the shadow is created by the first real contact.
 		return c.SendStatus(http.StatusNoContent)
+	}
+	if h.svc.suspended(ctx, shadow) {
+		body.Presence.Status, body.Presence.CustomStatus, acts, song = "offline", "", nil, nil
 	}
 	online := body.Presence.Status != "offline"
 	status := body.Presence.Status

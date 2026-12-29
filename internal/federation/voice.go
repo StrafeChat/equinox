@@ -806,6 +806,9 @@ func (h *Handler) VoiceJoin(c fiber.Ctx) error {
 	if !h.svc.inRoom(ctx, sc, user.ID) {
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": errNotInRoom.Error()})
 	}
+	if h.svc.suspended(ctx, user) {
+		return fail(c, errSuspended, nil)
+	}
 	roomID := sc.room.ID
 	res, err := h.svc.voice.Join(ctx, user, roomID, voice.JoinInput{SelfMute: body.SelfMute, SelfDeaf: body.SelfDeaf})
 	if err != nil {
@@ -887,6 +890,9 @@ func (h *Handler) VoiceRing(c fiber.Ctx) error {
 		return actorFail(c, err)
 	}
 	ctx := c.Context()
+	if h.svc.suspended(ctx, user) {
+		return fail(c, errSuspended, nil)
+	}
 	var targets []int64
 	for _, fid := range body.Targets {
 		if uid, err := h.svc.ResolveLocalID(ctx, fid); err == nil {
@@ -1065,6 +1071,9 @@ func (h *Handler) VoiceCall(c fiber.Ctx) error {
 		if u, err := h.svc.resolveProfile(ctx, *body.Starter, RequesterDomain(c)); err == nil {
 			starter = u
 		}
+	}
+	if h.svc.suspended(ctx, starter) {
+		return fail(c, errSuspended, nil) // nobody here rings for them
 	}
 	call := h.svc.callFromWire(ctx, room.ID, body.Call)
 	if err := h.svc.voice.ApplyRemoteCall(ctx, room, body.Event, call, starter, body.Rerung); err != nil {

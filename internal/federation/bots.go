@@ -360,8 +360,8 @@ func (s *Service) botShadow(ctx context.Context, home string, p Profile) (*auth.
 	if bot.IsDeleted() || !bot.Bot { // settledBotFlag: known here as a person
 		return nil, errNoSuchBot
 	}
-	if s.botBlocked(ctx, bot) {
-		return nil, errBotBlocked
+	if s.suspended(ctx, bot) {
+		return nil, errSuspended
 	}
 	return bot, nil
 }

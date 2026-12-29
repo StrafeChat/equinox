@@ -1088,10 +1088,10 @@ func (s *Service) manageAt(ctx context.Context, sp *spaces.Space, actor *auth.Us
 		if err != nil {
 			return nil, err
 		}
+		if s.suspended(ctx, u) {
+			return nil, errSuspended
+		}
 		if op == "bot.install" {
-			if s.botBlocked(ctx, u) {
-				return nil, errBotBlocked
-			}
 			granted, err := svc.InstallBot(ctx, actor.ID, spaceID, u.ID, perms)
 			if err != nil {
 				return nil, err

@@ -11,6 +11,7 @@ import (
 
 	"github.com/StrafeChat/equinox/internal/id"
 	"github.com/StrafeChat/equinox/internal/logger"
+	"github.com/StrafeChat/equinox/internal/modules/auth"
 	"github.com/StrafeChat/equinox/internal/modules/permissions"
 	"github.com/StrafeChat/equinox/internal/modules/rooms"
 )
@@ -62,6 +63,9 @@ func (s *Service) checkPMRecipient(ctx context.Context, userID int64, room *room
 	ou, uerr := s.userRepo.GetByID(ctx, other)
 	if uerr == nil && (ou == nil || ou.IsDeleted()) {
 		return ErrRecipientDeleted
+	}
+	if auth.Suspended(ctx, ou) {
+		return ErrRecipientSuspended
 	}
 	blocked, err := s.blockedBetween(ctx, userID, other)
 	if err != nil {

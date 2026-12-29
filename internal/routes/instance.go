@@ -44,7 +44,8 @@ func newInstanceService(d Deps, userRepo auth.UserRepository, sessionRepo auth.S
 	if d.Federation != nil {
 		evictRooms.SetFederationInfo(d.Federation)
 	}
-	if ev := newVoiceEvictor(d, evictRooms, spaceSvc, userRepo, nil); ev != nil {
+	ev := newVoiceEvictor(d, evictRooms, spaceSvc, userRepo, nil)
+	if ev != nil {
 		spaceSvc.SetRoomRemovedHook(ev.OnSpaceRoomRemoved)
 		spaceSvc.SetMemberRemovedHook(ev.OnSpaceMemberRemoved)
 	}
@@ -56,7 +57,7 @@ func newInstanceService(d Deps, userRepo auth.UserRepository, sessionRepo auth.S
 		Messages:  msgRepo,
 		Rooms:     roomRepo,
 		Remover:   spaceSvc,
-		Bots:      spaceSvc,
+		Members:   spaceSvc,
 		Redis:     d.Redis,
 		Region:    d.Config.Stargate.Region,
 		TwoFactor: auth.NewTwoFactorRepository(d.Scylla),
@@ -65,7 +66,17 @@ func newInstanceService(d Deps, userRepo auth.UserRepository, sessionRepo auth.S
 		MsgsSvc:   msgsSvc,
 	}
 	if d.Federation != nil {
-		deps.TellBotHome = d.Federation.ForwardBotReport
+		deps.TellHome = d.Federation.ForwardReport
+		deps.FindRemote = d.Federation.FindAccount
+		deps.OnBlockRemote = func(ctx context.Context, u *auth.User) {
+			d.Federation.AccountSuspended(ctx, u)
+			if ev == nil {
+				return
+			}
+			if err := ev.EndHosted(ctx, u.ID); err != nil {
+				logger.Err("instance", err, map[string]any{"stage": "blocked account in a call", "user_id": u.ID})
+			}
+		}
 	}
 	svc.SetModeration(deps)
 	return svc
@@ -83,8 +94,9 @@ func SetupInstanceRoutes(d Deps) {
 	svc.SetStepUp(stepUpSvc.StepUp)
 	h := instance.NewHandler(svc)
 	if d.Federation != nil {
-		d.Federation.SetBotReports(svc)
+		d.Federation.SetForeignReports(svc)
 		d.Federation.SetBans(newBanChecker(d))
+		auth.SetSuspensions(d.Federation.Suspended)
 	}
 
 	// An instance that already had accounts when invites shipped must not hand its next

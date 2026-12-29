@@ -55,7 +55,7 @@ func (s *Service) PMAllowed(ctx context.Context, actorID, targetID int64) error 
 	return s.checkPMAllowed(ctx, actorID, targetID)
 }
 
-// BlockedBetween reports whether either user blocks the other.
+// BlockedBetween reports whether either user blocks the other, or this instance blocks one of them.
 func (s *Service) BlockedBetween(ctx context.Context, a, b int64) (bool, error) {
 	ua, err := s.user.GetByID(ctx, a)
 	if err != nil {
@@ -67,6 +67,9 @@ func (s *Service) BlockedBetween(ctx context.Context, a, b int64) (bool, error) 
 	}
 	if ua == nil || ub == nil {
 		return false, nil
+	}
+	if auth.Suspended(ctx, ua) || auth.Suspended(ctx, ub) {
+		return true, nil
 	}
 	for _, v := range ua.Blocks {
 		if v == b {
@@ -109,7 +112,7 @@ func (s *Service) checkPMAllowed(ctx context.Context, actorID, targetID int64) e
 	if actor == nil || target == nil {
 		return ErrUserNotFound
 	}
-	if containsID(actor.Blocks, targetID) || containsID(target.Blocks, actorID) {
+	if containsID(actor.Blocks, targetID) || containsID(target.Blocks, actorID) || auth.Suspended(ctx, actor) || auth.Suspended(ctx, target) {
 		return ErrBlocked
 	}
 	if actor.Bot || target.Bot {

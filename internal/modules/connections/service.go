@@ -569,6 +569,9 @@ func (s *Service) ForPeer(ctx context.Context, requester string, req FederatedRe
 		} else if viewer, err = s.users.GetByID(ctx, viewerID); err != nil {
 			return nil, err
 		}
+		if auth.Suspended(ctx, viewer) {
+			viewer = nil
+		}
 	}
 	list, err := s.repo.List(ctx, target.ID)
 	if err != nil {

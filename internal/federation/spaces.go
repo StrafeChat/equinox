@@ -887,7 +887,7 @@ func (s *Service) mirrorMember(ctx context.Context, origin string, w SpaceMember
 // stored nor cleared, nor part of the comparison - because only the user's home instance
 // may say what they are doing (Handler.Presence).
 func (s *Service) applyRelayedPresence(ctx context.Context, u *auth.User, p auth.PublicPresence) bool {
-	if u == nil || !u.IsRemote() {
+	if u == nil || !u.IsRemote() || s.suspended(ctx, u) {
 		return false
 	}
 	switch p.Status {
@@ -1760,8 +1760,8 @@ func (h *Handler) spaceActor(c fiber.Ctx, fid string) (*auth.User, error) {
 	if u == nil {
 		return nil, ErrRemoteUserNotFound
 	}
-	if h.svc.botBlocked(c.Context(), u) {
-		return nil, errBotBlocked
+	if h.svc.suspended(c.Context(), u) {
+		return nil, errSuspended
 	}
 	return u, nil
 }
@@ -1831,8 +1831,8 @@ func (h *Handler) SpaceJoin(c fiber.Ctx) error {
 	if err != nil {
 		return fail(c, err, map[string]any{"peer": requester})
 	}
-	if h.svc.botBlocked(ctx, user) {
-		return fail(c, errBotBlocked, nil)
+	if h.svc.suspended(ctx, user) {
+		return fail(c, errSuspended, nil)
 	}
 	if body.Presence != nil {
 		// Their status before the member is announced, so every mirror starts right.

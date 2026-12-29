@@ -30,7 +30,7 @@ func TestABlockedBotsMessagesComeInEmpty(t *testing.T) {
 	if msg.Flags != messages.FlagWithheld || msg.Plaintext != "" || len(msg.Embeds()) != 0 || msg.SenderID != mmShadow || msg.ID != 901 {
 		t.Errorf("%+v", msg)
 	}
-	if _, err := m.s.applyMessageEvent(ctx, "a.example", m.sc, ev); !errors.Is(err, errBotBlocked) {
+	if _, err := m.s.applyMessageEvent(ctx, "a.example", m.sc, ev); !errors.Is(err, errSuspended) {
 		t.Errorf("news of it: %v", err)
 	}
 	// A peer cannot make a message look withheld.
@@ -42,7 +42,7 @@ func TestABlockedBotsMessagesComeInEmpty(t *testing.T) {
 	}
 }
 
-func TestOnlyRemoteBotsAreBlockedByFederation(t *testing.T) {
+func TestOnlyRemoteAccountsAreBlockedByFederation(t *testing.T) {
 	rid := int64(5)
 	s := &Service{bans: bannedIDs{1: true, 2: true, 3: true}}
 	for name, tc := range map[string]struct {
@@ -50,11 +50,12 @@ func TestOnlyRemoteBotsAreBlockedByFederation(t *testing.T) {
 		want bool
 	}{
 		"a bot elsewhere":    {&auth.User{ID: 1, Bot: true, HomeDomain: "a.example", RemoteID: &rid}, true},
-		"a person elsewhere": {&auth.User{ID: 2, HomeDomain: "a.example", RemoteID: &rid}, false},
+		"a person elsewhere": {&auth.User{ID: 2, HomeDomain: "a.example", RemoteID: &rid}, true},
+		"a person here":      {&auth.User{ID: 1}, false},
 		"a bot here":         {&auth.User{ID: 3, Bot: true}, false},
 		"another bot":        {&auth.User{ID: 4, Bot: true, HomeDomain: "a.example", RemoteID: &rid}, false},
 	} {
-		if got := s.botBlocked(context.Background(), tc.u); got != tc.want {
+		if got := s.suspended(context.Background(), tc.u); got != tc.want {
 			t.Errorf("%s: %v", name, got)
 		}
 	}

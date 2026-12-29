@@ -682,6 +682,23 @@ func (s *Service) Leave(ctx context.Context, userID int64) error {
 	return s.leave(ctx, userID, cur, true)
 }
 
+// EndHosted hangs someone up who is in a call this instance hosts. One hosted elsewhere is not
+// this instance's to take a peer's user out of.
+func (s *Service) EndHosted(ctx context.Context, userID int64) error {
+	cur, ok, err := s.store.UserRoom(ctx, userID)
+	if err != nil || !ok {
+		return err
+	}
+	room, err := s.rooms.LoadRoom(ctx, cur)
+	if err != nil {
+		return err
+	}
+	if s.remoteOrigin(room) != "" {
+		return nil
+	}
+	return s.leave(ctx, userID, cur, true)
+}
+
 // leave removes the state, tells everyone, kicks the LiveKit participant when asked
 // (not when LiveKit itself reported them gone), and ends a PM call that emptied out.
 // For a call another instance hosts, the local mirror is dropped at once and the origin

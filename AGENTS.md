@@ -429,11 +429,18 @@ Go identifiers, error strings, docs:
   marked as theirs. The number of spaces is only ever sent in steps. A bot never gains a permission
   without a person: asking for more only shows as `new_asks` against what was asked at the last
   approval, kept by the space's origin. Members' reports go to the space's managers without who made
-  them, and to the bot's home (`tell_home`) without it either. An instance ban on another instance's
-  *bot* is the switch for one bot (never a person there): `botBlocked` refuses its installs, news,
-  commands and PMs, and its messages in history keep their place, emptied, as `FlagWithheld`,
-  which is never stored or taken from a peer. A new way in for a bot's content goes through
-  `botBlocked` too.
+  them, and to the bot's home (`tell_home`) without it either.
+- **Acting on one account of another instance (`federation/suspend.go`)**: an instance ban on a
+  remote account, person or bot, is a ban on its shadow here and leaves the peer alone. `suspended`
+  refuses its installs, joins, messages, reactions, typing, calls, commands and PMs, its presence is
+  forced offline, and its messages in history keep their place, emptied, as `FlagWithheld`, which is
+  never stored or taken from a peer. Other modules ask `auth.Suspended`; a new way in for a remote
+  account's content asks too. It removes them from every hosted space except one they own
+  (`spaces.RemoveEverywhere`, audit `bot_blocked` / `member_blocked`). Their home is never told.
+  `tell_home` on a report passes it to the account's home (`POST /users/report`, `/bots/report`)
+  without the reporter. A message is pointed at only when it is in a space's room the reporter can
+  see (in a PM it would name them), its text is never sent, and the home trusts nothing: it looks
+  the message up in its own copy (`evidenceFor`).
 - **Ignores (`users.ignores`, `relationships/service_ignore.go`)** are private and one-way, and sit
   beside the relationship (`user_ignored` on an entry; type 0 when nothing else is left). They
   refuse nothing, and neither the ignored person nor another instance is ever told. New code

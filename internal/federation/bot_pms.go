@@ -67,7 +67,7 @@ func (s *Service) AnnounceBotPM(ctx context.Context, rwp *rooms.RoomWithParticip
 	if len(users) != 2 || local == nil || remote == nil {
 		return 0, nil, rooms.ErrUserNotFound
 	}
-	if s.botBlocked(ctx, remote) {
+	if s.suspended(ctx, remote) {
 		return 0, nil, rooms.ErrBlocked
 	}
 	peer := remote.HomeDomain
@@ -172,7 +172,7 @@ func (h *Handler) BotPMOpen(c fiber.Ctx) error {
 	if err != nil {
 		return fail(c, err, map[string]any{"peer": requester})
 	}
-	if user.IsDeleted() || s.botBlocked(ctx, user) {
+	if user.IsDeleted() || s.suspended(ctx, user) {
 		return refuseBotPM(c, http.StatusForbidden, codePMRefused, rooms.ErrBlocked)
 	}
 	plain, err := s.roomSvc.PMIsPlaintext(ctx, user.ID, target.ID)

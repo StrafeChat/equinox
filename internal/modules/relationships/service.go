@@ -85,7 +85,7 @@ func (s *Service) SendRequestTo(ctx context.Context, actorID int64, target *auth
 	if err != nil || me == nil {
 		return ErrUserNotFound
 	}
-	if s.blockedBetween(me, target) {
+	if s.blockedBetween(ctx, me, target) {
 		return ErrBlocked
 	}
 	if isFriend(me, target.ID) {
@@ -142,6 +142,9 @@ func (s *Service) AcceptRequest(ctx context.Context, actorID, fromUserID int64) 
 
 // acceptRequest turns from's pending request to actor into a friendship.
 func (s *Service) acceptRequest(ctx context.Context, actor, from *auth.User) error {
+	if auth.Suspended(ctx, from) {
+		return ErrBlocked
+	}
 	exists, err := s.repo.HasRequest(ctx, from.ID, actor.ID)
 	if err != nil {
 		return err
@@ -340,7 +343,7 @@ func (s *Service) ApplyRemoteRequest(ctx context.Context, actor, target *auth.Us
 		return ErrBotTarget
 	}
 	// A blocked sender gets nothing back, not even a refusal; a duplicate is a no-op.
-	if s.blockedBetween(target, actor) || isFriend(target, actor.ID) {
+	if s.blockedBetween(ctx, target, actor) || isFriend(target, actor.ID) {
 		return nil
 	}
 	if exists, err := s.repo.HasRequest(ctx, actor.ID, target.ID); err != nil || exists {
@@ -370,7 +373,7 @@ func (s *Service) ApplyRemoteAccept(ctx context.Context, actor, target *auth.Use
 	if err != nil {
 		return err
 	}
-	if !exists {
+	if !exists || auth.Suspended(ctx, actor) {
 		return ErrRequestNotFound
 	}
 	return s.befriend(ctx, actor, target)
@@ -399,10 +402,13 @@ func (s *Service) ApplyRemoteRemove(ctx context.Context, actor, target *auth.Use
 
 // ---- blocks -----------------------------------------------------------------------------
 
-// blockedBetween reports whether either user has blocked the other.
-func (s *Service) blockedBetween(a, b *auth.User) bool {
+// blockedBetween reports whether either user has blocked the other, or this instance one of them.
+func (s *Service) blockedBetween(ctx context.Context, a, b *auth.User) bool {
 	if a == nil || b == nil {
 		return false
+	}
+	if auth.Suspended(ctx, a) || auth.Suspended(ctx, b) {
+		return true
 	}
 	for _, uid := range a.Blocks {
 		if uid == b.ID {

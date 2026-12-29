@@ -178,7 +178,7 @@ func commandError(err error, peer, path string) error {
 }
 
 func (s *Service) RemoteCommands(ctx context.Context, bot *auth.User, at commands.Place) ([]commands.Command, error) {
-	if s.botBlocked(ctx, bot) {
+	if s.suspended(ctx, bot) {
 		return nil, commands.ErrNotAllowed
 	}
 	req := BotCommandsRequest{Bot: s.FIDOf(bot)}
@@ -210,7 +210,7 @@ func (s *Service) RemoteCommands(ctx context.Context, bot *auth.User, at command
 }
 
 func (s *Service) RemoteInvoke(ctx context.Context, bot *auth.User, u *commands.Use) error {
-	if s.botBlocked(ctx, bot) {
+	if s.suspended(ctx, bot) {
 		return commands.ErrNotAllowed
 	}
 	ref, err := s.roomRef(ctx, u.Room.ID)

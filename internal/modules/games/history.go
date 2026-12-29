@@ -404,7 +404,7 @@ func (h *History) For(ctx context.Context, viewer *auth.User, targetID int64) ([
 }
 
 func (h *History) localFor(ctx context.Context, target, viewer *auth.User) ([]Played, error) {
-	if !Sees(target, viewer) {
+	if auth.Suspended(ctx, viewer) || !Sees(target, viewer) {
 		return []Played{}, nil
 	}
 	on, err := h.store.Enabled(ctx, target.ID)

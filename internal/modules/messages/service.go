@@ -98,9 +98,12 @@ var (
 	ErrSystemReadOnly   = errors.New("this is an official conversation and cannot be replied to")
 	// ErrRecipientDeleted refuses a PM to an account that no longer exists.
 	ErrRecipientDeleted = errors.New("this account no longer exists")
-	ErrInvalidInput     = errors.New("invalid message input")
-	ErrContentTooLong   = errors.New("message is too long")
-	ErrTooManyMentions  = errors.New("too many mentions")
+	// ErrRecipientSuspended refuses a PM to an account of another instance this one blocks:
+	// nothing it answers would arrive.
+	ErrRecipientSuspended = errors.New("this instance has blocked that account")
+	ErrInvalidInput       = errors.New("invalid message input")
+	ErrContentTooLong     = errors.New("message is too long")
+	ErrTooManyMentions    = errors.New("too many mentions")
 	// ErrSlowmode is what a *SlowmodeError matches with errors.Is.
 	ErrSlowmode = errors.New("slowmode: wait before sending again")
 
@@ -2204,7 +2207,7 @@ func parseIDStrings(ss []string) []int64 {
 	return out
 }
 
-// blockedBetween reports whether either account has blocked the other.
+// blockedBetween reports whether either account has blocked the other, or this instance one of them.
 func (s *Service) blockedBetween(ctx context.Context, a, b int64) (bool, error) {
 	ua, err := s.userRepo.GetByID(ctx, a)
 	if err != nil {
@@ -2216,6 +2219,9 @@ func (s *Service) blockedBetween(ctx context.Context, a, b int64) (bool, error) 
 	}
 	if ua == nil || ub == nil {
 		return false, nil
+	}
+	if auth.Suspended(ctx, ua) || auth.Suspended(ctx, ub) {
+		return true, nil
 	}
 	for _, v := range ua.Blocks {
 		if v == b {

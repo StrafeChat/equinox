@@ -341,35 +341,48 @@ func (s *Service) forgetBot(ctx context.Context, spaceID, userID int64) {
 	}
 }
 
-// RemoveBotEverywhere takes a bot out of every space hosted here, for the instance's
-// administrators: their decision, so the space's log names no person of the space.
-func (s *Service) RemoveBotEverywhere(ctx context.Context, botID int64, reason string) error {
-	bot, err := s.userRepo.GetByID(ctx, botID)
+// RemoveEverywhere takes a bot, or a person of another instance, out of every space hosted here,
+// for the instance's administrators: their decision, so the space's log names no person of the
+// space. A space the person owns keeps them: nobody else could be given it here.
+func (s *Service) RemoveEverywhere(ctx context.Context, userID int64, reason string) error {
+	u, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return err
 	}
-	if bot == nil || !bot.Bot {
-		return ErrInvalidBot
+	if u == nil {
+		return ErrNotMember
+	}
+	action := AuditMemberBlocked
+	if u.Bot {
+		action = AuditBotBlocked
 	}
 	var failed error
-	for _, spaceID := range slices.Clone(bot.Spaces) {
+	for _, spaceID := range slices.Clone(u.Spaces) {
 		if s.mirrorOrigin(ctx, spaceID) != "" {
 			continue // its origin decides who is in it
 		}
-		if ok, err := s.repo.IsMember(ctx, spaceID, botID); err != nil {
+		sp, err := s.repo.GetByID(ctx, spaceID)
+		if err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		if sp == nil || sp.OwnerID == userID {
+			continue
+		}
+		if ok, err := s.repo.IsMember(ctx, spaceID, userID); err != nil {
 			failed = errors.Join(failed, err)
 			continue
 		} else if !ok {
 			continue
 		}
-		if err := s.removeMemberRow(ctx, spaceID, botID, nil); err != nil {
+		if err := s.removeMemberRow(ctx, spaceID, userID, nil); err != nil {
 			failed = errors.Join(failed, err)
 			continue
 		}
-		s.afterMemberRemoved(ctx, spaceID, botID, "kicked")
-		s.audit(ctx, spaceID, 0, AuditBotBlocked, id.Format(botID), nil, reason)
-		s.announceLeave(ctx, spaceID, botID, "kicked")
-		s.fedMemberRemoved(ctx, spaceID, botID, "kicked")
+		s.afterMemberRemoved(ctx, spaceID, userID, "kicked")
+		s.audit(ctx, spaceID, 0, action, id.Format(userID), nil, reason)
+		s.announceLeave(ctx, spaceID, userID, "kicked")
+		s.fedMemberRemoved(ctx, spaceID, userID, "kicked")
 	}
 	return failed
 }
