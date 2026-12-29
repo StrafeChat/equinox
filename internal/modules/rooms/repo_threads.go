@@ -126,13 +126,16 @@ func (r *repo) ListThreadMembers(ctx context.Context, roomID int64) ([]ThreadMem
 }
 
 func (r *repo) ListThreadMemberIDs(ctx context.Context, roomID int64) ([]int64, error) {
-	members, err := r.ListThreadMembers(ctx, roomID)
-	if err != nil {
-		return nil, err
+	q := r.session.Session.Query("SELECT user_id FROM thread_members WHERE room_id = ?", roomID).WithContext(ctx)
+	defer q.Release()
+	iter := q.Iter()
+	out := make([]int64, 0)
+	var uid int64
+	for iter.Scan(&uid) {
+		out = append(out, uid)
 	}
-	out := make([]int64, 0, len(members))
-	for _, m := range members {
-		out = append(out, m.UserID)
+	if err := iter.Close(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
