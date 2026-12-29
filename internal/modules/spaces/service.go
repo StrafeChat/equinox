@@ -480,17 +480,9 @@ func (s *Service) ListSpacesForUser(ctx context.Context, userID int64) ([]SpaceM
 	return s.repo.ListSpacesByUser(ctx, userID)
 }
 
-// ListSpaceMemberUserIDs returns every member's user ID in a space (for rooms_by_user fan-out on new messages).
+// ListSpaceMemberUserIDs returns the user IDs of all current members.
 func (s *Service) ListSpaceMemberUserIDs(ctx context.Context, spaceID int64) ([]int64, error) {
-	ms, err := s.repo.ListMembers(ctx, spaceID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]int64, len(ms))
-	for i := range ms {
-		out[i] = ms[i].UserID
-	}
-	return out, nil
+	return s.repo.ListMemberIDs(ctx, spaceID, nil)
 }
 
 // ListSpaceMemberUserIDsByRoles returns every member holding at least one of the given
@@ -519,28 +511,7 @@ func (s *Service) ListSpaceMemberUserIDsByRoles(ctx context.Context, spaceID int
 	for _, rid := range pingableRoles(snap, roleIDs, includeUnmentionable) {
 		want[rid] = struct{}{}
 	}
-	if len(want) == 0 {
-		return nil, nil
-	}
-	members, err := s.repo.ListMembers(ctx, spaceID)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[int64]struct{}, len(members))
-	out := make([]int64, 0, len(members))
-	for _, m := range members {
-		for _, rid := range m.RoleIDs {
-			if _, ok := want[rid]; !ok {
-				continue
-			}
-			if _, dup := seen[m.UserID]; !dup {
-				seen[m.UserID] = struct{}{}
-				out = append(out, m.UserID)
-			}
-			break
-		}
-	}
-	return out, nil
+	return s.repo.ListMemberIDs(ctx, spaceID, want)
 }
 
 // PingableRoles keeps the roles of roleIDs that a mention in this space reaches, in order and

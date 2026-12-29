@@ -79,6 +79,9 @@ func (fakeSpaces) GetByID(context.Context, int64) (*spaces.Space, error) {
 func (fakeSpaces) ListSpaceRoles(context.Context, int64) ([]spaces.SpaceRole, error) {
 	return nil, nil
 }
+func (fakeSpaces) ListMemberIDs(context.Context, int64, map[int64]struct{}) ([]int64, error) {
+	return nil, nil
+}
 func (fakeSpaces) ListMembers(context.Context, int64) ([]spaces.SpaceMember, error) {
 	return nil, nil
 }

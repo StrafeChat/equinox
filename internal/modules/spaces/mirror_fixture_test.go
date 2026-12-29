@@ -43,6 +43,17 @@ func newVisRepo() *visRepo {
 	}
 }
 
+func (r *visRepo) ListMemberIDs(ctx context.Context, spaceID int64, roles map[int64]struct{}) ([]int64, error) {
+	members, err := r.ListMembers(ctx, spaceID)
+	var ids []int64
+	for _, m := range members {
+		if matchesMemberRoles(m.RoleIDs, roles) {
+			ids = append(ids, m.UserID)
+		}
+	}
+	return ids, err
+}
+
 func (r *visRepo) ListMembers(_ context.Context, spaceID int64) ([]SpaceMember, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

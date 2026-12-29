@@ -90,6 +90,24 @@ func (r *vsSpaceRepo) ListRoomUserOverrides(context.Context, int64, int64) ([]sp
 	return nil, nil
 }
 
+func (r *vsSpaceRepo) ListMemberIDs(ctx context.Context, spaceID int64, roles map[int64]struct{}) ([]int64, error) {
+	members, err := r.ListMembers(ctx, spaceID)
+	var ids []int64
+	for _, m := range members {
+		if roles == nil {
+			ids = append(ids, m.UserID)
+			continue
+		}
+		for _, rid := range m.RoleIDs {
+			if _, ok := roles[rid]; ok {
+				ids = append(ids, m.UserID)
+				break
+			}
+		}
+	}
+	return ids, err
+}
+
 func (r *vsSpaceRepo) ListMembers(context.Context, int64) ([]spaces.SpaceMember, error) {
 	if r.listFails {
 		return nil, errUserRead

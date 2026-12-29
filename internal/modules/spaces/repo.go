@@ -156,12 +156,14 @@ type Repository interface {
 	AddMemberAt(ctx context.Context, spaceID, userID int64, roleIDs []int64, p MemberProfile, joinedAt time.Time) error
 	ListSpacesByUser(ctx context.Context, userID int64) ([]SpaceMemberRow, error)
 	AddSpaceToUserSet(ctx context.Context, userID int64, spaceID int64) error
-	// IsMember, MemberRoleIDs, GetMember, ListMembers and ListMembersPage all treat a row
+	// IsMember, MemberRoleIDs, GetMember, ListMemberIDs, ListMembers and ListMembersPage all treat a row
 	// without joined_at as absent (see liveMember).
 	IsMember(ctx context.Context, spaceID, userID int64) (bool, error)
 	// MemberRoleIDs is the narrow read permission checks use: only role_ids and joined_at,
 	// not the profile text. ok is false when userID is not a member.
 	MemberRoleIDs(ctx context.Context, spaceID, userID int64) (roleIDs []int64, ok bool, err error)
+	// ListMemberIDs returns live members with any of the given roles, or all members for nil.
+	ListMemberIDs(ctx context.Context, spaceID int64, roles map[int64]struct{}) ([]int64, error)
 	ListMembers(ctx context.Context, spaceID int64) ([]SpaceMember, error)
 	ListMembersPage(ctx context.Context, spaceID, after int64, limit int) ([]SpaceMember, error)
 	CountMembers(ctx context.Context, spaceID int64) (int, error)
@@ -402,6 +404,46 @@ func (r *repo) MemberRoleIDs(ctx context.Context, spaceID, userID int64) ([]int6
 		return nil, false, nil
 	}
 	return roleIDs, true, nil
+}
+
+// ListMemberIDs streams only the fields needed for notification recipients.
+// Each membership has a unique (space_id, user_id), so a role match can stop
+// at the first hit without keeping a second copy of the IDs for deduplication.
+func (r *repo) ListMemberIDs(ctx context.Context, spaceID int64, roles map[int64]struct{}) ([]int64, error) {
+	cols := []string{"user_id", "joined_at"}
+	if roles != nil {
+		if len(roles) == 0 {
+			return nil, nil
+		}
+		cols = append(cols, "role_ids")
+	}
+	q := spaceMembersTable.SelectQuery(r.session, cols...).WithContext(ctx)
+	defer q.Release()
+	iter := q.Bind(spaceID).Iter()
+	var ids []int64
+	var row SpaceMember
+	for iter.StructScan(&row) {
+		if liveMember(&row) && matchesMemberRoles(row.RoleIDs, roles) {
+			ids = append(ids, row.UserID)
+		}
+		row = SpaceMember{}
+	}
+	if err := iter.Close(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func matchesMemberRoles(held []int64, roles map[int64]struct{}) bool {
+	if roles == nil {
+		return true
+	}
+	for _, rid := range held {
+		if _, ok := roles[rid]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // ListMembers returns all members for a space.
