@@ -122,3 +122,48 @@ func TestMirroredThreadAudience(t *testing.T) {
 		t.Fatalf("push jobs %v", jobs)
 	}
 }
+
+func TestMirroredDeleteAudience(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		counted, everyone, silent bool
+		wantScans                 int
+	}{
+		{"history copy", false, true, false, 0},
+		{"plain after edit", true, false, false, 0},
+		{"silent webhook", true, true, true, 0},
+		{"counted mass mention", true, true, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newMirrorWorld()
+			a := &countingAudience{policyAuth: &policyAuth{fakeAuth: w.auth}}
+			w.svc.spaceAuth = a
+			rdb, _ := redistest.New()
+			defer rdb.Close()
+			w.svc.redis = rdb
+			msg := &Message{ID: 902, RoomID: mirrorRoom, SenderID: carol, MentionEveryone: tc.everyone}
+			if tc.silent {
+				msg.WebhookID = &msg.SenderID
+				msg.Flags = FlagSilent
+			}
+			w.repo.stored[msg.ID] = msg
+			w.rooms.totals[alice], w.rooms.totals[bob] = 1, 1
+			if tc.counted {
+				w.svc.markMentionsCounted(t.Context(), msg.ID)
+			}
+			if err := w.svc.DeleteFederated(t.Context(), mirrorRoom, msg.ID); err != nil {
+				t.Fatal(err)
+			}
+			if a.scans != tc.wantScans {
+				t.Errorf("member scans %d, want %d", a.scans, tc.wantScans)
+			}
+			var want []int64
+			if tc.wantScans == 1 {
+				want = []int64{alice, bob}
+			}
+			if !slices.Equal(w.rooms.decremented, want) {
+				t.Fatalf("badges %v", w.rooms.decremented)
+			}
+		})
+	}
+}

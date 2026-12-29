@@ -612,10 +612,7 @@ func (s *Service) takeMentionsCounted(ctx context.Context, msgID int64) bool {
 // its sender's instance, so the only ones to clean up here are those a member of this
 // instance uploaded for a message they wrote into a space hosted elsewhere.
 func (s *Service) DeleteFederated(ctx context.Context, roomID, msgID int64) error {
-	// Load the room and the message before scrubbing it so the same ghost-unread bookkeeping the
-	// local Delete does (mention rollback + last_message_id heal, fanned out to the space's
-	// members) also runs on the mirror - otherwise a federated space channel keeps the phantom
-	// unread / mention badge that the local path was just fixed to avoid.
+	// Keep the old message for badge rollback and the room for last-message repair.
 	room, rerr := s.rooms.GetByID(ctx, roomID)
 	msg, merr := s.repo.GetByID(ctx, roomID, msgID)
 	if merr == nil && msg == nil {
@@ -635,18 +632,17 @@ func (s *Service) DeleteFederated(ctx context.Context, roomID, msgID int64) erro
 	var newLast *int64
 	lastChanged := false
 	if rerr == nil && room != nil {
-		fanout := s.spaceParticipants(ctx, room, nil)
 		if merr == nil && msg != nil && s.takeMentionsCounted(ctx, msgID) {
-			s.rollbackDeletedMentions(ctx, room, fanout, msg)
+			s.rollbackDeletedMentions(ctx, room, nil, msg)
 		}
 		if room.LastMessageID != nil && *room.LastMessageID == msgID {
 			if prev, perr := s.repo.List(ctx, roomID, &msgID, 1); perr == nil {
 				lastChanged = true
 				if len(prev) > 0 {
 					newLast = &prev[0].ID
-					_ = s.rooms.UpdateLastMessageID(ctx, roomID, lastMessageParticipants(room, fanout), prev[0].ID)
+					_ = s.rooms.UpdateLastMessageID(ctx, roomID, nil, prev[0].ID)
 				} else {
-					_ = s.rooms.ClearLastMessageID(ctx, roomID, lastMessageParticipants(room, fanout))
+					_ = s.rooms.ClearLastMessageID(ctx, roomID, nil)
 				}
 			}
 		}
@@ -1786,21 +1782,7 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 	if room.Type == rooms.TypeThread && s.threads != nil {
 		s.threads.OnThreadMessageDeleted(ctx, room)
 	}
-	// Space channels have no room_participants rows, so authorize() leaves `participants` empty
-	// for them. Both the read-cursor heal and the mention rollback below fan out per user, so
-	// resolve the real recipient set (the space's members) first - passing the empty slice left
-	// every member's rooms_by_user row and mention counter untouched, which is exactly why a
-	// deleted space-room message left a phantom unread / phantom mention badge that survived
-	// reloads. For PMs this is the participant list unchanged. Only a mention needs the whole list.
-	fanout := participants
-	if len(msg.Mentions) > 0 || msg.MentionEveryone || len(msg.MentionRoles) > 0 {
-		fanout = s.spaceParticipants(ctx, room, participants)
-	}
-	// A mention inside the deleted message would otherwise leave a red badge nothing can clear:
-	// the read cursor (healed just below) can't advance past a message that no longer exists, so
-	// opening the room never acks it away. Roll the mention counter back by one for everyone who
-	// still has this mention outstanding.
-	s.rollbackDeletedMentions(ctx, room, fanout, msg)
+	s.rollbackDeletedMentions(ctx, room, participants, msg)
 	// Deleting the room's newest message leaves last_message_id pointing at a row that no
 	// longer exists. The per-user read cursor can never advance to it (there's nothing left to
 	// read up to), so the room shows a permanent unread that only clears while you're actually
@@ -1825,9 +1807,9 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 			lastChanged = true
 			if len(prev) > 0 {
 				newLast = &prev[0].ID
-				_ = s.rooms.UpdateLastMessageID(ctx, roomID, lastMessageParticipants(room, fanout), prev[0].ID)
+				_ = s.rooms.UpdateLastMessageID(ctx, roomID, lastMessageParticipants(room, participants), prev[0].ID)
 			} else {
-				_ = s.rooms.ClearLastMessageID(ctx, roomID, lastMessageParticipants(room, fanout))
+				_ = s.rooms.ClearLastMessageID(ctx, roomID, lastMessageParticipants(room, participants))
 			}
 		}
 	}
@@ -1860,12 +1842,6 @@ func (s *Service) removeMessage(ctx context.Context, room *rooms.Room, roomID in
 	return nil
 }
 
-// rollbackDeletedMentions lowers the mention counter by one for everyone the deleted message
-// mentioned who still has that mention outstanding, and tells each of them live so the red
-// badge clears without a reload. Without this, a mention inside a deleted message is a badge
-// that can never go away: the delete heals the read cursor down to a surviving message, so
-// opening the room acks nothing and the counter is never reset. Best-effort; a space @everyone
-// expands to the member set (fanout) exactly as message creation did when it incremented them.
 // lastMessageParticipants returns the user IDs whose rooms_by_user.last_message_id row
 // should be updated. PMs and group PMs sort their sidebar by rooms_by_user.last_message_id,
 // whereas space rooms (and their threads) read rooms.last_message_id directly — skipping
@@ -1902,10 +1878,13 @@ func enqueueRollback(msgID int64, fn func()) {
 	}
 }
 
-func (s *Service) rollbackDeletedMentions(ctx context.Context, room *rooms.Room, fanout []int64, msg *Message) {
-	if msg == nil {
+// Resolve members only for messages that could have changed badges. Keep
+// the same room-size threshold as edits so queued changes stay in order.
+func (s *Service) rollbackDeletedMentions(ctx context.Context, room *rooms.Room, participants []int64, msg *Message) {
+	if msg == nil || msg.Silent() || (!msg.MentionEveryone && len(msg.Mentions) == 0 && len(msg.MentionRoles) == 0) {
 		return
 	}
+	fanout := s.spaceParticipants(ctx, room, participants)
 	s.badgeWork(ctx, msg.ID, len(fanout), func(ctx context.Context) {
 		s.rollbackDeletedMentionsSync(ctx, room, fanout, msg)
 	})
